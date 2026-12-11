@@ -14,6 +14,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from test_session_intent_ledger import create_earlier_release_database
+
 spec = importlib.util.spec_from_file_location("sqlite_ledger_under_test", Path(__file__).with_name("session_intent_ledger.py"))
 ledger = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ledger)
@@ -146,6 +148,41 @@ class SQLiteAuthorityTests(unittest.TestCase):
         with mock.patch.object(ledger, '_snapshot_files', side_effect=changed_after_reading_current):
             with self.assertRaisesRegex(ValueError, 'source changed'):
                 ledger.verify_moved_source(source, current)
+
+    def test_moved_source_verification_accepts_what_this_release_adds_to_the_moved_database(self):
+        source, current = (self.root / name for name in ('A', 'B'))
+        identity = dict(platform='codex', session_id='native')
+        source.mkdir()
+        create_earlier_release_database(ledger.storage_database_path(source))
+        with closing(sqlite3.connect(ledger.storage_database_path(source))) as db:
+            ledger._save_state(db, ledger.default_state(**identity))
+            ledger._append_event(db, *identity.values(), dict(identity, event='intent-updated'), 1)
+            db.commit()
+        shutil.copytree(source, current)
+        databases = ledger.storage_database_path(source), ledger.storage_database_path(current)
+        with ledger.storage_transaction(current) as db:
+            self.assertTrue(ledger._has_table(db, 'core_input_texts') and ledger._has_table(db, 'legacy_import_counts'))
+        ledger._verify_moved_database(*databases)
+        ledger.record_turn(root=current, **identity, raw_input='later input')
+        ledger._verify_moved_database(*databases)
+        with closing(sqlite3.connect(databases[1])) as db:
+            db.execute('DELETE FROM intent_events WHERE sequence=1')
+            db.commit()
+        with self.assertRaisesRegex(ValueError, 'does not retain source database content'):
+            ledger._verify_moved_database(*databases)
+
+    def test_moved_source_verification_rejects_a_current_input_that_no_moved_event_records(self):
+        for name in ('source', 'current'):
+            with self.subTest(changed=name):
+                source, current = self.moved_source_fixture(name)
+                databases = dict(source=ledger.storage_database_path(source), current=ledger.storage_database_path(current))
+                ledger.record_turn(root=current, platform='codex', session_id='native', raw_input='later input')
+                ledger._verify_moved_database(*databases.values())
+                with closing(sqlite3.connect(databases[name])) as db:
+                    db.execute("UPDATE canonical_intakes SET input_digest='the digest of another input'")
+                    db.commit()
+                with self.assertRaisesRegex(ValueError, 'source database content: ghost-state.sqlite3/canonical_intakes'):
+                    ledger._verify_moved_database(*databases.values())
 
     def moved_link_fixture(self, name):
         root = (self.root / name).resolve()

@@ -612,5 +612,195 @@ sys.exit(7)
         self.assertEqual(before, self.database_dump())
 
 
+class CopiedInputTests(unittest.TestCase):
+    """Inputs of a session whose events Core code copied from the files of an earlier release."""
+
+    PLATFORMS = ("codex", "claude")
+    SESSION = "session-a"
+    TRANSPORT = "1" * 32
+
+    def setUp(self):
+        self.ledger = load_module()
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def fingerprint(self, text):
+        return dict(input_digest=self.ledger.text_digest(text), input_char_count=len(text))
+
+    def event(self, platform, name, **fields):
+        return dict(fields, event=name, platform=platform, session_id=self.SESSION)
+
+    def observed(self, platform, text, **fields):
+        """The input event of a text; the test's input IDs are the texts themselves."""
+        return self.event(platform, "input-observed", event_id=text, input_event_id=text, **self.fingerprint(text), **fields)
+
+    def staged_input(self, staged_sequence):
+        """The staging event of an earlier release and the input event that a later release recorded for it."""
+        fields = dict(self.fingerprint("staged text"), transport_observation_id=self.TRANSPORT)
+        event_id = self.ledger._staged_input_ids("claude", self.SESSION, self.TRANSPORT)["staged-input-recorded"]
+        return (self.event("claude", "native-input-staged", ts="2026-01-01T00:00:00Z", **fields),
+                self.event("claude", "staged-input-recorded", ts="2026-01-01T00:00:00Z", event_id=event_id,
+                           input_event_id=event_id, staged_sequence=staged_sequence, **fields))
+
+    def write_files(self, platform, events, **state):
+        """Write a session's files as an earlier release left them; return the session's coordinates."""
+        coordinates = dict(root=self.root / platform, platform=platform, session_id=self.SESSION)
+        paths = self.ledger.session_paths(**coordinates)
+        current = [event for event in events if event["event"] == "input-observed"][-1:]
+        anchor = {"latest_" + key: event[key] for event in current
+                  for key in ("input_event_id", "input_digest", "input_char_count")}
+        self.ledger.write_json(paths["state"], dict(self.ledger.default_state(platform, self.SESSION), **anchor, **state))
+        paths["events"].write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+        return coordinates
+
+    def copied(self, platform, *events):
+        coordinates = self.write_files(platform, events)
+        self.ledger.migrate_session(**coordinates)
+        return coordinates
+
+    def without_count(self, coordinates):
+        """Leave the session as an earlier release copied it: the number of the copied events is unknown."""
+        with self.ledger.storage_transaction(coordinates["root"]) as connection:
+            self.assertEqual(connection.execute("DELETE FROM legacy_import_counts").rowcount, 1)
+
+    def append(self, coordinates, event):
+        """Append an event after the copied ones; return its sequence."""
+        owner = coordinates["platform"], coordinates["session_id"]
+        with self.ledger.storage_transaction(coordinates["root"]) as connection:
+            sequence = self.ledger._next_event_sequence(connection, *owner)
+            self.ledger._append_event(connection, *owner, event, sequence)
+        return sequence
+
+    def make_current(self, coordinates, event):
+        with self.ledger.storage_transaction(coordinates["root"]) as connection:
+            state = self.ledger._stored_state(connection, coordinates["platform"], coordinates["session_id"])
+            self.ledger._make_staged_input_current(connection, state, event)
+
+    def counts(self, coordinates):
+        with closing(sqlite3.connect(self.ledger.storage_database_path(coordinates["root"]))) as connection:
+            return connection.execute("SELECT * FROM legacy_import_counts").fetchall()
+
+    def recorded(self, coordinates, event_id):
+        """What the ledger holds of an input, read without a write transaction."""
+        with self.ledger._read_connection(coordinates["root"]) as connection:
+            state = self.ledger._stored_state(connection, coordinates["platform"], coordinates["session_id"])
+            return self.ledger._recorded_input(connection, state, event_id)
+
+    def record_turn(self, coordinates, text):
+        """Record an input with record_turn; return its ID."""
+        self.ledger.record_turn(**coordinates, raw_input=text)
+        state = self.ledger.read_session_state(**coordinates)
+        self.assertEqual(state["latest_input_digest"], self.ledger.text_digest(text))
+        return state["latest_input_event_id"]
+
+    def test_the_number_of_copied_events_is_recorded(self):
+        for platform in self.PLATFORMS:
+            with self.subTest(platform=platform):
+                coordinates = self.copied(platform, self.observed(platform, "copied"), self.event(platform, "intent-updated"))
+                self.assertEqual(self.counts(coordinates), [(platform, self.SESSION, 2)])
+                self.record_turn(coordinates, "later")
+                self.ledger.record_turn(**dict(coordinates, session_id="session-without-files"), raw_input="first")
+                self.assertEqual(self.counts(coordinates), [(platform, self.SESSION, 2)])
+
+    def test_a_pending_event_of_the_copied_files_counts(self):
+        pending = self.event("codex", "intent-updated", ledger_revision=0, mutation_id="pending")
+        coordinates = self.write_files("codex", [self.observed("codex", "copied")], pending_audit_event=pending)
+        self.ledger.migrate_session(**coordinates)
+        self.assertEqual(self.counts(coordinates), [("codex", self.SESSION, 2)])
+
+    def test_a_copied_input_is_not_recorded_and_an_input_after_the_copy_is(self):
+        for platform in self.PLATFORMS:
+            with self.subTest(platform=platform):
+                coordinates = self.copied(platform, self.observed(
+                    platform, "copied", observed_at_microseconds="2026-01-01T00:00:00.000001Z"))
+                self.assertIsNone(self.recorded(coordinates, "copied"))
+                later = self.record_turn(coordinates, "later")
+                self.assertEqual(self.recorded(coordinates, later), (2, *self.fingerprint("later").values(), 2))
+                self.assertIsNone(self.recorded(coordinates, "copied"))
+
+    def test_a_copied_staged_input_is_recorded_when_this_session_makes_it_current(self):
+        staged, event = self.staged_input(1)
+        made_current = self.event("claude", "staged-input-made-current", input_event_id=event["event_id"],
+                                  transport_observation_id=self.TRANSPORT)
+        for name, events in {"not designated": (staged, event), "designated": (staged, event, made_current)}.items():
+            with self.subTest(copied=name):
+                self.setUp()
+                coordinates = self.copied("claude", *events)
+                self.assertIsNone(self.recorded(coordinates, event["event_id"]))
+                self.make_current(coordinates, event)
+                self.assertEqual(self.recorded(coordinates, event["event_id"]),
+                                 (1, *self.fingerprint("staged text").values(), 2))
+
+    def test_the_copied_files_decide_nothing_after_the_copy(self):
+        for platform in self.PLATFORMS:
+            coordinates = self.copied(platform, self.observed(platform, "copied"))
+            later = self.record_turn(coordinates, "later")
+            expected = (2, *self.fingerprint("later").values(), 2)
+            paths = self.ledger.session_paths(**coordinates)
+
+            def check(files):
+                with self.subTest(platform=platform, files=files):
+                    self.assertEqual(self.recorded(coordinates, later), expected)
+                    self.assertIsNone(self.recorded(coordinates, "copied"))
+
+            with patch.object(Path, "open", side_effect=PermissionError("denied")):
+                check("unreadable")
+            paths["events"].write_text("changed\n", encoding="utf-8")
+            check("changed")
+            paths["state"].unlink()
+            paths["events"].unlink()
+            check("deleted")
+
+    def test_without_the_number_of_copied_events_only_inputs_that_show_their_origin_are_recorded(self):
+        for platform in self.PLATFORMS:
+            with self.subTest(platform=platform):
+                coordinates = self.copied(platform, self.observed(platform, "copied"))
+                self.without_count(coordinates)
+                owner = platform, self.SESSION
+                earlier = self.append(coordinates, self.observed(platform, "earlier"))
+                timed = self.append(coordinates, self.observed(
+                    platform, "timed", observed_at_microseconds="2026-01-01T00:00:00.000001Z"))
+                current = self.append(coordinates, self.observed(platform, "current"))
+                with self.ledger.storage_transaction(coordinates["root"]) as connection:
+                    connection.execute("INSERT INTO canonical_intakes VALUES(?,?,?,?,?,?)",
+                                       (*owner, "current", *self.fingerprint("current").values(), current))
+                self.assertEqual((earlier, timed, current), (2, 3, 4))
+                for text, sequence in {"copied": None, "earlier": None, "timed": timed, "current": current}.items():
+                    values = None if sequence is None else (sequence, *self.fingerprint(text).values(), sequence)
+                    self.assertEqual(self.recorded(coordinates, text), values)
+                later = self.record_turn(coordinates, "later")
+                self.assertEqual(self.recorded(coordinates, later), (5, *self.fingerprint("later").values(), 5))
+                self.assertIsNone(self.recorded(coordinates, "copied"))
+
+    def test_without_the_number_of_copied_events_a_staged_input_is_recorded_once_it_is_current(self):
+        coordinates = self.copied("claude", self.observed("claude", "copied"))
+        self.without_count(coordinates)
+        staged, event = self.staged_input(2)
+        self.append(coordinates, staged)
+        self.append(coordinates, event)
+        self.assertIsNone(self.recorded(coordinates, event["event_id"]))
+        self.make_current(coordinates, event)
+        expected = (2, *self.fingerprint("staged text").values(), 3)
+        self.assertEqual(self.recorded(coordinates, event["event_id"]), expected)
+        self.record_turn(coordinates, "later")
+        self.assertEqual(self.recorded(coordinates, event["event_id"]), expected)
+
+    def test_a_database_without_the_table_of_counts_is_read(self):
+        for platform in self.PLATFORMS:
+            with self.subTest(platform=platform):
+                coordinates = self.copied(platform, self.observed(platform, "copied"))
+                later = self.record_turn(coordinates, "later")
+                database = self.ledger.storage_database_path(coordinates["root"])
+                with closing(sqlite3.connect(database)) as connection:
+                    connection.execute("DROP TABLE legacy_import_counts")
+                self.assertIsNone(self.recorded(coordinates, "copied"))
+                self.assertEqual(self.recorded(coordinates, later), (2, *self.fingerprint("later").values(), 2))
+                with closing(sqlite3.connect(database)) as connection:
+                    self.assertFalse(self.ledger._has_table(connection, "legacy_import_counts"))
+                    self.assertIsNone(self.ledger._legacy_prefix_count(connection, platform, self.SESSION))
+                    self.assertEqual(self.ledger._legacy_prefix_count(connection, platform, "session-without-files"), 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

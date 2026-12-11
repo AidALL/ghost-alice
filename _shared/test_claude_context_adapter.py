@@ -1319,6 +1319,27 @@ class LocateStagedInputTests(TranscriptFileCase):
         self.assertEqual(self.locate(observation(self.TEXT, boundary, native_prompt_id='typed')),
                          dict(status='row-ambiguous', cursor_key=str(self.path)))
 
+    def test_a_row_at_a_taken_position_belongs_to_another_input(self):
+        row = shapes.typed_human(self.TEXT)
+        self.assertNotIn('uuid', row)
+        content, boundary = self.transcript([row], boundary=prefix_boundary)
+        observed = observation(self.TEXT, boundary, native_prompt_id='typed')
+        start, end = span(content, row)
+        found = dict(status='located', actor='human', cursor_key=str(self.path), start_offset=start, end_offset=end,
+                     link_key=None, input_text=self.TEXT)
+        self.assertEqual(self.locate(observed), found)
+        self.assertEqual(self.locate(observed, taken={(str(self.path), start)}), self.not_found())
+        for name, taken in {'end of the row': {(str(self.path), end)}, 'row of another file': {('/other.jsonl', start)},
+                            'uuid of another row': {'other'}, 'no row': set()}.items():
+            with self.subTest(taken=name):
+                self.assertEqual(self.locate(observed, taken=taken), found)
+        earlier, prompt = self.prompt('An earlier request.', uuid='earlier'), self.prompt()
+        content, boundary = self.transcript([earlier, prompt, id_line_row('gaid-1', uuid='line', parent='prompt')])
+        for row, expected in ((prompt, self.not_found()), (earlier, self.located(content, prompt))):
+            with self.subTest(taken=row['uuid']):
+                start, _ = span(content, row)
+                self.assertEqual(self.locate(self.staged(boundary), taken={(str(self.path), start)}), expected)
+
     def test_text_alone_never_locates_a_row(self):
         without_prompt_id = {key: value for key, value in shapes.typed_human(self.TEXT).items() if key != 'promptId'}
         rows = [linked(without_prompt_id, 'no-prompt-id', self.PARENT),

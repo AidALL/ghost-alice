@@ -62,6 +62,10 @@ CONDUCT_PATTERN_CLASSES = (
 MAX_SHARED_INTEGER = (1 << 53) - 1
 INPUT_ANCHOR_FIELDS = ("ledger_revision", "latest_input_event_id", "latest_input_digest", "latest_input_char_count")
 INTAKE_CONTEXT_FIELDS = ("pending_native_inputs", "current_context_input_event_id")
+# Names of the events that record an input. The last one records an input that an earlier release staged only.
+OBSERVED_INPUT_EVENT_NAMES = ("input-observed", "user-input-observed")
+STAGED_INPUT_EVENT_NAME = "staged-input-recorded"
+INPUT_EVENT_NAMES = OBSERVED_INPUT_EVENT_NAMES + (STAGED_INPUT_EVENT_NAME,)
 
 
 def _shared_module(name):
@@ -293,7 +297,7 @@ def _load_legacy_state(paths: dict[str, Path], platform: str, session_id: str, *
         # audit before committing the session to SQLite.
         try:
             for event in _legacy_events(paths, platform, session_id):
-                if event.get("event") in {"input-observed", "user-input-observed"}:
+                if event.get("event") in OBSERVED_INPUT_EVENT_NAMES:
                     if not event.get("event_id") or not event.get("input_digest"):
                         raise ValueError("legacy input lineage is incomplete")
                     state["latest_input_event_id"] = event["event_id"]
@@ -355,14 +359,25 @@ def _check_database(connection: sqlite3.Connection) -> int:
     return version
 
 
+def _has_table(connection: sqlite3.Connection, name: str) -> bool:
+    return connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def _declare_immutable_rows(connection: sqlite3.Connection, table: str, trigger_prefix: str, message: str) -> None:
+    """Declare the triggers that abort every UPDATE and DELETE of the table's rows with the message."""
+    for operation in ('UPDATE', 'DELETE'):
+        connection.execute(f'''CREATE TRIGGER IF NOT EXISTS {trigger_prefix}_{operation.lower()}
+            BEFORE {operation} ON {table}
+            BEGIN SELECT RAISE(ABORT, '{message}'); END''')
+
+
 def _initialize_database(connection: sqlite3.Connection) -> None:
     # Individual statements preserve the caller's transaction; executescript
     # would implicitly commit and break Core atomicity.
     version = connection.execute("PRAGMA user_version").fetchone()[0]
     if version not in (0, LEGACY_STORAGE_VERSION, STORAGE_SCHEMA_VERSION):
         raise ValueError("unsupported Ghost state database schema")
-    if version == 0 and connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone():
+    if version == 0 and _has_table(connection, 'sessions'):
         raise ValueError("unversioned session database; restore its schema version before writing")
     connection.execute("""CREATE TABLE IF NOT EXISTS sessions (
         platform TEXT NOT NULL, session_id TEXT NOT NULL,
@@ -387,13 +402,20 @@ def _initialize_database(connection: sqlite3.Connection) -> None:
         PRIMARY KEY(platform,session_id,input_event_id),
         FOREIGN KEY(platform,session_id,staged_sequence) REFERENCES intent_events(platform,session_id,sequence),
         FOREIGN KEY(platform,session_id,resolved_sequence) REFERENCES intent_events(platform,session_id,sequence))''')
-    for operation in ('UPDATE', 'DELETE'):
-        connection.execute(f'''CREATE TRIGGER IF NOT EXISTS immutable_context_intake_{operation.lower()}
-            BEFORE {operation} ON core_context_intakes
-            BEGIN SELECT RAISE(ABORT, 'immutable context intake'); END''')
+    _declare_immutable_rows(connection, 'core_context_intakes', 'immutable_context_intake', 'immutable context intake')
+    connection.execute("""CREATE TABLE IF NOT EXISTS core_input_texts (
+        platform TEXT NOT NULL, session_id TEXT NOT NULL, input_event_id TEXT NOT NULL,
+        input_text TEXT NOT NULL, event_sequence INTEGER NOT NULL,
+        PRIMARY KEY(platform, session_id, input_event_id),
+        FOREIGN KEY(platform, session_id, event_sequence) REFERENCES intent_events(platform, session_id, sequence))""")
+    _declare_immutable_rows(connection, 'core_input_texts', 'immutable_input_text', 'immutable input text')
     connection.execute("""CREATE TABLE IF NOT EXISTS legacy_migrations (
         platform TEXT NOT NULL, session_id TEXT NOT NULL, sources_json TEXT NOT NULL,
         imported_at TEXT NOT NULL, PRIMARY KEY(platform, session_id),
+        FOREIGN KEY(platform, session_id) REFERENCES sessions(platform, session_id))""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS legacy_import_counts (
+        platform TEXT NOT NULL, session_id TEXT NOT NULL, event_count INTEGER NOT NULL CHECK(event_count >= 0),
+        PRIMARY KEY(platform, session_id),
         FOREIGN KEY(platform, session_id) REFERENCES sessions(platform, session_id))""")
     connection.execute("""CREATE TABLE IF NOT EXISTS session_discovery (
         platform TEXT PRIMARY KEY, session_id TEXT NOT NULL,
@@ -668,6 +690,7 @@ def _load_state_for_update(connection, paths, platform, session_id):
     if sources:
         connection.execute("INSERT INTO legacy_migrations VALUES(?,?,?,?)",
                            (platform, session_id, json.dumps(sources, sort_keys=True), utc_now()))
+        connection.execute("INSERT INTO legacy_import_counts VALUES(?,?,?)", (platform, session_id, len(events)))
     return state
 
 
@@ -961,9 +984,7 @@ def _verify_moved_database(source: Path, current: Path) -> None:
                         if after is None or after[-1] < row[-1]:
                             fail(table)
                         for observation in (row, after):
-                            event = new.execute('SELECT event_json FROM intent_events WHERE platform=? AND session_id=? '
-                                'AND sequence=?', (*observation[:2], observation[-1])).fetchone()
-                            if event is None or not _observation_matches(json.loads(event[0]), *observation[:-1]):
+                            if not _observation_at_sequence(new, *observation[:2], observation[-1], *observation[2:-1]):
                                 fail(table)
                     continue
                 if table == 'session_discovery' and columns == ('platform', 'session_id'):
@@ -1708,6 +1729,45 @@ def _record_native_wait(connection, state, observation, cause):
         pending_count=len(_pending_native_inputs(state)), input_event_id=state['latest_input_event_id']))
 
 
+def _record_staged_input(connection, state, staged, inputs, *, text=None, native_row=None):
+    """Record the input event and the text of an input that an earlier release staged; return the event's (sequence, event).
+
+    staged is the (sequence, event) of the input's native-input-staged event. inputs holds the (sequence, event) of
+    the session's input events by input ID, as the caller read them in this transaction; a new event is added to it.
+    An input that has its event gets no second one. The text is recorded only when the event's fingerprint matches
+    it. The session's current input stays the same.
+    """
+    platform, session_id = state['platform'], state['session_id']
+    staged_sequence, observation = staged
+    transport = observation['transport_observation_id']
+    event_id = _staged_input_id(platform, session_id, transport, inputs)
+    if event_id is None:
+        event_id = _staged_input_ids(platform, session_id, transport)[STAGED_INPUT_EVENT_NAME]
+        event = dict(ts=observation['ts'], event=STAGED_INPUT_EVENT_NAME, platform=platform, session_id=session_id,
+                     event_id=event_id, input_event_id=event_id, transport_observation_id=transport,
+                     input_digest=observation['input_digest'], input_char_count=observation['input_char_count'],
+                     staged_sequence=staged_sequence)
+        if native_row is not None:
+            event['native_row'] = native_row
+        inputs[event_id] = _commit(connection, state, event), event
+    sequence, event = inputs[event_id]
+    if text is not None and _observation_matches(event, platform, session_id, event_id, text_digest(text), len(text),
+                                                 lineage_required=False):
+        connection.execute('INSERT OR IGNORE INTO core_input_texts VALUES(?,?,?,?,?)',
+                           (platform, session_id, event_id, text, sequence))
+    return sequence, event
+
+
+def _make_staged_input_current(connection, state, event):
+    """Record the input of a staged-input-recorded event as the session's current input."""
+    state.update(latest_input_event_id=event['event_id'], latest_input_digest=event['input_digest'],
+                 latest_input_char_count=event['input_char_count'], intake_status='observed')
+    _commit(connection, state, dict(ts=utc_now(), event='staged-input-made-current', platform=state['platform'],
+        session_id=state['session_id'], input_event_id=event['event_id'],
+        transport_observation_id=event['transport_observation_id']))
+    _persist_canonical_intake(connection, state, native=True)
+
+
 def reconcile_native_inputs(*, root: Path | None = None, platform: str, session_id: str,
                             transaction: sqlite3.Connection | None = None,
                             record_wait: bool = False) -> dict[str, Any]:
@@ -1917,8 +1977,7 @@ def _context_input_binding(connection, root, state, event_id):
     def require(condition):
         if not condition:
             raise ValueError('Original SDK context intake is unavailable or unverified')
-    require(connection is not None and connection.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='core_context_intakes'").fetchone())
+    require(connection is not None and _has_table(connection, 'core_context_intakes'))
     owner = (state['platform'],state['session_id'])
     row = connection.execute('''SELECT payload_json,staged_sequence,resolved_sequence FROM core_context_intakes
         WHERE platform=? AND session_id=? AND input_event_id=?''', (*owner,event_id)).fetchone()
@@ -2009,12 +2068,162 @@ def _imported_event_count(connection: sqlite3.Connection, root: Path, state: dic
         return None
 
 
-def _observation_matches(event, platform, session_id, event_id, digest, count) -> bool:
-    return (isinstance(event, dict) and event.get("event") in {"input-observed", "user-input-observed"}
+def _observation_matches(event, platform, session_id, event_id, digest, count, *, lineage_required=True) -> bool:
+    """Whether the event records this input. With lineage_required=False, an event without an input_event_id field
+    also records it."""
+    return (isinstance(event, dict) and event.get("event") in INPUT_EVENT_NAMES
             and event.get("platform") == platform and event.get("session_id") == session_id
-            and event.get("event_id") == event_id and event.get("input_event_id") == event_id
+            and event.get("event_id") == event_id
+            and (event.get("input_event_id") == event_id or not (lineage_required or "input_event_id" in event))
             and event.get("input_digest") == digest and type(event.get("input_char_count")) is int
             and event["input_char_count"] == count)
+
+
+def _observation_at_sequence(connection, platform, session_id, sequence, event_id, digest, count, *,
+                             lineage_required=True) -> bool:
+    """Whether the session's event at the sequence records this input."""
+    event = connection.execute("SELECT event_json FROM intent_events WHERE platform=? AND session_id=? AND sequence=?",
+                               (platform, session_id, sequence)).fetchone()
+    return event is not None and _observation_matches(json.loads(event[0]), platform, session_id, event_id, digest, count,
+                                                      lineage_required=lineage_required)
+
+
+def _input_events(connection, platform, *, session_id=None, event_ids=None):
+    """The (session_id, sequence, event) of the platform's input events, limited to the session and the input IDs given."""
+    if event_ids is not None and not event_ids:
+        return []
+    conditions = "platform=? AND json_extract(event_json, '$.event') IN (?, ?, ?)"
+    values = [platform, *INPUT_EVENT_NAMES]
+    if session_id is not None:
+        conditions += " AND session_id=?"
+        values.append(session_id)
+    if event_ids is not None:
+        conditions += " AND json_extract(event_json, '$.event_id') IN (SELECT value FROM json_each(?))"
+        values.append(json.dumps(list(event_ids)))
+    return [(session, sequence, json.loads(raw)) for session, sequence, raw in connection.execute(
+        f"SELECT session_id,sequence,event_json FROM intent_events WHERE {conditions} ORDER BY session_id,sequence", values)]
+
+
+def _staged_input_ids(platform, session_id, transport_observation_id):
+    """The IDs that an input staged by an earlier release can have, by the name of the event that records the input.
+
+    The release that records the input computes its ID with the name of that event.
+    """
+    return {name: json_digest(dict(event=name, platform=platform, session_id=session_id,
+                                   transport_observation_id=transport_observation_id)) for name in INPUT_EVENT_NAMES}
+
+
+def _staged_input_id(platform, session_id, transport_observation_id, input_ids):
+    """The ID, among input_ids, of an input that an earlier release staged, or None."""
+    return next((event_id for event_id in _staged_input_ids(platform, session_id, transport_observation_id).values()
+                 if event_id in input_ids), None)
+
+
+def _resolved_input_id(platform, session_id, event, input_ids):
+    """The ID of the input whose transcript row a native-input-resolved event records, or None.
+
+    An event of an earlier release carries no link_key, and its input_event_id names the input that was current
+    when the row was found, which need not be the row's own input; that input's ID is looked up among input_ids.
+    """
+    if 'link_key' in event:
+        return event['input_event_id']
+    return _staged_input_id(platform, session_id, event['transport_observation_id'], input_ids)
+
+
+def _input_sequences(connection, platform, session_id):
+    """Each input ID of the session with the input's sequence: the place in the event order where the input was received.
+
+    That place is the staging event for an input that an earlier release staged, and the input event for any other.
+    """
+    inputs = [(sequence, event) for _, sequence, event in _input_events(connection, platform, session_id=session_id)
+              if isinstance(event.get('event_id'), str)]
+    input_ids = {event['event_id'] for _, event in inputs}
+    staged, received = {}, {}
+    for sequence, raw in connection.execute('''SELECT sequence,event_json FROM intent_events
+            WHERE platform=? AND session_id=?
+            AND json_extract(event_json,'$.event') IN ('native-input-staged','native-input-resolved')
+            ORDER BY sequence''', (platform, session_id)):
+        event = json.loads(raw)
+        transport = event['transport_observation_id']
+        if event['event'] == 'native-input-resolved':
+            if transport in staged:
+                received[_resolved_input_id(platform, session_id, event, input_ids)] = staged[transport]
+        elif 'input_event_id' not in event:
+            staged[transport] = sequence
+    sequences = {}
+    for sequence, event in inputs:
+        event_id = event['event_id']
+        sequences.setdefault(event_id, event.get('staged_sequence', received.get(event_id, sequence)))
+    return sequences
+
+
+def _last_observed_sequence(connection, platform, session_id) -> int:
+    """The largest sequence among the inputs that the session observed, or 0."""
+    sequences = _input_sequences(connection, platform, session_id)
+    return max((sequences[event['event_id']] for _, _, event in _input_events(connection, platform, session_id=session_id)
+                if event['event'] in OBSERVED_INPUT_EVENT_NAMES and isinstance(event.get('event_id'), str)), default=0)
+
+
+def _legacy_prefix_count(connection, platform, session_id) -> int | None:
+    """How many of the session's first events Core code copied from JSON files, or None when no record tells it."""
+    owner = (platform, session_id)
+    if connection.execute("SELECT 1 FROM legacy_migrations WHERE platform=? AND session_id=?", owner).fetchone() is None:
+        return 0
+    if not _has_table(connection, 'legacy_import_counts'):
+        return None
+    row = connection.execute("SELECT event_count FROM legacy_import_counts WHERE platform=? AND session_id=?",
+                             owner).fetchone()
+    return None if row is None else row[0]
+
+
+def _copied_legacy_input(event_id, event, event_sequence, copied_count, canonical_intake) -> bool:
+    """Whether the input was copied from JSON files; the copy of an input does not prove that Core code received it.
+
+    event_sequence is where the session recorded the input or made it current, copied_count is what
+    _legacy_prefix_count returns, and canonical_intake is what _canonical_intake_record returns. With an unknown
+    count, the fields that only this release writes or the canonical intake prove that the input was not copied.
+    """
+    if copied_count is not None:
+        return event_sequence <= copied_count
+    return not ('observed_at_microseconds' in event or event['event'] == STAGED_INPUT_EVENT_NAME
+                or canonical_intake == (event_id, event['input_digest'], event['input_char_count'], event_sequence))
+
+
+def _recorded_inputs(connection, state, event_ids=None):
+    """Each input ID that the ledger database proves for the session, limited to event_ids when they are given.
+
+    The value is the input's (sequence, digest, character count, event sequence). The number of statements does not
+    depend on the number of inputs, so a caller that judges several inputs calls this function once.
+    """
+    owner = state['platform'], state['session_id']
+    events = {}
+    for _, sequence, event in _input_events(connection, owner[0], session_id=owner[1], event_ids=event_ids):
+        if isinstance(event.get('event_id'), str):
+            events.setdefault(event['event_id'], []).append((sequence, event))
+    made_current = dict(connection.execute('''SELECT json_extract(event_json,'$.input_event_id'),MAX(sequence)
+        FROM intent_events WHERE platform=? AND session_id=?
+        AND json_extract(event_json,'$.event')='staged-input-made-current' GROUP BY 1''', owner))
+    copied_count = _legacy_prefix_count(connection, *owner)
+    canonical_intake = _canonical_intake_record(connection, state)
+    recorded = {}
+    for event_id, found in events.items():
+        sequence, event = found[0]
+        digest, count = event.get('input_digest'), event.get('input_char_count')
+        if (len(found) != 1 or not isinstance(digest, str) or not digest.startswith('sha256:') or len(digest) != 71
+                or type(count) is not int or count < 0
+                or not _observation_matches(event, *owner, event_id, digest, count)):
+            continue
+        # A staged input counts from the event that made it current.
+        since = made_current.get(event_id) if event['event'] == STAGED_INPUT_EVENT_NAME else sequence
+        if since is not None and not _copied_legacy_input(event_id, event, since, copied_count, canonical_intake):
+            recorded[event_id] = (digest, count, sequence)
+    sequences = _input_sequences(connection, *owner) if recorded else {}
+    return {event_id: (sequences[event_id], *values) for event_id, values in recorded.items()}
+
+
+def _recorded_input(connection, state, event_id):
+    """The (sequence, digest, character count, event sequence) of an input that the ledger database proves, or None."""
+    return _recorded_inputs(connection, state, {event_id}).get(event_id)
 
 
 def _current_observation_sequence(connection: sqlite3.Connection, state: dict[str, Any]) -> int | None:
@@ -2032,7 +2241,7 @@ def _current_observation_sequence(connection: sqlite3.Connection, state: dict[st
 
 
 def _canonical_intake_record(connection: sqlite3.Connection, state: dict[str, Any]):
-    if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='canonical_intakes'").fetchone():
+    if not _has_table(connection, 'canonical_intakes'):
         return None
     return connection.execute("""SELECT input_event_id,input_digest,input_char_count,event_sequence
         FROM canonical_intakes WHERE platform=? AND session_id=?""",
@@ -2044,9 +2253,7 @@ def _trusted_current_intake_sequence(connection: sqlite3.Connection, state: dict
     if record is None or tuple(record[:3]) != (state["latest_input_event_id"], state["latest_input_digest"],
                                              state["latest_input_char_count"]):
         return None
-    event = connection.execute("SELECT event_json FROM intent_events WHERE platform=? AND session_id=? AND sequence=?",
-                               (state["platform"], state["session_id"], record[3])).fetchone()
-    if event is None or not _observation_matches(json.loads(event[0]), state["platform"], state["session_id"], *record[:3]):
+    if not _observation_at_sequence(connection, state["platform"], state["session_id"], record[3], *record[:3]):
         return None
     return record[3]
 

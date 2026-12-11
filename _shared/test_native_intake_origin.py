@@ -311,6 +311,23 @@ class IntakeOriginQueueTests(unittest.TestCase):
                          ['sdk', 'context', 'human', 'human'])
         self.assertEqual([event['cause'] for event in self.events('native-input-superseded')], ['row-not-found'])
 
+    def test_a_new_input_is_recorded_where_the_number_of_copied_events_is_unknown(self):
+        copied = dict(event='input-observed', platform='claude', session_id=SESSION, event_id='copied',
+                      input_event_id='copied', input_digest=digest('Copied request.'), input_char_count=15)
+        paths = ledger.session_paths(**self.coords)
+        ledger.write_json(paths['state'], dict(ledger.default_state('claude', SESSION), latest_input_event_id='copied',
+                                               latest_input_digest=copied['input_digest'], latest_input_char_count=15))
+        paths['events'].write_text(json.dumps(copied) + '\n', encoding='utf-8')
+        ledger.migrate_session(**self.coords)
+        with ledger.storage_transaction(self.root) as connection:
+            # An earlier release copied the files without recording how many events they held.
+            self.assertEqual(connection.execute('DELETE FROM legacy_import_counts').rowcount, 1)
+        state = self.human('Typed after the copy.')
+        with ledger._read_connection(self.root) as connection:
+            recorded = ledger._recorded_input(connection, state, state['latest_input_event_id'])
+            self.assertIsNone(ledger._recorded_input(connection, state, 'copied'))
+        self.assertEqual(recorded[1:3], (digest('Typed after the copy.'), len('Typed after the copy.')))
+
     def test_reconcile_reads_each_transcript_once(self):
         for index in range(30):
             text = f'Typed request {index}.'

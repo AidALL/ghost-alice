@@ -883,7 +883,8 @@ def locate_staged_input(observation, session_id, cursors, *, cache=None, taken=N
     transcript-read-failed. An input staged with input_event_id is located through the rows
     that carry its input ID line: each row's parentUuid chain leads to the first prompt-shaped
     row. An input staged without one is located by the host's promptId. Equal text alone
-    locates no row. taken holds the link keys of rows that already belong to other inputs.
+    locates no row. taken holds the link key and the (cursor key, start offset) of each row that
+    already belongs to another input; a row without a uuid is known by its position alone.
     """
     unavailable = dict(status='transcript-unavailable')
     boundary = observation.get('transcript_boundary')
@@ -908,10 +909,10 @@ def locate_staged_input(observation, session_id, cursors, *, cache=None, taken=N
     def prompt_shaped(entry):
         return owns_row(entry, session_id) and is_input_row(entry) and not is_transcript_only(entry)
 
-    def usable(entry):
+    def usable(row_start, entry):
         return (prompt_shaped(entry) and not is_interrupt_row(entry)
                 and matches_input_text(_row_content(entry), observation)
-                and (taken is None or row_link_key(entry) not in taken))
+                and (taken is None or taken.isdisjoint({row_link_key(entry), (cursor_key, row_start)})))
 
     if observation.get('input_event_id') is not None:
         rows, reached = snapshot.rows_by_uuid(start), {}
@@ -920,14 +921,15 @@ def locate_staged_input(observation, session_id, cursors, *, cache=None, taken=N
                 row = _first_row_above(rows, entry, prompt_shaped)
                 if row is not None:
                     reached[row[2]['uuid']] = row
-        candidates = [row for row in reached.values() if usable(row[2])]
+        candidates = [row for row in reached.values() if usable(row[0], row[2])]
     else:
         candidates = []
         for row_start, end in snapshot.rows_with(observation.get('input_char_count'), observation.get('input_digest'), start):
             entry = json.loads(snapshot.raw[row_start - snapshot.base:end - snapshot.base])
             # promptId belongs to a native prompt grain and may repeat, so it narrows the
             # rows with the staged text and never identifies an input on its own.
-            if entry.get('promptId') is not None and prompt_id_matches(entry, observation) and usable(entry):
+            if (entry.get('promptId') is not None and prompt_id_matches(entry, observation)
+                    and usable(row_start, entry)):
                 candidates.append((row_start, end, entry))
     if len(candidates) != 1:
         return dict(status='row-ambiguous' if candidates else 'row-not-found', cursor_key=cursor_key)
