@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import claude_context_adapter
 import native_transcript
 from native_transcript import assistant_text_this_turn, native_input_actor, stop_response_text
 
@@ -253,6 +254,105 @@ class AppendBoundaryTests(unittest.TestCase):
         snapshot = native_transcript.TranscriptSnapshot((7, 9), b'')
         stored_bytes = b'["/tmp/\\ud55c\\uae00/trace.jsonl", 7, 9]'
         self.assertEqual(snapshot.cursor_key('/tmp/한글/trace.jsonl'), hashlib.sha256(stored_bytes).hexdigest())
+
+
+class CursorReadTests(unittest.TestCase):
+    """A stored position is reused only while the bytes before it are the bytes its entry recorded."""
+
+    ROWS = b''.join(b'{"row":%d}\n' % number for number in range(6))  # ten bytes a row
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name).resolve()
+        self.path = self.folder / 'transcript.jsonl'
+        self.path.write_bytes(self.ROWS)
+
+    def entry(self, offset):
+        return dict(offset=offset, **native_transcript.cursor_tail(self.ROWS[:offset]))
+
+    def read(self, entry, start, **options):
+        return native_transcript.read_appended(str(self.path), lambda key: (entry, start), **options)
+
+    def test_cursor_key_is_the_resolved_path_without_file_identity(self):
+        key = native_transcript.cursor_key(str(self.path))
+        self.assertEqual(key, str(self.path))
+        link = self.folder / 'link.jsonl'
+        link.symlink_to(self.path)
+        self.assertEqual(native_transcript.cursor_key(str(link)), key)
+        self.path.unlink()
+        self.path.write_bytes(b'{"replaced":true}\n')
+        self.assertEqual(native_transcript.cursor_key(str(self.path)), key)
+        self.assertEqual(claude_context_adapter.TranscriptSnapshot(b'').cursor_key(str(link)), key)
+
+    def test_cursor_tail_covers_at_most_the_last_4096_bytes(self):
+        short, long = b'row\n', b'x' * 5000 + b'\n'
+        self.assertEqual(native_transcript.cursor_tail(short),
+                         dict(tail_length=len(short), tail_digest=native_transcript.text_digest(short)))
+        self.assertEqual(native_transcript.cursor_tail(long),
+                         dict(tail_length=4096, tail_digest=native_transcript.text_digest(long[-4096:])))
+        self.assertEqual(native_transcript.cursor_tail(b''),
+                         dict(tail_length=0, tail_digest=native_transcript.text_digest(b'')))
+
+    def test_tail_matches_requires_the_recorded_length_line_end_and_digest(self):
+        tail = b'{"row":1}\n'
+        entry = native_transcript.cursor_tail(tail)
+        self.assertTrue(native_transcript.tail_matches(tail, entry))
+        self.assertTrue(native_transcript.tail_matches(b'', native_transcript.cursor_tail(b'')))
+        self.assertFalse(native_transcript.tail_matches(tail[1:], entry))
+        self.assertFalse(native_transcript.tail_matches(b'{"row":2}\n', entry))
+        unfinished = b'{"row":1} '
+        self.assertFalse(native_transcript.tail_matches(unfinished, native_transcript.cursor_tail(unfinished)))
+
+    def test_read_appended_starts_where_a_valid_entry_allows(self):
+        entry = self.entry(30)
+        appended = self.read(entry, 30)
+        self.assertEqual(appended, dict(cursor_key=native_transcript.cursor_key(str(self.path)), base=30,
+                                        raw=self.ROWS[30:], before=self.ROWS[:30], first_line=self.ROWS[:10]))
+        self.assertEqual(len(appended['raw']), self.path.stat().st_size - entry['offset'])
+        earlier = self.read(entry, 20, strict=True)
+        self.assertEqual((earlier['base'], earlier['raw'], earlier['before']), (20, self.ROWS[20:], self.ROWS[:20]))
+
+    def test_read_appended_without_a_usable_position_reads_from_the_first_byte(self):
+        for name, select in (('no entry', lambda key: None), ('entry at the first byte', lambda key: (self.entry(0), 0))):
+            with self.subTest(select=name):
+                appended = native_transcript.read_appended(str(self.path), select, strict=True)
+                self.assertEqual((appended['base'], appended['raw'], appended['before'], appended['first_line']),
+                                 (0, self.ROWS, b'', self.ROWS[:10]))
+
+    def test_read_appended_does_not_trust_an_entry_the_file_no_longer_matches(self):
+        longer = self.ROWS + b'{"row":6}\n'
+        cases = {
+            'position beyond the file': (dict(offset=70, **native_transcript.cursor_tail(longer)), 70),
+            'position inside a row': (dict(offset=35, **native_transcript.cursor_tail(self.ROWS[:35])), 35),
+            'other bytes before the position': (dict(self.entry(30), tail_digest=native_transcript.text_digest(b'other')), 30),
+            'start after the position': (self.entry(30), 40),
+            'start before the file': (self.entry(30), -1),
+            'no recorded bytes': (dict(offset=30, **native_transcript.cursor_tail(b'')), 30),
+            'more recorded bytes than the position': (dict(self.entry(30), tail_length=31), 30),
+        }
+        for name, (entry, start) in cases.items():
+            with self.subTest(entry=name):
+                self.assertIsNone(self.read(entry, start, strict=True))
+                appended = self.read(entry, start)
+                self.assertEqual((appended['base'], appended['raw'], appended['before']), (0, self.ROWS, b''))
+
+    def test_read_appended_accepts_the_same_bytes_in_a_new_file_at_the_path(self):
+        entry = self.entry(30)
+        copied = self.folder / 'copied.jsonl'
+        copied.write_bytes(self.ROWS)
+        self.path.unlink()
+        copied.rename(self.path)
+        self.assertEqual(self.read(entry, 30, strict=True)['base'], 30)
+
+    def test_read_appended_returns_at_most_4096_bytes_before_the_position(self):
+        rows = b''.join(b'{"row":%04d}\n' % number for number in range(500))  # thirteen bytes a row
+        self.path.write_bytes(rows)
+        offset = 13 * 400
+        appended = self.read(dict(offset=offset, **native_transcript.cursor_tail(rows[:offset])), offset, strict=True)
+        self.assertEqual(appended['before'], rows[offset - 4096:offset])
+        self.assertEqual(appended['first_line'], rows[:13])
+        self.assertEqual(appended['raw'], rows[offset:])
 
 
 class CodexOwnershipTests(unittest.TestCase):

@@ -6,9 +6,20 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claude_context_adapter as adapter
+import native_transcript
+import source_reference
+import test_native_transcript as shapes
+
+
+SESSION = shapes.SESSION
+# Rows Claude Code 2.1.332 writes for a built-in slash command and its output.
+COMMAND_NAME = ('<command-name>/model</command-name>\n            <command-message>model</command-message>\n'
+                '            <command-args></command-args>')
+COMMAND_OUTPUT = '<local-command-stdout>Set model to Default</local-command-stdout>'
 
 
 def digest(value):
@@ -22,6 +33,79 @@ def message(role, *blocks):
 
 def text(value):
     return dict(type='text', text=value)
+
+
+def linked(row, uuid, parent=None, **fields):
+    """A transcript row at its place in the host's parentUuid chain."""
+    return dict(row, uuid=uuid, parentUuid=parent, **fields)
+
+
+def command_row(content, **fields):
+    """A user row the host writes without the promptSource key and without running the prompt hook."""
+    return dict(type='user', sessionId=SESSION, isSidechain=False, promptId='command',
+                message=dict(role='user', content=content), **fields)
+
+
+def interrupt(content='[Request interrupted by user]', **fields):
+    return dict(type='user', sessionId=SESSION, isSidechain=False,
+                message=dict(role='user', content=[text(content)]), **fields)
+
+
+def answer(content, **fields):
+    return dict(type='assistant', sessionId=SESSION, isSidechain=False,
+                message=dict(role='assistant', content=[text(content)]), **fields)
+
+
+def compact_summary(content, **fields):
+    """The summary row the host writes after compaction; it is shown in the transcript only."""
+    return dict(type='user', sessionId=SESSION, isSidechain=False, isCompactSummary=True,
+                isVisibleInTranscriptOnly=True, message=dict(role='user', content=content), **fields)
+
+
+def id_line_row(input_event_id, *, uuid, parent, before=(), after=()):
+    """Claude Code 2.1.332 attachment row that carries the systemMessage of a UserPromptSubmit hook."""
+    content = '\n'.join([*before, 'ghost-alice-input-id: ' + input_event_id, *after])
+    return dict(type='attachment', sessionId=SESSION, entrypoint='sdk-cli', userType='external', isSidechain=False,
+                uuid=uuid, parentUuid=parent,
+                attachment=dict(type='hook_system_message', hookName='UserPromptSubmit',
+                                hookEvent='UserPromptSubmit', toolUseID='hook-use', content=content))
+
+
+def earlier_turns(count):
+    """Typed prompts and their answers; twelve turns put more than 4096 bytes before the next row."""
+    rows, parent = [], None
+    for number in range(count):
+        rows.append(linked(shapes.typed_human(f'Earlier request {number}.'), f'earlier-{number}', parent))
+        parent = f'earlier-answer-{number}'
+        rows.append(linked(answer(f'Earlier answer {number}. ' + 'x' * 200), parent, f'earlier-{number}'))
+    return rows
+
+
+def transcript_bytes(rows):
+    return b''.join(json.dumps(row).encode() + b'\n' for row in rows)
+
+
+def span(content, row):
+    """(start, end) of the row's line in the transcript bytes."""
+    line = json.dumps(row).encode() + b'\n'
+    start = content.index(line)
+    return start, start + len(line)
+
+
+def tail_boundary(path, content, offset):
+    """A boundary that records its position and the bytes before it."""
+    return dict(path=str(path), offset=offset, **native_transcript.cursor_tail(content[:offset]))
+
+
+def prefix_boundary(path, content, offset):
+    """A boundary that records a digest of the whole prefix; its device and inode numbers are fixed values."""
+    return dict(path=str(path), device=7, inode=9, offset=offset,
+                prefix_digest=hashlib.sha256(content[:offset]).hexdigest())
+
+
+def observation(content, boundary, **fields):
+    return dict(input_digest=source_reference.text_digest(content), input_char_count=len(content),
+                transcript_boundary=boundary, **fields)
 
 
 class ClaudeContextAdapterTests(unittest.TestCase):
@@ -703,6 +787,697 @@ class ClaudeContextAdapterTests(unittest.TestCase):
         updated, observations = self.apply(request=request)
         self.assertEqual(updated, request)
         self.assertEqual(observations, [])
+
+
+class InputRowShapeTests(unittest.TestCase):
+    """Row judgments read the host's markers on a row and never who sent it."""
+
+    NOTIFICATION = dict(kind='task-notification', producer='session-task')
+    IMAGE = dict(type='image', source=dict(type='base64', media_type='image/png', data='iVBORw0KGgo='))
+
+    def notification_attachment(self):
+        return shapes.queued(dict(type='queued_command', commandMode='task-notification', origin=self.NOTIFICATION,
+                                  prompt='<task-notification>done</task-notification>'))
+
+    def prompt_attachments(self):
+        """queued_command rows whose prompt is text or a block list, in each mode and origin the host writes."""
+        def queued(**attachment):
+            return shapes.queued(dict(type='queued_command', **attachment))
+        return {
+            'human': shapes.queued_human(),
+            'human with an image': shapes.queued_human_with_image(),
+            'human with a meta attachment': shapes.queued(dict(shapes.queued_human()['attachment'], isMeta=True)),
+            'human on a meta row': dict(shapes.queued_human(), isMeta=True),
+            'app event without origin': shapes.queued_app_event(),
+            'peer hand-back': shapes.queued_peer(),
+            'agent origin': queued(commandMode='prompt', origin=dict(kind='agent'), prompt='Agent note.'),
+            'queued task notification': self.notification_attachment(),
+            'queued task notification on a meta row': dict(self.notification_attachment(), isMeta=True),
+            'retry without origin': queued(commandMode='prompt', prompt='Try again', rowSource='local'),
+            'mode this reader does not know': queued(commandMode='bash', prompt='ls'),
+            'no mode': queued(prompt='No mode.'),
+            'queued image only': queued(commandMode='prompt', origin=dict(kind='human'), prompt=[self.IMAGE]),
+        }
+
+    def other_attachments(self):
+        def queued(**attachment):
+            return shapes.queued(dict(type='queued_command', commandMode='prompt', **attachment))
+        return {
+            'sidechain': dict(shapes.queued_human(), isSidechain=True),
+            'no prompt': queued(),
+            'prompt number': queued(prompt=5),
+            'prompt object': queued(prompt=text('x')),
+            'block without type': queued(prompt=[dict(text='x')]),
+            'hook message': id_line_row('gaid-1', uuid='line', parent='prompt'),
+            'another attachment type with a prompt': shapes.queued(dict(type='edited_text_file', prompt='Text.')),
+            'no attachment': dict(type='attachment', sessionId=SESSION, isSidechain=False),
+        }
+
+    def prompt_user_rows(self):
+        notification = dict(shapes.typed_human(), promptSource='system', turnOrigin='task_notification',
+                            origin=self.NOTIFICATION)
+        return {
+            'typed prompt': shapes.typed_human(),
+            'image only': dict(shapes.typed_human(), message=dict(role='user', content=[self.IMAGE])),
+            'turn the SDK started': shapes.desktop_sdk(),
+            'task notification': notification,
+            'task notification with meta': dict(notification, isMeta=True),
+            'typed text that begins like a command row': dict(
+                shapes.typed_human(), promptSource='typed', message=dict(role='user', content=COMMAND_NAME)),
+            'custom command': command_row('<command-message>review</command-message>\n'
+                                          '<command-name>/review</command-name>'),
+            'shell input': command_row('<bash-input>true</bash-input>'),
+            'shell output': command_row('<bash-stdout></bash-stdout><bash-stderr></bash-stderr>'),
+            'interrupt': interrupt(),
+        }
+
+    def local_command_rows(self):
+        return {
+            'command name': command_row(COMMAND_NAME),
+            'command output': command_row(COMMAND_OUTPUT),
+            'command name without a prompt ID': {key: value for key, value in command_row(COMMAND_NAME).items()
+                                                 if key != 'promptId'},
+        }
+
+    def rows_that_are_not_inputs(self):
+        return {
+            'tool result': dict(type='user', sessionId=SESSION, isSidechain=False, message=dict(
+                role='user', content=[dict(type='tool_result', tool_use_id='call', content='result')])),
+            'skill body': command_row('Base directory for this skill: /skills/example', isMeta=True),
+            'stop hook feedback': command_row('Stop hook feedback:\n- continue', isMeta=True),
+            'command caveat': command_row('<local-command-caveat>Caveat</local-command-caveat>', isMeta=True),
+            'answer': answer('Answer.'),
+            'system command row': dict(type='system', subtype='local_command', sessionId=SESSION,
+                                       isSidechain=False, content=COMMAND_NAME),
+            **self.local_command_rows(),
+            **self.other_attachments(),
+        }
+
+    def test_input_id_line_row_is_the_prompt_hook_message_that_carries_the_line(self):
+        self.assertEqual(adapter.input_id_line('gaid-1'), 'ghost-alice-input-id: gaid-1')
+        row = id_line_row('gaid-1', uuid='line', parent='prompt')
+        among_lines = id_line_row('gaid-1', uuid='line', parent='prompt', before=['Notice.'], after=['More.'])
+        self.assertTrue(adapter.has_input_id_line(row, 'gaid-1'))
+        self.assertTrue(adapter.has_input_id_line(among_lines, 'gaid-1'))
+        self.assertFalse(adapter.has_input_id_line(row, 'gaid-2'))
+        self.assertFalse(adapter.has_input_id_line(row, 'gaid'))
+        changes = {
+            'another hook event': dict(hookEvent='Stop'),
+            'another attachment type': dict(type='hook_additional_context'),
+            'content that is not text': dict(content=['ghost-alice-input-id: gaid-1']),
+            'line inside a longer line': dict(content='see ghost-alice-input-id: gaid-1'),
+        }
+        for name, change in changes.items():
+            with self.subTest(change=name):
+                self.assertFalse(adapter.has_input_id_line(dict(row, attachment=dict(row['attachment'], **change)),
+                                                           'gaid-1'))
+        for name, other in {'user row': shapes.typed_human('ghost-alice-input-id: gaid-1'),
+                            'row of another type with the attachment': dict(row, type='user'),
+                            'row without an attachment': dict(type='attachment')}.items():
+            with self.subTest(row=name):
+                self.assertFalse(adapter.has_input_id_line(other, 'gaid-1'))
+
+    def test_content_user_attachment_needs_only_a_queued_prompt_outside_a_sidechain(self):
+        for name, row in self.prompt_attachments().items():
+            with self.subTest(row=name):
+                self.assertTrue(adapter.is_content_user_attachment(row))
+        user_row_with_attachment = dict(shapes.typed_human(), attachment=shapes.queued_human()['attachment'])
+        for name, row in {**self.other_attachments(), 'user row': shapes.typed_human(),
+                          'user row with a queued attachment': user_row_with_attachment}.items():
+            with self.subTest(row=name):
+                self.assertFalse(adapter.is_content_user_attachment(row))
+
+    def test_input_rows_are_prompt_rows_and_queued_prompts_whoever_sent_them(self):
+        for name, row in {**self.prompt_user_rows(), **self.prompt_attachments()}.items():
+            with self.subTest(row=name):
+                self.assertTrue(adapter.is_input_row(row))
+        for name, row in self.rows_that_are_not_inputs().items():
+            with self.subTest(row=name):
+                self.assertFalse(adapter.is_input_row(row))
+
+    def test_local_command_row_is_a_built_in_command_row_the_host_wrote_without_a_prompt_source(self):
+        for name, row in self.local_command_rows().items():
+            with self.subTest(row=name):
+                self.assertTrue(adapter.is_local_command_row(row))
+        others = {**self.prompt_user_rows(), **self.prompt_attachments(), **self.rows_that_are_not_inputs(),
+                  'command name in a block list': command_row([text(COMMAND_NAME)]),
+                  'command name on a row of another type': dict(command_row(COMMAND_NAME), type='system')}
+        for name in self.local_command_rows():
+            del others[name]
+        for name, row in others.items():
+            with self.subTest(row=name):
+                self.assertFalse(adapter.is_local_command_row(row))
+
+    def test_interrupt_row_is_the_single_text_block_the_host_wrote_without_a_prompt_source(self):
+        tool_use = '[Request interrupted by user for tool use]'
+        for row in (interrupt(), interrupt(tool_use)):
+            with self.subTest(text=row['message']['content'][0]['text']):
+                self.assertTrue(adapter.is_interrupt_row(row))
+                self.assertTrue(adapter.is_input_row(row))
+        others = {
+            'same text the user typed': interrupt(promptSource='typed'),
+            'same text as a string': command_row('[Request interrupted by user]'),
+            'two blocks': dict(interrupt(), message=dict(role='user', content=[text(tool_use), text('more')])),
+            'another text': interrupt('[Request interrupted]'),
+            'block of another type': dict(interrupt(), message=dict(role='user', content=[
+                dict(type='tool_result', text='[Request interrupted by user]')])),
+            'answer': answer('[Request interrupted by user]'),
+            'command name': command_row(COMMAND_NAME),
+        }
+        for name, row in others.items():
+            with self.subTest(row=name):
+                self.assertFalse(adapter.is_interrupt_row(row))
+
+    def test_row_markers_are_read_as_the_host_wrote_them(self):
+        row = shapes.typed_human()
+        self.assertTrue(adapter.owns_row(row, SESSION))
+        self.assertFalse(adapter.owns_row(row, 'another-session'))
+        self.assertFalse(adapter.owns_row(dict(row, isSidechain=True), SESSION))
+        self.assertTrue(adapter.prompt_id_matches(row, dict(native_prompt_id='typed')))
+        self.assertTrue(adapter.prompt_id_matches(shapes.queued_human(), dict(native_prompt_id='typed')))
+        self.assertFalse(adapter.prompt_id_matches(row, dict(native_prompt_id='other')))
+        self.assertFalse(adapter.prompt_id_matches(row, {}))
+        self.assertTrue(adapter.is_transcript_only(compact_summary('Summary.')))
+        self.assertFalse(adapter.is_transcript_only(dict(row, isVisibleInTranscriptOnly='true')))
+        self.assertFalse(adapter.is_transcript_only(row))
+        self.assertTrue(adapter.is_queued_user_row(dict(row, promptSource='queued')))
+        self.assertFalse(adapter.is_queued_user_row(row))
+        self.assertFalse(adapter.is_queued_user_row(dict(shapes.queued_human(), promptSource='queued')))
+
+    def test_row_link_key_is_the_nonempty_uuid_of_any_row(self):
+        for row in (shapes.typed_human(), answer('Answer.'), shapes.queued_human(), command_row(COMMAND_NAME)):
+            with self.subTest(type=row['type']):
+                self.assertEqual(adapter.row_link_key(dict(row, uuid='row-uuid')), 'row-uuid')
+        for name, row in {'no uuid': shapes.typed_human(), 'empty uuid': dict(shapes.typed_human(), uuid=''),
+                          'uuid that is not text': dict(shapes.typed_human(), uuid=5)}.items():
+            with self.subTest(row=name):
+                self.assertIsNone(adapter.row_link_key(row))
+
+    def test_prompt_texts_lists_every_text_form_a_staged_input_can_equal(self):
+        blocks = dict(shapes.typed_human(), message=dict(role='user', content=[text('first'), text('second')]))
+        self.assertEqual(adapter.prompt_texts(blocks), ['firstsecond', 'first\nsecond', 'first', 'second'])
+        self.assertEqual(adapter.prompt_texts(shapes.desktop_sdk('Brief.')), ['Brief.'])
+        self.assertEqual(adapter.prompt_texts(shapes.queued_human('Queued.')), ['Queued.'])
+        self.assertEqual(adapter.prompt_texts(shapes.queued_human_with_image('Seen.')), ['Seen.'] * 3)
+        self.assertEqual(adapter.prompt_texts(command_row('Skill body.', isMeta=True)), ['Skill body.'])
+        for name, row in {'answer': answer('Answer.'), 'system row': dict(type='system', content='Text.'),
+                          'hook message': id_line_row('gaid-1', uuid='line', parent='prompt'),
+                          'image only': dict(shapes.typed_human(), message=dict(role='user', content=[self.IMAGE]))}.items():
+            with self.subTest(row=name):
+                self.assertEqual(adapter.prompt_texts(row), [])
+
+
+class TranscriptFileCase(unittest.TestCase):
+    """A transcript file in a temporary folder and a boundary captured before the rows under test."""
+
+    PARENT = 'earlier-answer-0'
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name).resolve() / (SESSION + '.jsonl')
+
+    def transcript(self, appended, *, turns=1, boundary=tail_boundary):
+        """Write earlier turns and the appended rows; return the bytes and the boundary between them."""
+        before = transcript_bytes(earlier_turns(turns))
+        content = before + transcript_bytes(appended)
+        self.path.write_bytes(content)
+        return content, boundary(self.path, content, len(before))
+
+    def prompt(self, content='Current request.', uuid='prompt'):
+        return linked(shapes.typed_human(content), uuid, self.PARENT)
+
+
+class TranscriptSnapshotTests(TranscriptFileCase):
+    def test_prefix_boundary_matches_the_captured_prefix_without_file_identity(self):
+        raw = b'{"type":"user"}\n'
+        boundary = prefix_boundary('/tmp/transcript.jsonl', raw, len(raw))
+        snapshot = adapter.TranscriptSnapshot(raw + b'next row\n')
+        self.assertTrue(snapshot.matches_boundary(boundary))
+        self.assertTrue(snapshot.matches_boundary(dict(boundary, device=1, inode=2)))
+        self.assertTrue(snapshot.matches_boundary({key: boundary[key] for key in ('path', 'offset', 'prefix_digest')}))
+        for changed in (dict(boundary, offset=True), dict(boundary, offset=len(raw) + 100),
+                        dict(boundary, prefix_digest='changed')):
+            with self.subTest(boundary=changed):
+                self.assertFalse(snapshot.matches_boundary(changed))
+        for missing in ('offset', 'prefix_digest'):
+            with self.subTest(missing=missing):
+                self.assertFalse(snapshot.matches_boundary({k: v for k, v in boundary.items() if k != missing}))
+        self.assertFalse(snapshot.matches_boundary(None))
+        self.assertIsNone(snapshot.prefix_digest(True))
+        self.assertFalse(adapter.TranscriptSnapshot(raw[:-1]).matches_boundary(boundary))
+        self.assertFalse(adapter.TranscriptSnapshot(b'X' + raw[1:]).matches_boundary(boundary))
+        self.assertTrue(adapter.TranscriptSnapshot(b'first\n').matches_boundary(
+            prefix_boundary('/tmp/new.jsonl', b'', 0)))
+
+    def test_prefix_boundary_needs_a_read_from_the_first_byte(self):
+        content, boundary = self.transcript([self.prompt()], turns=12)
+        captured_prefix = prefix_boundary(self.path, content, boundary['offset'])
+        whole = adapter.TranscriptSnapshot.read(str(self.path), captured_prefix)
+        self.assertEqual(whole.base, 0)
+        self.assertTrue(whole.matches_boundary(captured_prefix))
+        partial = adapter.TranscriptSnapshot.read(str(self.path), boundary)
+        self.assertGreater(partial.base, 0)
+        self.assertFalse(partial.matches_boundary(captured_prefix))
+
+    def test_tail_boundary_matches_while_the_bytes_before_it_stay(self):
+        content, boundary = self.transcript([self.prompt()], turns=12)
+        offset = boundary['offset']
+        self.assertEqual(boundary['tail_length'], 4096)
+        partial = adapter.TranscriptSnapshot.read(str(self.path), boundary)
+        whole = adapter.TranscriptSnapshot.read(str(self.path))
+        self.assertEqual((partial.base, partial.raw, partial.path), (offset - 4096, content[offset - 4096:], str(self.path)))
+        self.assertEqual((whole.base, whole.raw), (0, content))
+        self.path.write_bytes(content + transcript_bytes([answer('Appended later.')]))
+        for snapshot in (partial, whole, adapter.TranscriptSnapshot.read(str(self.path), boundary),
+                         adapter.TranscriptSnapshot.read(str(self.path))):
+            self.assertTrue(snapshot.matches_boundary(boundary))
+        for name, changed in {'position that is not a number': dict(boundary, offset=True),
+                              'length that is not a number': dict(boundary, tail_length='4096'),
+                              'no length': {k: v for k, v in boundary.items() if k != 'tail_length'},
+                              'no bytes compared before the position': dict(
+                                  boundary, tail_length=0, tail_digest=source_reference.text_digest(b'')),
+                              'position beyond the read': dict(boundary, offset=len(content) + 1)}.items():
+            with self.subTest(boundary=name):
+                self.assertFalse(whole.matches_boundary(changed))
+                self.assertFalse(partial.matches_boundary(changed))
+        newline_first = adapter.TranscriptSnapshot(b'\n' + content)
+        after_one_byte = dict(offset=1, **native_transcript.cursor_tail(b'\n'))
+        self.assertTrue(newline_first.matches_boundary(after_one_byte))
+        for field in ('offset', 'tail_length'):
+            with self.subTest(true_in_place_of_one=field):
+                self.assertFalse(newline_first.matches_boundary(dict(after_one_byte, **{field: True})))
+        changed_files = {
+            'other bytes before the position': b'X' * offset + content[offset:],
+            'one changed byte before the position': content[:offset - 2] + b'X' + content[offset - 1:],
+            'cut before the position': content[:offset - 10],
+        }
+        for name, changed in changed_files.items():
+            with self.subTest(file=name):
+                self.path.write_bytes(changed)
+                self.assertIsNone(adapter.TranscriptSnapshot.read(str(self.path), boundary))
+                self.assertFalse(adapter.TranscriptSnapshot.read(str(self.path)).matches_boundary(boundary))
+
+    def test_boundary_captured_before_the_file_existed_matches_its_first_rows(self):
+        boundary = tail_boundary(self.path, b'', 0)
+        self.assertIsNone(adapter.TranscriptSnapshot.read(str(self.path), boundary))
+        self.assertIsNone(adapter.TranscriptSnapshot.read(str(self.path)))
+        self.path.write_bytes(b'{"first":1}\n')
+        snapshot = adapter.TranscriptSnapshot.read(str(self.path), boundary)
+        self.assertEqual(snapshot.base, 0)
+        self.assertTrue(snapshot.matches_boundary(boundary))
+
+    def test_read_returns_none_for_a_malformed_tail_boundary_and_passes_other_read_errors_on(self):
+        _, boundary = self.transcript([], turns=12)
+        malformed = {'no position': dict(path=str(self.path), tail_length=1, tail_digest='x'),
+                     'position as text': dict(boundary, offset='10'), 'not a dict': 5}
+        for name, value in malformed.items():
+            with self.subTest(boundary=name):
+                self.assertIsNone(adapter.TranscriptSnapshot.read(str(self.path), value))
+        for name, path in {'no path': None, 'path with a null character': str(self.path) + '\0'}.items():
+            with self.subTest(path=name):
+                self.assertIsNone(adapter.TranscriptSnapshot.read(path))
+        with mock.patch.object(Path, 'open', side_effect=PermissionError('denied')):
+            for arguments in ((str(self.path),), (str(self.path), boundary)):
+                with self.subTest(arguments=len(arguments)), self.assertRaises(PermissionError):
+                    adapter.TranscriptSnapshot.read(*arguments)
+
+    def test_partial_read_digests_the_file_from_its_first_byte(self):
+        row = linked(shapes.desktop_sdk('Brief.'), 'brief', self.PARENT)
+        content, boundary = self.transcript([row], turns=12)
+        snapshot = adapter.TranscriptSnapshot.read(str(self.path), boundary)
+        self.assertGreater(snapshot.base, 0)
+        for end in (snapshot.base, boundary['offset'], len(content)):
+            with self.subTest(end=end):
+                self.assertEqual(snapshot.prefix_digest(end), hashlib.sha256(content[:end]).hexdigest())
+        for outside in (snapshot.base - 1, len(content) + 1, True):
+            with self.subTest(outside=outside):
+                self.assertIsNone(snapshot.prefix_digest(outside))
+        with mock.patch.object(Path, 'open', side_effect=PermissionError('denied')):
+            with self.assertRaises(PermissionError):
+                snapshot.prefix_digest(len(content))
+        start = span(content, row)[0]
+        self.path.write_bytes(content[:start] + b'X' + content[start + 1:])
+        self.assertIsNone(snapshot.prefix_digest(len(content)))
+        self.assertEqual(snapshot.prefix_digest(start), hashlib.sha256(content[:start]).hexdigest())
+        self.path.write_bytes(content[:snapshot.base - 1])
+        self.assertIsNone(snapshot.prefix_digest(len(content)))
+        self.path.unlink()
+        self.assertIsNone(snapshot.prefix_digest(len(content)))
+
+    def test_partial_read_reports_rows_at_their_positions_in_the_file(self):
+        prompt, line = self.prompt(), id_line_row('gaid-1', uuid='line', parent='prompt')
+        content, boundary = self.transcript([prompt, line], turns=12)
+        self.path.write_bytes(content + b'not json\n' + transcript_bytes([
+            answer('No uuid.'), dict(answer('Uuid that is not text.'), uuid=5)]))
+        offset = boundary['offset']
+        partial = adapter.TranscriptSnapshot.read(str(self.path), boundary)
+        whole = adapter.TranscriptSnapshot.read(str(self.path))
+        self.assertGreater(partial.base, 0)
+        key = (len('Current request.'), source_reference.text_digest('Current request.'))
+        for snapshot in (partial, whole):
+            with self.subTest(base=snapshot.base):
+                self.assertEqual(snapshot.rows_with(*key, offset), [span(content, prompt)])
+                self.assertEqual(snapshot.rows_with(*key, span(content, prompt)[1]), [])
+                rows = snapshot.rows_by_uuid(offset)
+                self.assertEqual(rows, {'prompt': (*span(content, prompt), prompt), 'line': (*span(content, line), line)})
+                self.assertIs(snapshot.rows_by_uuid(offset), rows)
+                self.assertEqual(list(snapshot.rows_by_uuid(span(content, line)[0])), ['line'])
+
+
+class TranscriptCacheTests(TranscriptFileCase):
+    def test_one_read_serves_every_boundary_it_covers(self):
+        content, boundary = self.transcript([self.prompt()], turns=12)
+        later = tail_boundary(self.path, content, len(content))
+        near_the_start = tail_boundary(self.path, content, len(transcript_bytes(earlier_turns(1))))
+        cache = adapter.TranscriptCache()
+        with mock.patch.object(native_transcript, 'read_appended', wraps=native_transcript.read_appended) as read:
+            partial = cache.snapshot(str(self.path), boundary)
+            self.assertGreater(partial.base, 0)
+            self.assertIs(cache.snapshot(str(self.path), later), partial)
+            self.assertEqual(read.call_count, 1)
+            whole = cache.snapshot(str(self.path), near_the_start)
+            self.assertEqual((whole.base, read.call_count), (0, 2))
+            for covered in (boundary, later, prefix_boundary(self.path, content, boundary['offset'])):
+                self.assertIs(cache.snapshot(str(self.path), covered), whole)
+            self.assertEqual(read.call_count, 2)
+
+    def test_prefix_boundary_replaces_a_partial_read(self):
+        content, boundary = self.transcript([self.prompt()], turns=12)
+        cache = adapter.TranscriptCache()
+        partial = cache.snapshot(str(self.path), boundary)
+        whole = cache.snapshot(str(self.path), prefix_boundary(self.path, content, boundary['offset']))
+        self.assertGreater(partial.base, 0)
+        self.assertEqual(whole.base, 0)
+        self.assertIs(cache.snapshot(str(self.path), boundary), whole)
+
+    def test_a_refused_read_leaves_the_kept_read(self):
+        content, boundary = self.transcript([self.prompt()], turns=12)
+        near_the_start = tail_boundary(self.path, content, len(transcript_bytes(earlier_turns(1))))
+        cache = adapter.TranscriptCache()
+        partial = cache.snapshot(str(self.path), boundary)
+        self.assertGreater(partial.base, 0)
+        self.assertIsNone(cache.snapshot(str(self.path), dict(near_the_start, tail_digest='other bytes')))
+        with mock.patch.object(native_transcript, 'read_appended', wraps=native_transcript.read_appended) as read:
+            self.assertIs(cache.snapshot(str(self.path), boundary), partial)
+        self.assertEqual(read.call_count, 0)
+
+    def test_a_failed_read_is_not_kept(self):
+        boundary = tail_boundary(self.path, b'', 0)
+        cache = adapter.TranscriptCache()
+        self.assertIsNone(cache.snapshot(str(self.path), boundary))
+        self.path.write_bytes(b'{"first":1}\n')
+        with mock.patch.object(Path, 'open', side_effect=PermissionError('denied')):
+            with self.assertRaises(PermissionError):
+                cache.snapshot(str(self.path), boundary)
+        self.assertEqual(cache.snapshot(str(self.path), boundary).raw, b'{"first":1}\n')
+
+
+class LocateStagedInputTests(TranscriptFileCase):
+    TEXT = 'Current request.'
+
+    def locate(self, observed, cursors=None, **options):
+        return adapter.locate_staged_input(observed, SESSION, cursors or {}, **options)
+
+    def staged(self, boundary, content=TEXT, input_event_id='gaid-1'):
+        """The observation of an input that was staged with Ghost-ALICE's ID of the input."""
+        return observation(content, boundary, input_event_id=input_event_id)
+
+    def located(self, content, row, *, actor='human', input_text=TEXT):
+        start, end = span(content, row)
+        return dict(status='located', actor=actor, cursor_key=str(self.path), start_offset=start, end_offset=end,
+                    link_key=row['uuid'], input_text=input_text)
+
+    def not_found(self):
+        return dict(status='row-not-found', cursor_key=str(self.path))
+
+    def test_input_id_line_row_leads_to_the_user_row_of_its_input(self):
+        prompt = self.prompt()
+        content, boundary = self.transcript([prompt, id_line_row('gaid-1', uuid='line', parent='prompt')])
+        self.assertEqual(self.locate(self.staged(boundary)), self.located(content, prompt))
+
+    def test_input_id_line_among_other_lines_of_the_message_is_found(self):
+        prompt = self.prompt()
+        line = id_line_row('gaid-1', uuid='line', parent='prompt', before=['Notice for the user.'], after=['More.'])
+        content, boundary = self.transcript([prompt, line])
+        self.assertEqual(self.locate(self.staged(boundary)), self.located(content, prompt))
+
+    def test_input_id_line_row_under_a_queued_attachment_locates_the_attachment(self):
+        queued = linked(shapes.queued_human(self.TEXT), 'queued', self.PARENT)
+        content, boundary = self.transcript([queued, id_line_row('gaid-1', uuid='line', parent='queued')])
+        self.assertEqual(self.locate(self.staged(boundary)), self.located(content, queued))
+
+    def test_climb_passes_every_row_that_is_not_prompt_shaped(self):
+        prompt = self.prompt()
+        between = [
+            id_line_row('gaid-9', uuid='another-hook', parent='prompt'),
+            linked(command_row('Base directory for this skill: /skills/example', isMeta=True), 'skill', 'another-hook'),
+            linked(answer('Working.'), 'working', 'skill'),
+            linked(dict(shapes.typed_human(self.TEXT), sessionId='another-session'), 'another-session', 'working'),
+            linked(dict(shapes.typed_human(self.TEXT), isSidechain=True), 'sidechain', 'another-session'),
+            linked(command_row('<local-command-caveat>Caveat</local-command-caveat>', isMeta=True), 'caveat', 'sidechain'),
+            linked(command_row(COMMAND_NAME), 'command', 'caveat'),
+            linked(command_row(COMMAND_OUTPUT), 'output', 'command'),
+            linked(compact_summary(self.TEXT), 'summary', 'output'),
+        ]
+        rows = [prompt, *between, id_line_row('gaid-1', uuid='line', parent='summary')]
+        content, boundary = self.transcript(rows)
+        self.assertEqual(self.locate(self.staged(boundary)), self.located(content, prompt))
+
+    def test_line_that_reaches_no_row_of_its_input_locates_nothing(self):
+        line = id_line_row('gaid-1', uuid='line', parent='prompt')
+        cases = {
+            'no parent': [id_line_row('gaid-1', uuid='line', parent=None)],
+            'parent before the boundary': [id_line_row('gaid-1', uuid='line', parent='earlier-0')],
+            'parents in a cycle': [linked(answer('One.'), 'one', 'two'), linked(answer('Two.'), 'two', 'one'),
+                                   id_line_row('gaid-1', uuid='line', parent='two')],
+            'row with another text': [self.prompt('Another request.'), line],
+            'line of another input': [self.prompt(), id_line_row('gaid-2', uuid='line', parent='prompt')],
+            'no line': [self.prompt()],
+        }
+        for name, rows in cases.items():
+            with self.subTest(rows=name):
+                _, boundary = self.transcript(rows)
+                self.assertEqual(self.locate(self.staged(boundary)), self.not_found())
+
+    def test_first_prompt_shaped_row_above_the_line_decides_and_no_row_above_it_is_tried(self):
+        cases = {
+            'interrupt row': (linked(interrupt(), 'first-above', 'prompt'), None),
+            'prompt with another text': (linked(shapes.typed_human('Another request.'), 'first-above', 'prompt'), None),
+            'row of another input': (linked(shapes.typed_human(self.TEXT), 'first-above', 'prompt'), {'first-above'}),
+        }
+        for name, (first_above, taken) in cases.items():
+            with self.subTest(row=name):
+                rows = [self.prompt(), first_above, id_line_row('gaid-1', uuid='line', parent='first-above')]
+                _, boundary = self.transcript(rows)
+                self.assertEqual(self.locate(self.staged(boundary), taken=taken), self.not_found())
+
+    def test_interrupt_row_is_never_the_row_of_an_input(self):
+        content_text = '[Request interrupted by user]'
+        line = id_line_row('gaid-1', uuid='line', parent='row')
+        _, boundary = self.transcript([linked(interrupt(), 'row', self.PARENT), line])
+        self.assertEqual(self.locate(self.staged(boundary, content_text)), self.not_found())
+        typed = linked(dict(shapes.typed_human(content_text), promptSource='typed'), 'row', self.PARENT)
+        content, boundary = self.transcript([typed, line])
+        self.assertEqual(self.locate(self.staged(boundary, content_text)),
+                         self.located(content, typed, input_text=content_text))
+
+    def test_lines_that_reach_two_rows_are_ambiguous_and_two_lines_on_one_row_are_not(self):
+        first, second = self.prompt(uuid='first'), linked(shapes.typed_human(self.TEXT), 'second', 'first')
+        rows = [first, id_line_row('gaid-1', uuid='line-1', parent='first'),
+                second, id_line_row('gaid-1', uuid='line-2', parent='second')]
+        content, boundary = self.transcript(rows)
+        self.assertEqual(self.locate(self.staged(boundary)), dict(status='row-ambiguous', cursor_key=str(self.path)))
+        self.assertEqual(self.locate(self.staged(boundary), taken={'first'}), self.located(content, second))
+        rows = [first, id_line_row('gaid-1', uuid='line-1', parent='first'),
+                id_line_row('gaid-1', uuid='line-2', parent='line-1')]
+        content, boundary = self.transcript(rows)
+        self.assertEqual(self.locate(self.staged(boundary)), self.located(content, first))
+        self.assertEqual(self.locate(self.staged(boundary), taken={'first'}), self.not_found())
+
+    def test_search_starts_at_the_later_of_the_boundary_and_the_stored_position(self):
+        prompt = self.prompt()
+        content, boundary = self.transcript([prompt, id_line_row('gaid-1', uuid='line', parent='prompt')])
+        observed = self.staged(boundary)
+        self.assertEqual(self.locate(observed, {str(self.path): 1}), self.located(content, prompt))
+        self.assertEqual(self.locate(observed, {str(self.path): span(content, prompt)[1]}), self.not_found())
+        for name, position in {'beyond the file': len(content) + 1, 'not a number': 'ten'}.items():
+            with self.subTest(position=name):
+                self.assertEqual(self.locate(observed, {str(self.path): position}),
+                                 dict(status='transcript-unavailable'))
+
+    def test_input_without_an_input_id_is_located_by_the_host_prompt_id(self):
+        prompt = self.prompt()
+        content, boundary = self.transcript([prompt], boundary=prefix_boundary)
+        observed = observation(self.TEXT, boundary, native_prompt_id='typed')
+        self.assertEqual(self.locate(observed), self.located(content, prompt))
+        self.assertEqual(self.locate(observed, taken={'prompt'}), self.not_found())
+        self.assertEqual(self.locate(observation(self.TEXT, boundary, native_prompt_id='other')), self.not_found())
+        self.assertEqual(self.locate(observation(self.TEXT, boundary)), self.not_found())
+        content, boundary = self.transcript([prompt, linked(shapes.typed_human(self.TEXT), 'second', 'prompt')],
+                                            boundary=prefix_boundary)
+        self.assertEqual(self.locate(observation(self.TEXT, boundary, native_prompt_id='typed')),
+                         dict(status='row-ambiguous', cursor_key=str(self.path)))
+
+    def test_text_alone_never_locates_a_row(self):
+        without_prompt_id = {key: value for key, value in shapes.typed_human(self.TEXT).items() if key != 'promptId'}
+        rows = [linked(without_prompt_id, 'no-prompt-id', self.PARENT),
+                linked(compact_summary(self.TEXT, promptId='typed'), 'summary', 'no-prompt-id'),
+                linked(shapes.queued_human(self.TEXT), 'queued', 'summary')]
+        _, boundary = self.transcript(rows, boundary=prefix_boundary)
+        for observed in (observation(self.TEXT, boundary, native_prompt_id='typed'), observation(self.TEXT, boundary)):
+            self.assertEqual(self.locate(observed), self.not_found())
+
+    def test_resolve_returns_the_locator_of_a_known_actor_and_of_an_unknown_one_only_when_allowed(self):
+        retry = linked(shapes.queued(dict(type='queued_command', commandMode='prompt', prompt=self.TEXT,
+                                          rowSource='local')), 'retry', self.PARENT)
+        content, boundary = self.transcript([retry, id_line_row('gaid-1', uuid='line', parent='retry')])
+        observed, located = self.staged(boundary), self.located(content, retry, actor=None)
+        locator = {key: value for key, value in located.items() if key not in ('status', 'input_text')}
+        self.assertEqual(self.locate(observed), located)
+        self.assertIsNone(adapter.resolve_staged_input(observed, SESSION, {}))
+        self.assertEqual(adapter.resolve_staged_input(observed, SESSION, {}, allow_unknown=True), locator)
+        prompt = self.prompt()
+        content, boundary = self.transcript([prompt, id_line_row('gaid-1', uuid='line', parent='prompt')])
+        start, end = span(content, prompt)
+        self.assertEqual(adapter.resolve_staged_input(self.staged(boundary), SESSION, {}),
+                         dict(actor='human', cursor_key=str(self.path), start_offset=start, end_offset=end,
+                              link_key='prompt'))
+        self.assertIsNone(adapter.resolve_staged_input(self.staged(boundary, 'Another request.'), SESSION, {}))
+        cache = adapter.TranscriptCache()
+        with mock.patch.object(native_transcript, 'read_appended', wraps=native_transcript.read_appended) as read:
+            for _ in range(2):
+                self.assertIsNotNone(adapter.resolve_staged_input(self.staged(boundary), SESSION, {}, cache=cache))
+        self.assertEqual(read.call_count, 1)
+
+    def test_unusable_boundary_or_file_makes_the_transcript_unavailable(self):
+        content, boundary = self.transcript([self.prompt(), id_line_row('gaid-1', uuid='line', parent='prompt')])
+        cases = {
+            'no boundary': None,
+            'path that is not text': dict(boundary, path=5),
+            'file that does not exist': dict(boundary, path=str(self.path.with_name('missing.jsonl'))),
+            'other bytes before the position': dict(boundary, tail_digest=source_reference.text_digest(b'other')),
+            'position beyond the file': tail_boundary(self.path, content + b'x\n', len(content) + 2),
+            'boundary without its position': {key: value for key, value in boundary.items() if key != 'offset'},
+            'prefix that the file no longer has': dict(prefix_boundary(self.path, content, boundary['offset']),
+                                                       prefix_digest='0' * 64),
+        }
+        for name, changed in cases.items():
+            with self.subTest(boundary=name):
+                self.assertEqual(self.locate(self.staged(changed)), dict(status='transcript-unavailable'))
+                self.assertIsNone(adapter.resolve_staged_input(self.staged(changed), SESSION, {}))
+
+    def test_partial_read_locates_the_same_row_as_a_read_from_the_first_byte(self):
+        prompt = self.prompt()
+        content, boundary = self.transcript([prompt, id_line_row('gaid-1', uuid='line', parent='prompt')], turns=12)
+        partial, whole = adapter.TranscriptCache(), adapter.TranscriptCache()
+        whole.snapshot(str(self.path), tail_boundary(self.path, content, 0))
+        results = [self.locate(self.staged(boundary), cache=cache) for cache in (partial, whole)]
+        self.assertGreater(boundary['offset'] - boundary['tail_length'], 0)
+        self.assertEqual(partial.snapshot(str(self.path), boundary).base, boundary['offset'] - boundary['tail_length'])
+        self.assertEqual(whole.snapshot(str(self.path), boundary).base, 0)
+        self.assertEqual(results, [self.located(content, prompt)] * 2)
+
+    def test_one_cache_reads_the_file_once_for_two_inputs(self):
+        first = self.prompt('First request.', 'first')
+        second = linked(shapes.typed_human('Second request.'), 'second', 'first')
+        rows = [first, id_line_row('gaid-1', uuid='line-1', parent='first'),
+                second, id_line_row('gaid-2', uuid='line-2', parent='second')]
+        content, boundary = self.transcript(rows, turns=12)
+        later = tail_boundary(self.path, content, span(content, second)[0])
+        cache = adapter.TranscriptCache()
+        with mock.patch.object(native_transcript, 'read_appended', wraps=native_transcript.read_appended) as read:
+            results = [self.locate(self.staged(boundary, 'First request.'), cache=cache),
+                       self.locate(self.staged(later, 'Second request.', 'gaid-2'), cache=cache)]
+        self.assertEqual(results, [self.located(content, first, input_text='First request.'),
+                                   self.located(content, second, input_text='Second request.')])
+        self.assertEqual(read.call_count, 1)
+
+    def test_boundary_of_a_replaced_file_is_unavailable_and_the_next_boundary_reads_again(self):
+        replaced = transcript_bytes([linked(shapes.typed_human('Request in the replaced file.'), 'replaced')])
+        stale = tail_boundary(self.path, replaced, len(replaced))
+        prompt = self.prompt()
+        content, boundary = self.transcript([prompt, id_line_row('gaid-2', uuid='line', parent='prompt')])
+        cache = adapter.TranscriptCache()
+        with mock.patch.object(native_transcript, 'read_appended', wraps=native_transcript.read_appended) as read:
+            results = [self.locate(self.staged(stale), cache=cache),
+                       self.locate(self.staged(boundary, input_event_id='gaid-2'), cache=cache)]
+        self.assertEqual(results, [dict(status='transcript-unavailable'), self.located(content, prompt)])
+        self.assertEqual(read.call_count, 2)
+
+    def test_kept_read_does_not_vouch_for_a_boundary_recorded_from_other_bytes(self):
+        prompt = self.prompt()
+        content, boundary = self.transcript([prompt, id_line_row('gaid-1', uuid='line', parent='prompt')], turns=12)
+        from_other_bytes = dict(boundary, tail_digest=source_reference.text_digest(b'x' * boundary['tail_length']))
+        without_bytes = dict(boundary, tail_length=0, tail_digest=source_reference.text_digest(b''))
+        cache = adapter.TranscriptCache()
+        with mock.patch.object(native_transcript, 'read_appended', wraps=native_transcript.read_appended) as read:
+            self.assertEqual(self.locate(self.staged(boundary), cache=cache), self.located(content, prompt))
+            for name, changed in {'other bytes': from_other_bytes, 'no bytes': without_bytes}.items():
+                with self.subTest(boundary=name):
+                    self.assertEqual(self.locate(self.staged(changed), cache=cache),
+                                     dict(status='transcript-unavailable'))
+                    self.assertEqual(self.locate(self.staged(changed)), dict(status='transcript-unavailable'))
+        self.assertEqual(read.call_count, 3)
+
+    def test_path_that_is_a_symlink_loop_is_a_read_failure(self):
+        loop, other = self.path.with_name('loop.jsonl'), self.path.with_name('other.jsonl')
+        loop.symlink_to(other)
+        other.symlink_to(loop)
+        boundary = tail_boundary(loop, b'', 0)
+        with self.assertRaises(OSError):
+            adapter.TranscriptSnapshot.read(str(loop), boundary)
+        self.assertEqual(self.locate(self.staged(boundary)), dict(status='transcript-read-failed'))
+
+    def test_row_nested_too_deeply_to_parse_is_passed_over(self):
+        prompt = self.prompt()
+        content, boundary = self.transcript([prompt, id_line_row('gaid-1', uuid='line', parent='prompt')])
+        deep = b'{"uuid": "deep", "nested": ' + b'[' * 400000 + b']' * 400000 + b'}\n'
+        with self.assertRaises(RecursionError):  # the premise: this interpreter's parser refuses the row
+            json.loads(deep)
+        self.path.write_bytes(content + deep)
+        self.assertEqual(self.locate(self.staged(boundary)), self.located(content, prompt))
+        self.assertEqual(self.locate(observation(self.TEXT, boundary, native_prompt_id='typed')),
+                         self.located(content, prompt))
+
+    def test_sdk_row_after_a_partial_read_references_the_file_from_its_first_byte(self):
+        brief = linked(shapes.desktop_sdk(self.TEXT), 'brief', self.PARENT)
+        content, boundary = self.transcript([brief, id_line_row('gaid-1', uuid='line', parent='brief')], turns=12)
+        cache = adapter.TranscriptCache()
+        result = self.locate(self.staged(boundary), cache=cache)
+        start, end = span(content, brief)
+        self.assertGreater(cache.snapshot(str(self.path), boundary).base, 0)
+        source = result.pop('native_source')
+        self.assertEqual(result, self.located(content, brief, actor='sdk'))
+        self.assertEqual(source['digest'], source_reference.text_digest(content[:end]))
+        self.assertEqual(source_reference.source_bytes(source), content[:end])
+        self.path.write_bytes(content[:start] + content[start:end].replace(b'Current', b'Changed') + content[end:])
+        self.assertEqual(self.locate(self.staged(boundary), cache=cache), dict(status='transcript-unavailable'))
+        self.assertIsNone(adapter.resolve_staged_input(self.staged(boundary), SESSION, {}, cache=cache))
+
+    def test_sdk_row_whose_source_reference_is_refused_makes_the_transcript_unavailable(self):
+        brief = linked(shapes.desktop_sdk(self.TEXT), 'brief', self.PARENT)
+        _, boundary = self.transcript([brief, id_line_row('gaid-1', uuid='line', parent='brief')])
+        refused = source_reference.SourceReferenceError('refused')
+        with mock.patch.object(adapter, 'reference_source_prefix', side_effect=refused):
+            self.assertEqual(self.locate(self.staged(boundary)), dict(status='transcript-unavailable'))
+
+    def test_read_failure_is_reported_and_the_next_call_reads_again(self):
+        prompt = self.prompt()
+        content, boundary = self.transcript([prompt, id_line_row('gaid-1', uuid='line', parent='prompt')])
+        cache = adapter.TranscriptCache()
+        with mock.patch.object(Path, 'open', side_effect=PermissionError('denied')):
+            self.assertEqual(self.locate(self.staged(boundary), cache=cache), dict(status='transcript-read-failed'))
+            self.assertIsNone(adapter.resolve_staged_input(self.staged(boundary), SESSION, {}, cache=cache))
+        self.assertEqual(self.locate(self.staged(boundary), cache=cache), self.located(content, prompt))
+
+    def test_read_failure_while_digesting_an_sdk_prefix_is_reported(self):
+        brief = linked(shapes.desktop_sdk(self.TEXT), 'brief', self.PARENT)
+        _, boundary = self.transcript([brief, id_line_row('gaid-1', uuid='line', parent='brief')], turns=12)
+        cache = adapter.TranscriptCache()
+        self.assertGreater(cache.snapshot(str(self.path), boundary).base, 0)
+        with mock.patch.object(Path, 'open', side_effect=PermissionError('denied')):
+            self.assertEqual(self.locate(self.staged(boundary), cache=cache), dict(status='transcript-read-failed'))
 
 
 if __name__ == '__main__':

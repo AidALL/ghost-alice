@@ -378,6 +378,63 @@ def native_tool_activity(platform, session_id, hook_payload, *, input_observatio
     return result('unavailable', 'native-user-boundary-unavailable')
 
 
+# Bytes before a stored position that a later read compares with the file, so a replaced
+# or cut file is noticed without its device and inode.
+CURSOR_TAIL_BYTES = 4096
+
+
+def cursor_key(path):
+    """Key of a transcript file in stored positions and boundaries: its resolved path, without device or inode.
+
+    A path whose links form a loop gets a key on every Python version; opening that path raises OSError.
+    """
+    return str(Path(os.path.realpath(path)))
+
+
+def cursor_tail(raw):
+    """Length and digest of the last bytes of raw, at most CURSOR_TAIL_BYTES of them."""
+    length = min(CURSOR_TAIL_BYTES, len(raw))
+    return dict(tail_length=length, tail_digest=text_digest(raw[len(raw) - length:]))
+
+
+def tail_matches(tail, entry):
+    """Whether tail is the bytes entry recorded; bytes that do not end a committed line never match."""
+    return (len(tail) == entry['tail_length'] and (not tail or tail.endswith(b'\n'))
+            and text_digest(tail) == entry['tail_digest'])
+
+
+def read_appended(path, select, *, strict=False):
+    """Read a transcript from the position that a stored entry allows.
+
+    select(cursor_key) returns None, or (entry, start) for an entry that recorded a position
+    and the bytes before it. The read starts at start while the file still holds those bytes
+    before the position. Otherwise it starts at the first byte, or returns None when strict.
+    The result holds the bytes from base, up to CURSOR_TAIL_BYTES of the bytes before base
+    and the file's first line.
+    """
+    key = cursor_key(path)
+    with Path(key).open('rb') as stream:
+        chosen, base = select(key), 0
+        if chosen is not None and chosen[0]['offset'] != 0:
+            entry, start = chosen
+            offset, length = entry['offset'], entry['tail_length']
+            usable = offset <= os.fstat(stream.fileno()).st_size and 1 <= length <= offset and 0 <= start <= offset
+            if usable:
+                stream.seek(offset - length)
+                usable = tail_matches(stream.read(length), entry)
+            if usable:
+                base = start
+            elif strict:
+                return None
+        stream.seek(0)
+        first_line = stream.readline()
+        before_start = max(0, base - CURSOR_TAIL_BYTES)
+        stream.seek(before_start)
+        before = stream.read(base - before_start)
+        raw = stream.read()
+    return dict(cursor_key=key, base=base, raw=raw, before=before, first_line=first_line)
+
+
 def capture_append_boundary(path_value):
     """Capture an immutable prefix, not a timing guess about the pending row."""
     if not isinstance(path_value, str) or not Path(path_value).is_absolute():
