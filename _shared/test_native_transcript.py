@@ -71,7 +71,7 @@ class NativeInputActorTests(unittest.TestCase):
         self.assertEqual(native_input_actor(desktop_sdk()), 'sdk')
 
     def test_sdk_markers_outside_the_entrypoint_allowlist_stay_unknown(self):
-        for entrypoint in ('claude-vscode', 'unknown', None):
+        for entrypoint in ('claude-vscode', 'unknown', None, [], {}):
             with self.subTest(entrypoint=entrypoint):
                 row = desktop_sdk()
                 if entrypoint is None:
@@ -112,6 +112,7 @@ class NativeInputActorTests(unittest.TestCase):
             'other mode': lambda row: row['attachment'].update(commandMode='bash'),
             'prompt blocks': lambda row: row['attachment'].update(prompt=[dict(type='text', text='x')]),
             'cli entrypoint': lambda row: row.update(entrypoint='cli'),
+            'invalid entrypoint': lambda row: row.update(entrypoint=[]),
             'no entrypoint': lambda row: row.pop('entrypoint'),
             'meta row': lambda row: row.update(isMeta=True),
             'sidechain row': lambda row: row.update(isSidechain=True),

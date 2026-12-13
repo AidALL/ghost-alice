@@ -473,8 +473,10 @@ def native_input_actor(entry):
     if (is_user_role_prompt(entry) and isinstance(origin, dict) and origin.get('kind') == 'human'
             and entry.get('promptSource') != 'system' and entry.get('turnOrigin') in (None, 'human')):
         return 'human'
+    entrypoint = entry.get('entrypoint')
+    if not isinstance(entrypoint, str) or entrypoint not in SDK_ENTRYPOINTS or entry.get('userType') != 'external':
+        return None
     if (is_user_role_prompt(entry) and origin is None
-        and entry.get('entrypoint') in SDK_ENTRYPOINTS and entry.get('userType') == 'external'
         and entry.get('promptSource') == 'sdk' and entry.get('turnOrigin') == 'sdk'
         and (entry.get('isMeta') is None or entry.get('isMeta') is False)
         and (entry.get('isSidechain') is None or entry.get('isSidechain') is False)):
@@ -485,8 +487,7 @@ def native_input_actor(entry):
             for block in content)):
             return 'sdk'
     attachment = _queued_prompt(entry)
-    if (attachment is not None and isinstance(attachment.get('prompt'), str) and set(attachment) <= APP_EVENT_KEYS
-            and entry.get('entrypoint') in SDK_ENTRYPOINTS and entry.get('userType') == 'external'):
+    if attachment is not None and isinstance(attachment.get('prompt'), str) and set(attachment) <= APP_EVENT_KEYS:
         return 'context'
     return None
 
