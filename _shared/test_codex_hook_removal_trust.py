@@ -48,6 +48,8 @@ class CodexHookRemovalTrustTest(unittest.TestCase):
         content = install_hooks._merge_codex_hook_trust_state('[user]\nkeep = "precious"\n', entries)[0]
         self.config.write_text(content)
         self.config.chmod(0o600)
+        # Windows chmod only controls the read-only bit. Compare the mode the filesystem stored.
+        self.original_mode = self.config.stat().st_mode & 0o777 if os.name == 'nt' else 0o600
         return settings, entries
 
     def key(self, group, handler=0):
@@ -80,7 +82,7 @@ class CodexHookRemovalTrustTest(unittest.TestCase):
         self.assertEqual((self.hooks.read_bytes(), self.config.read_bytes(), self.config.stat().st_mtime_ns), committed)
         for path, original in sources.items():
             self.assertEqual(path.with_suffix(path.suffix + '.bak').read_bytes(), original)
-        self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.config.stat().st_mode & 0o777, self.original_mode)
         self.assertEqual(install_hooks.remove_addon_hook(second, platform_key='codex',
                                                        backup_sources=sources), 1)
         self.assertEqual(self.state(), {})
@@ -187,19 +189,24 @@ class CodexHookRemovalTrustTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 install_hooks.remove_addon_hook(marker, platform_key='codex')
         self.assertEqual((self.config.read_bytes(), self.hooks.read_bytes(), self.config.stat().st_mtime_ns), before)
-        self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.config.stat().st_mode & 0o777, self.original_mode)
 
     def test_config_symlink_preserved_and_target_updated_atomically(self):
         marker, addon = self.addon('continue')
         self.seed([addon])
         target = self.root / 'user-config.toml'
         self.config.rename(target)
-        self.config.symlink_to(target)
+        try:
+            self.config.symlink_to(target)
+        except OSError as error:
+            if getattr(error, 'winerror', None) == 1314:
+                self.skipTest('Windows did not grant file symlink creation')
+            raise
         link = self.config.lstat()
         install_hooks.remove_addon_hook(marker, platform_key='codex')
         self.assertTrue(self.config.is_symlink())
         self.assertEqual((self.config.lstat().st_ino, self.config.lstat().st_mtime_ns), (link.st_ino, link.st_mtime_ns))
-        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(target.stat().st_mode & 0o777, self.original_mode)
         self.assertEqual(self.state(), {})
 
     def test_dry_run_leaves_trust_and_settings_unchanged(self):

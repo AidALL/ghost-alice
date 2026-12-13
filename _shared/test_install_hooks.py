@@ -3381,6 +3381,259 @@ class TestCodexUnixHookConfig(TempHomeTestCase):
         self.assertIn("hooks = true", config_toml.read_text(encoding="utf-8"))
         self.assertNotIn("codex_hooks", config_toml.read_text(encoding="utf-8"))
 
+    def test_codex_native_trust_key_uses_the_host_path_format(self):
+        from pathlib import PurePosixPath, PureWindowsPath
+
+        for path, expected in (
+            (PureWindowsPath("D:/Example Home/.codex/hooks.json"), r"D:\Example Home\.codex\hooks.json"),
+            (PureWindowsPath("//server/share/.codex/hooks.json"), r"\\server\share\.codex\hooks.json"),
+            (PureWindowsPath("//?/d:/User/.codex/hooks.json"), r"\\?\d:\User\.codex\hooks.json"),
+            (PurePosixPath("/home/test/.codex/hooks.json"), "/home/test/.codex/hooks.json"),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(install_hooks._codex_hook_state_key(path, "PreToolUse", 1, 2),
+                                 f"{expected}:pre_tool_use:1:2")
+
+    def test_codex_reinstall_migrates_trust_without_overriding_user_choices(self):
+        self._create_platform_dir("codex")
+        install_hooks.install_hook("codex")
+        hooks = self._config_file("codex")
+        config = self._codex_config_toml()
+        original = config.read_text(encoding="utf-8")
+        state = tomllib.loads(original)["hooks"]["state"]
+        self.assertEqual(len(state), 6)
+        native = str(hooks)
+        variant = native.replace("\\", "/") if os.name == "nt" else native.replace("/", "\\")
+        legacy = original
+        expected = {}
+        for key, table in state.items():
+            suffix = key.rsplit(":", 3)[1:]
+            target = ":".join([native, *suffix])
+            old = ":".join([variant, *suffix])
+            expected[target] = table
+            header = f'[hooks.state.{json.dumps(old)}]'
+            if suffix[0] == "stop":
+                header += ' # preserve me\nenabled = false\nuser_note = "keep"'
+                table.update(enabled=False, user_note="keep")
+            if suffix[0] == "pre_tool_use":
+                legacy = legacy.replace(table["trusted_hash"], "user-changed-hash")
+                table["trusted_hash"] = "user-changed-hash"
+            legacy = legacy.replace(f'[hooks.state.{json.dumps(key)}]', header)
+        config.write_text(legacy, encoding="utf-8")
+        before = hooks.read_bytes()
+        install_hooks.install_hook("codex")
+        migrated = config.read_text(encoding="utf-8")
+        self.assertEqual(tomllib.loads(migrated)["hooks"]["state"], expected)
+        self.assertIn("# preserve me", migrated)
+        self.assertEqual(hooks.read_bytes(), before)
+        install_hooks.install_hook("codex")
+        self.assertEqual(config.read_text(encoding="utf-8"), migrated)
+
+    def test_codex_upgrade_preserves_disablement_when_bound_commands_change(self):
+        self._create_platform_dir("codex")
+        install_hooks.install_hook("codex")
+        hooks = self._config_file("codex")
+        config = self._codex_config_toml()
+        original = config.read_text(encoding="utf-8")
+        settings = self._read_settings("codex")
+        for event, label in (("Stop", "stop"), ("PreToolUse", "pre_tool_use")):
+            group = settings["hooks"][event][0]
+            handler = group["hooks"][0]
+            current = install_hooks._codex_command_hook_hash(event, group, handler)
+            handler["command"] += " # previous version"
+            previous = install_hooks._codex_command_hook_hash(event, group, handler)
+            key = f"{hooks}:{label}:0:0"
+            old = f"{hooks.as_posix()}:{label}:0:0"
+            original = original.replace(json.dumps(key), json.dumps(old))
+            original = original.replace(current, previous if event == "Stop" else "declined")
+            original = original.replace(f'[hooks.state.{json.dumps(old)}]',
+                                        f'[hooks.state.{json.dumps(old)}]\nenabled = false')
+        self._write_settings("codex", settings)
+        config.write_text(original, encoding="utf-8")
+        install_hooks.install_hook("codex")
+        state = tomllib.loads(config.read_text(encoding="utf-8"))["hooks"]["state"]
+        group = self._read_settings("codex")["hooks"]["Stop"][0]
+        expected = install_hooks._codex_command_hook_hash("Stop", group, group["hooks"][0])
+        self.assertEqual(state[f"{hooks}:stop:0:0"], {"enabled": False, "trusted_hash": expected})
+        self.assertEqual(state[f"{hooks}:pre_tool_use:0:0"], {"enabled": False, "trusted_hash": "declined"})
+
+    def test_codex_upgrade_keeps_a_disabled_unbound_runner_disabled(self):
+        self._create_platform_dir("codex")
+        install_hooks.install_hook("codex")
+        settings = self._read_settings("codex")
+        handler = settings["hooks"]["Stop"][0]["hooks"][0]
+        argv = shlex.split(handler["command"], comments=True)
+        self.assertEqual(argv[-2], "--binding-b64")
+        handler["command"] = shlex.join(argv[:-2])
+        parsed = install_hooks.hook_definitions.parse_hook_runner_command(handler["command"])
+        self.assertIsNone(parsed["binding"])
+        self._write_settings("codex", settings)
+        key = f'{self._config_file("codex")}:stop:0:0'
+        config = self._codex_config_toml()
+        config.write_text(f'[hooks.state.{json.dumps(key)}]\nenabled = false\ntrusted_hash = "declined"\n',
+                          encoding="utf-8")
+        install_hooks.install_hook("codex")
+        state = tomllib.loads(config.read_text(encoding="utf-8"))["hooks"]["state"]
+        self.assertEqual(state[key], {"enabled": False, "trusted_hash": "declined"})
+
+    def test_codex_does_not_trust_a_marker_on_an_unrelated_event_or_windows_override(self):
+        self._create_platform_dir("codex")
+        install_hooks.install_hook("codex")
+        settings = self._read_settings("codex")
+        settings["hooks"]["PostToolUse"].append({"hooks": [{
+            "type": "command", "command": "echo unrelated # " + install_hooks.STOP_HOOK_MARKER,
+        }]})
+        settings["hooks"]["Stop"][0]["hooks"][0]["commandWindows"] = "echo unrelated"
+        self._write_settings("codex", settings)
+        hooks = self._config_file("codex")
+        config = self._codex_config_toml()
+        config.write_text("", encoding="utf-8")
+        install_hooks.install_hook("codex")
+        state = tomllib.loads(config.read_text(encoding="utf-8"))["hooks"]["state"]
+        self.assertNotIn(f"{hooks}:post_tool_use:1:0", state)
+        if install_hooks._running_on_windows():
+            self.assertNotIn(f"{hooks}:stop:0:0", state)
+
+    def test_codex_duplicate_predecessors_do_not_grant_trust_to_a_replacement(self):
+        self._create_platform_dir("codex")
+        install_hooks.install_hook("codex")
+        settings = self._read_settings("codex")
+        groups = settings["hooks"]["Stop"]
+        groups[0]["hooks"][0]["command"] += " # older"
+        groups.append(json.loads(json.dumps(groups[0])))
+        self._write_settings("codex", settings)
+        hooks = self._config_file("codex")
+        config = self._codex_config_toml()
+        second = json.dumps(f"{hooks}:stop:1:0")
+        config.write_text(config.read_text(encoding="utf-8") +
+                          f'\n[hooks.state.{second}]\nenabled = false\ntrusted_hash = "declined"\n',
+                          encoding="utf-8")
+        install_hooks.install_hook("codex")
+        state = tomllib.loads(config.read_text(encoding="utf-8"))["hooks"]["state"]
+        self.assertNotIn(f"{hooks}:stop:1:0", state)
+        self.assertEqual(state[f"{hooks}:stop:0:0"], {"enabled": False})
+
+    def test_codex_replacement_separates_addons_with_the_same_runner_name(self):
+        from test_addon_hooks import _make_addon
+
+        self._create_platform_dir("codex")
+        addons = [str(_make_addon(self.fake_home / name, [{
+            "id": "watch", "event": "post_tool_use", "script": "hooks/obs.py",
+        }], addon_id=name)) for name in ("alpha", "bravo")]
+        install_hooks.install_hook("codex", addon_sources=addons)
+        settings = self._read_settings("codex")
+        hooks = self._config_file("codex")
+        config = self._codex_config_toml()
+        for group in settings["hooks"]["PostToolUse"][1:]:
+            group["hooks"][0]["command"] += " # older"
+        self._write_settings("codex", settings)
+        key = json.dumps(f"{hooks}:post_tool_use:1:0")
+        config.write_text(f'[hooks.state.{key}]\nenabled = false\ntrusted_hash = "declined"\n', encoding="utf-8")
+        install_hooks.install_hook("codex", addon_sources=addons)
+        state = tomllib.loads(config.read_text(encoding="utf-8"))["hooks"]["state"]
+        self.assertEqual(state[f"{hooks}:post_tool_use:1:0"], {"enabled": False, "trusted_hash": "declined"})
+        self.assertNotIn("enabled", state[f"{hooks}:post_tool_use:2:0"])
+
+    def test_codex_fills_missing_hash_in_a_literal_disabled_table(self):
+        key = r"C:\home\.codex\hooks.json:stop:0:0"
+        original = f"[hooks.state.'{key}'] # local\nenabled = false\n"
+        result, changed = install_hooks._merge_codex_hook_trust_state(
+            original, {key: "new"}, previous_hashes={})
+        self.assertTrue(changed)
+        self.assertIn("# local", result)
+        self.assertEqual(tomllib.loads(result)["hooks"]["state"],
+                         {key: {"enabled": False, "trusted_hash": "new"}})
+
+    def test_codex_replacement_moves_inline_state_past_an_unmanaged_handler(self):
+        self._create_platform_dir("codex")
+        install_hooks.install_hook("codex")
+        hooks = self._config_file("codex")
+        config = self._codex_config_toml()
+        settings = self._read_settings("codex")
+        groups = settings["hooks"]["Stop"]
+        groups[0]["hooks"][0]["command"] += " # old"
+        groups.append({"hooks": [{"type": "command", "command": "echo unmanaged"}]})
+        self._write_settings("codex", settings)
+        old = json.dumps(f"{hooks.as_posix()}:stop:0:0")
+        other = json.dumps(f"{hooks}:stop:1:0")
+        config.write_text(f'[hooks.state]\n{old} = {{enabled = false, trusted_hash = "declined"}}\n'
+                          f'{other}.trusted_hash = "other"\n[user] # preserve\nname = "unchanged"\n',
+                          encoding="utf-8")
+        install_hooks.install_hook("codex")
+        updated = config.read_text(encoding="utf-8")
+        state = tomllib.loads(updated)["hooks"]["state"]
+        self.assertEqual(self._read_settings("codex")["hooks"]["Stop"][0], groups[1])
+        self.assertEqual(state[f"{hooks}:stop:0:0"], {"trusted_hash": "other"})
+        self.assertEqual(state[f"{hooks}:stop:1:0"], {"enabled": False, "trusted_hash": "declined"})
+        self.assertIn('[user] # preserve\nname = "unchanged"', updated)
+
+    def test_codex_trust_leaves_invalid_state_unchanged(self):
+        key = r"C:\home\.codex\hooks.json:stop:0:0"
+        for content in ('hooks.state = false', 'hooks = 42', '[broken',
+                        f'hooks.state.{json.dumps(key)} = "invalid"'):
+            with self.subTest(content=content):
+                self.assertEqual(install_hooks._merge_codex_hook_trust_state(
+                    content, {key: "new"}, previous_hashes={}), (content, False))
+
+    def test_codex_adds_a_missing_hook_beside_inline_native_and_user_entries(self):
+        key = r"C:\home\.codex\hooks.json:stop:0:0"
+        new = r"C:\home\.codex\hooks.json:pre_tool_use:0:0"
+        native, old = json.dumps(key), json.dumps(key.replace("\\", "/"))
+        for source in (
+            f'hooks.state = {{ user = {{ note = "keep" }}, {native} = {{ enabled = false }} }}',
+            f'[hooks.state]\nuser.note = "keep"\n{native}.enabled = false',
+            f'[hooks.state]\nuser.note = "keep"\n{native} = {{}}\n{old} = {{ enabled = false }}',
+        ):
+            with self.subTest(source=source):
+                result, changed = install_hooks._merge_codex_hook_trust_state(
+                    source, {new: "added", key: "filled"}, previous_hashes={})
+                self.assertTrue(changed)
+                self.assertEqual(tomllib.loads(result)["hooks"]["state"], {
+                    "user": {"note": "keep"}, new: {"trusted_hash": "added"},
+                    key: {"enabled": False, "trusted_hash": "filled"},
+                })
+
+    def test_codex_migrates_disabled_dotted_and_inline_trust_without_duplicates(self):
+        key = r"C:\home\.codex\hooks.json:stop:0:0"
+        old = json.dumps(key.replace("\\", "/"))
+        native = json.dumps(key)
+        for form in (
+            f'hooks.state.{old}.enabled = false\nhooks.state.{old}.trusted_hash = "old"',
+            f'hooks.state = {{ {old} = {{ enabled = false, trusted_hash = "old" }} }}',
+            f'[hooks.state]\n{old} = {{ enabled = false, trusted_hash = "old" }}',
+            f'[hooks.state.{old}]\nenabled = false\ntrusted_hash = "old"\n'
+            f'[hooks.state.{native}]\ntrusted_hash = "old"',
+        ):
+            with self.subTest(form=form):
+                content = form + '\n[other] # unrelated\nkeep = "untouched"\n'
+                result, changed = install_hooks._merge_codex_hook_trust_state(
+                    content, {key: "new"}, previous_hashes={key: "old"},
+                )
+                self.assertTrue(changed)
+                self.assertEqual(tomllib.loads(result)["hooks"]["state"],
+                                 {key: {"trusted_hash": "new", "enabled": False}})
+                self.assertIn('[other] # unrelated\nkeep = "untouched"', result)
+                self.assertEqual(install_hooks._merge_codex_hook_trust_state(
+                    result, {key: "new"}, previous_hashes={}), (result, False))
+
+    def test_codex_duplicate_legacy_key_respects_existing_native_disabled_hook(self):
+        self._create_platform_dir("codex")
+        install_hooks.install_hook("codex")
+        hooks = self._config_file("codex")
+        config = self._codex_config_toml()
+        original = config.read_text(encoding="utf-8")
+        native = f"{hooks}:stop:0:0"
+        other = native.replace("\\", "/") if os.name == "nt" else native.replace("/", "\\")
+        state = tomllib.loads(original)["hooks"]["state"]
+        existing = native if native in state else other
+        original = original.replace(json.dumps(existing), json.dumps(other))
+        original += f'\n[hooks.state.{json.dumps(native)}]\nenabled = false\ntrusted_hash = "user-choice"\n'
+        config.write_text(original, encoding="utf-8")
+        install_hooks.install_hook("codex")
+        migrated = tomllib.loads(config.read_text(encoding="utf-8"))["hooks"]["state"]
+        self.assertNotIn(other, migrated)
+        self.assertEqual(migrated[native], {"enabled": False, "trusted_hash": "user-choice"})
+
     def test_install_codex_trusts_installed_ghost_alice_hooks(self):
         """Codex installs trusted hashes for every Ghost-ALICE hook it writes."""
         self._create_platform_dir("codex")
@@ -3405,7 +3658,7 @@ class TestCodexUnixHookConfig(TempHomeTestCase):
                     command = hook.get("command", "")
                     if "[hook-runner:" in command or "[io-trace] Ghost-ALICE" in command:
                         managed_keys.append(
-                            f"{settings_file.as_posix()}:{event_key}:{group_index}:{handler_index}"
+                            f"{settings_file}:{event_key}:{group_index}:{handler_index}"
                         )
 
         config = tomllib.loads(self._codex_config_toml().read_text(encoding="utf-8"))
@@ -3440,7 +3693,7 @@ class TestCodexUnixHookConfig(TempHomeTestCase):
         for event, label in (("SessionStart", "session_start"), ("PostToolUse", "post_tool_use")):
             for group_index, group in enumerate(settings["hooks"][event]):
                 for handler_index, hook in enumerate(group["hooks"]):
-                    key = f"{settings_file.as_posix()}:{label}:{group_index}:{handler_index}"
+                    key = f"{settings_file}:{label}:{group_index}:{handler_index}"
                     command = hook["command"]
                     if command == user_commands[event]:
                         self.assertNotIn(key, state, "marker text is not installation authority")
@@ -3459,7 +3712,7 @@ class TestCodexUnixHookConfig(TempHomeTestCase):
         install_hooks.install_hook("codex", addon_sources=[str(adapter)])
         hooks_file = self._config_file("codex")
         settings_bytes = hooks_file.read_bytes()
-        key = f"{hooks_file.as_posix()}:post_tool_use:1:0"
+        key = f"{hooks_file}:post_tool_use:1:0"
         config_file = self._codex_config_toml()
         header = f"[hooks.state.{json.dumps(key)}]"
         config_file.write_text(re.sub(
@@ -3682,7 +3935,7 @@ class TestCodexUnixHookConfig(TempHomeTestCase):
         ghost_alice_states = [
             key
             for key in config["hooks"]["state"]
-            if key.startswith((self.fake_home / ".codex" / "hooks.json").as_posix())
+            if key.startswith(str(self.fake_home / ".codex" / "hooks.json"))
         ]
         self.assertTrue(ghost_alice_states)
 
@@ -3691,7 +3944,8 @@ class TestCodexUnixHookConfig(TempHomeTestCase):
         self._create_platform_dir("codex")
         config_toml = self._codex_config_toml()
         hooks_file = self.fake_home / ".codex" / "hooks.json"
-        legacy_settings_path = hooks_file.as_posix().replace("/", "\\")
+        legacy_settings_path = (hooks_file.as_posix() if os.name == "nt"
+                                else str(hooks_file).replace("/", "\\"))
         legacy_key = f"{legacy_settings_path}:pre_tool_use:0:0"
         unrelated_key = "user-hook:pre_tool_use:0:0"
         config_toml.write_text(
@@ -3716,7 +3970,7 @@ class TestCodexUnixHookConfig(TempHomeTestCase):
 
         config = tomllib.loads(config_toml.read_text(encoding="utf-8"))
         hook_state = config["hooks"]["state"]
-        managed_prefix = hooks_file.as_posix()
+        managed_prefix = str(hooks_file)
         managed_states = [
             key for key in hook_state
             if key.startswith(managed_prefix)
@@ -3724,6 +3978,9 @@ class TestCodexUnixHookConfig(TempHomeTestCase):
 
         self.assertTrue(managed_states)
         self.assertNotIn(legacy_key, hook_state)
+        group = self._read_settings("codex")["hooks"]["PreToolUse"][0]
+        expected = install_hooks._codex_command_hook_hash("PreToolUse", group, group["hooks"][0])
+        self.assertEqual(hook_state[f"{hooks_file}:pre_tool_use:0:0"], {"trusted_hash": expected})
         self.assertFalse(any(key.startswith(legacy_settings_path) for key in hook_state))
         self.assertIn(unrelated_key, hook_state)
         self.assertFalse(hook_state[unrelated_key]["enabled"])

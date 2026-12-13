@@ -952,8 +952,13 @@ def prepare_ledger_retarget(platform_key: str, *, destination, ledger_root: Path
                         replaced |= handler[key] != command
                     if replaced and config_file:
                         trust_key = _codex_hook_state_key(settings_file, event, group_index, handler_index)
-                        if trust.get(trust_key, {}).get('trusted_hash') == old_hash:
+                        # Before a Windows update, the existing installer may have used forward slashes.
+                        legacy = trust_key.replace("\\", "/")
+                        previous = trust.get(trust_key, trust.get(legacy, {}))
+                        if isinstance(previous, dict) and previous.get('trusted_hash') == old_hash:
                             moves[trust_key] = _codex_command_hook_hash(event, group, handler)
+                        elif legacy != trust_key and legacy in trust:
+                            moves[trust_key] = None  # Migrate the path without granting or renewing trust.
                     changed |= replaced
         prepared = {settings_file: (json.dumps(settings, ensure_ascii=False, indent=2) + '\n').encode()} if changed else {}
         if moves:
@@ -1352,6 +1357,10 @@ def _edit_toml_without_header(lines: list[str], header: str, key: str, value: bo
             owner = values
             ancestors = []
             for part in relative[:-1]:
+                # An inline table cannot be extended by a separate header. Add missing
+                # descendants to its own assignment before rendering it as dotted keys.
+                if ancestors and value is not None and not target_exists and part not in owner:
+                    owner[part] = {}
                 if not isinstance(owner.get(part), dict):
                     break
                 ancestors.append((owner, part))
@@ -1587,7 +1596,8 @@ def _codex_command_hook_hash(event_name: str, group: dict[str, Any], hook: dict[
 
 
 def _codex_hook_state_key(settings_file: Path, event_name: str, group_index: int, handler_index: int) -> str:
-    return f"{settings_file.as_posix()}:{_codex_hook_event_key_label(event_name)}:{group_index}:{handler_index}"
+    # Codex uses the native hooks.json path verbatim in hooks/list and hooks.state.
+    return f"{settings_file}:{_codex_hook_event_key_label(event_name)}:{group_index}:{handler_index}"
 
 
 def _is_ghost_alice_hook_command(command: str) -> bool:
@@ -1599,33 +1609,19 @@ def _codex_trusted_hook_state_entries(
     settings: dict[str, Any],
     *,
     verified_addon_commands: set[tuple[str, str]] | None = None,
+    verified_core_commands: set[tuple[str, str]] | None = None,
 ) -> dict[str, str]:
-    hooks_obj = settings.get("hooks")
-    if not isinstance(hooks_obj, dict):
-        return {}
-
     entries: dict[str, str] = {}
-    for event_name, groups in hooks_obj.items():
-        if not isinstance(groups, list):
+    for event, group, hook, key in _codex_hook_rows(settings_file, settings.get("hooks")):
+        command = hook.get("command")
+        if hook.get("type") != "command" or not isinstance(command, str):
             continue
-        for group_index, group in enumerate(groups):
-            if not isinstance(group, dict):
-                continue
-            hooks = group.get("hooks")
-            if not isinstance(hooks, list):
-                continue
-            for handler_index, hook in enumerate(hooks):
-                if not isinstance(hook, dict) or hook.get("type") != "command":
-                    continue
-                command = hook.get("command", "")
-                if not isinstance(command, str):
-                    continue
-                if not _is_ghost_alice_hook_command(command) and (
-                    event_name, command
-                ) not in (verified_addon_commands or set()):
-                    continue
-                key = _codex_hook_state_key(settings_file, event_name, group_index, handler_index)
-                entries[key] = _codex_command_hook_hash(event_name, group, hook)
+        if _running_on_windows() and (hook.get("commandWindows") or hook.get("command_windows") or command) != command:
+            continue
+        core = (_is_ghost_alice_hook_command(command) if verified_core_commands is None
+                else (event, command) in verified_core_commands)
+        if core or (event, command) in (verified_addon_commands or set()):
+            entries[key] = _codex_command_hook_hash(event, group, hook)
     return entries
 
 
@@ -1661,24 +1657,60 @@ def _codex_hook_state_table_key(table: dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _prune_codex_hook_state_path_variants(lines: list[str], keep_key: str) -> bool:
-    keep_parts = _codex_hook_state_key_parts(keep_key)
-    if keep_parts is None:
+def _expand_codex_hook_tables(lines: list[str], keys: set[str]) -> bool:
+    """Give positional edits a whole header for dotted and inline rows they need to move."""
+    if not keys:
+        return False
+    for _, table, _ in _toml_table_headers(lines):
+        keys.discard(_codex_hook_state_table_key(table))
+    if not keys:
         return False
 
-    changed = False
+    original = tomllib.loads("\n".join(lines))
+    state = original["hooks"]["state"]
+    for key in state:
+        if key not in keys:
+            continue
+        # A single hook can be spread across more than one dotted assignment.
+        while _edit_toml_key(lines, "[hooks.state]", key, None):
+            pass
+        lines.append(f"[hooks.state.{_toml_basic_string(key)}]")
+        lines.extend(_toml_dotted_assignments(state[key]))
+    if tomllib.loads("\n".join(lines)) != original:
+        raise ValueError("Cannot move hook tables without changing other configuration")
+    return True
+
+
+def _migrate_codex_hook_state_paths(lines: list[str], keys: Mapping[str, str | None], state: dict) -> bool:
+    """Move managed tables intact. A native table already in use takes precedence."""
+    targets = {_codex_hook_state_key_parts(key): key for key in keys}
+    targets.pop(None, None)
+    aliases = {}
+    for key in state:
+        target = targets.get(_codex_hook_state_key_parts(key))
+        if target and target != key:
+            aliases[key] = target
+    if not aliases:
+        return False
+
+    _expand_codex_hook_tables(lines, set(aliases))
     headers = list(_toml_table_headers(lines))
     ends = [index for index, _table, _suffix in headers[1:]] + [len(lines)]
-    for (index, table, _suffix), end in reversed(list(zip(headers, ends))):
-        existing_key = _codex_hook_state_table_key(table)
-        if existing_key is None or existing_key == keep_key:
+    present = set(state)
+    for (index, table, suffix), end in reversed(list(zip(headers, ends))):
+        existing = _codex_hook_state_table_key(table)
+        if existing not in aliases:
             continue
-        if _codex_hook_state_key_parts(existing_key) != keep_parts:
-            continue
-        del lines[index:end]
-        changed = True
-
-    return changed
+        target = aliases[existing]
+        if target in present:
+            del lines[index:end]
+        else:
+            lines[index] = f"[hooks.state.{_toml_basic_string(target)}]{suffix}"
+            present.add(target)
+    for old, target in aliases.items():
+        if state[old].get("enabled") is False and "enabled" not in state.get(target, {}):
+            _edit_toml_key(lines, f"[hooks.state.{_toml_basic_string(target)}]", "enabled", False)
+    return True
 
 
 def _codex_project_trust_change_path() -> Path:
@@ -1759,16 +1791,40 @@ def _ensure_codex_project_trusted(dry_run: bool = False) -> bool:
     return True
 
 
-def _merge_codex_hook_trust_state(content: str, state_entries: dict[str, str]) -> tuple[str, bool]:
+def _merge_codex_hook_trust_state(
+    content: str, state_entries: Mapping[str, str | None], *, previous_hashes: dict[str, str | None] | None = None,
+) -> tuple[str, bool]:
     lines = split_lines(content)
-    changed = False
-
-    for key, trusted_hash in state_entries.items():
-        changed = _prune_codex_hook_state_path_variants(lines, key) or changed
-        header = f"[hooks.state.{_toml_basic_string(key)}]"
-        changed = _edit_toml_key(lines, header, "trusted_hash", trusted_hash) or changed
-
-    return _render_text_with_trailing_newline(lines), changed
+    try:
+        hooks = tomllib.loads(content).get("hooks", {})
+        if not isinstance(hooks, dict) or not isinstance(hooks.get("state", {}), dict):
+            raise ValueError("hooks.state is not a table")
+        state = hooks.get("state", {})
+        if any(not isinstance(row, dict) for row in state.values()):
+            raise ValueError("invalid hook state table")
+        changed = _migrate_codex_hook_state_paths(lines, state_entries, state)
+        existing = (_toml_table_values("\n".join(lines), "[hooks.state]") or {}) if changed else state
+        for key, trusted_hash in state_entries.items():
+            if trusted_hash is None:
+                continue
+            header = f"[hooks.state.{_toml_basic_string(key)}]"
+            if previous_hashes is not None and key in previous_hashes and previous_hashes[key] is None:
+                # Multiple removed predecessors leave no single decision we can safely transfer.
+                changed = _edit_toml_key(lines, header, "enabled", False) or changed
+                continue
+            row = existing.get(key, {})
+            if previous_hashes is not None and "trusted_hash" in row:
+                if key not in previous_hashes or row["trusted_hash"] != previous_hashes[key]:
+                    continue
+            changed = _edit_toml_key(lines, header, "trusted_hash", trusted_hash) or changed
+        if not changed:
+            return content, False
+        result = _render_text_with_trailing_newline(lines)
+        tomllib.loads(result)
+        return result, True
+    except ValueError as error:
+        _log(f"  Codex hook trust tables left unchanged: {error}")
+        return content, False
 
 
 def _ensure_codex_hook_trust_state(
@@ -1776,24 +1832,29 @@ def _ensure_codex_hook_trust_state(
     settings: dict[str, Any],
     dry_run: bool = False,
     *,
-    verified_addon_commands: set[tuple[str, str]] | None = None,
+    previous_hashes: dict[str, str | None],
+    verified_core_commands: set[tuple[str, str]],
+    verified_addon_commands: set[tuple[str, str]],
 ) -> bool:
     state_entries = _codex_trusted_hook_state_entries(
-        settings_file, settings, verified_addon_commands=verified_addon_commands,
+        settings_file, settings, verified_core_commands=verified_core_commands,
+        verified_addon_commands=verified_addon_commands,
     )
     if not state_entries:
         return False
 
     config_file = _resolve_codex_config_toml()
     current_content = _read_text_file(config_file)
-    updated_content, changed = _merge_codex_hook_trust_state(current_content, state_entries)
+    updated_content, changed = _merge_codex_hook_trust_state(
+        current_content, state_entries, previous_hashes=previous_hashes,
+    )
 
     if not changed:
-        _log("  Codex hook trust state already current")
+        _log("  Codex hook trust state unchanged")
         return False
 
     _write_text_file(config_file, updated_content, dry_run=dry_run)
-    _log("  Trusted installed Ghost-ALICE Codex hooks")
+    _log("  Updated Codex hook trust settings")
     return True
 
 
@@ -2144,7 +2205,9 @@ def install_hook(
     _validate_hook_settings(settings)
     hooks_obj = settings["hooks"]
     # Codex keys trust by handler position; record positions before any edit so trust can follow its handler.
-    hooks_before = _hook_positions(settings_file, hooks_obj) if platform_key == "codex" else []
+    if platform_key == "codex":
+        hooks_before = _hook_positions(settings_file, hooks_obj)
+        runners_before = _codex_runner_positions(settings_file, hooks_obj)
 
     if platform_key in hook_definitions.SUPPORTED_PLATFORMS:
         if _ensure_hook_dispatcher_installed(dry_run=dry_run):
@@ -2155,12 +2218,14 @@ def install_hook(
         _log(f"  Removed {removed} retired hook(s)")
         changed = True
 
+    verified_core_commands: set[tuple[str, str]] = set()
     for hook_id, event, marker, legacy_markers, label, build_entry in _core_hook_specs(platform_key, selected_node_runtime):
         if (hook_id == 'completion' and not platform.get('stop_hook_entry') or
                 hook_id in {'session-start', 'session-receipt'} and not platform.get('session_start_entry')):
             continue
         entry = build_entry()
         if entry:
+            verified_core_commands.add((event, _entry_command(entry)))
             changed |= _install_core_hook(
                 hooks_obj, event, entry, marker, hook_id, label, extra_markers=legacy_markers)
         elif hook_id == 'io-trace' and platform_key in hook_definitions.SUPPORTED_PLATFORMS:
@@ -2205,11 +2270,28 @@ def install_hook(
             changed = True
         if _ensure_codex_project_trusted(dry_run=dry_run):
             changed = True
-        if _follow_codex_hook_trust(settings_file, settings, hooks_before, dry_run=dry_run):
+        moves = _trust_moves(hooks_before, settings_file, hooks_obj)
+        previous_hashes = {}
+        # Replacing a command creates a new handler object. A surviving handler already
+        # has its own trust entry, even if a stale duplicate of it was removed.
+        for identity, replacements in _codex_runner_positions(settings_file, hooks_obj).items():
+            prior = runners_before.get(identity)
+            if not prior or len(replacements) != 1 or any(moves[key] is not None for key, _ in prior):
+                continue
+            new_key, _ = replacements[0]
+            if len(prior) != 1:
+                _log(f"  Multiple previous hooks for {identity}. Leaving the replacement disabled for review.")
+                previous_hashes[new_key] = None
+                continue
+            old_key, old_hash = prior[0]
+            moves[old_key] = new_key
+            if old_hash is not None:
+                previous_hashes[new_key] = old_hash
+        if _follow_codex_hook_trust(settings_file, settings, moves, dry_run=dry_run):
             changed = True
         if _ensure_codex_hook_trust_state(
-            settings_file, settings, dry_run=dry_run,
-            verified_addon_commands=verified_addon_commands,
+            settings_file, settings, dry_run=dry_run, previous_hashes=previous_hashes,
+            verified_core_commands=verified_core_commands, verified_addon_commands=verified_addon_commands,
         ):
             changed = True
 
@@ -2298,11 +2380,10 @@ def _is_exact_addon_hook_command(command: str, marker: str) -> bool:
     return exact_comment in command and _hook_runner_id_match(command, runner_id)
 
 
-def _hook_positions(settings_file: Path, hooks_obj) -> list[tuple[dict[str, Any], str]]:
-    """Each handler with its Codex trust key, in hooks-file order."""
-    positions = []
+def _codex_hook_rows(settings_file: Path, hooks_obj):
+    """Enumerate the same positions for installation, replacement and removal."""
     if not isinstance(hooks_obj, dict):
-        return positions
+        return
     for event, groups in hooks_obj.items():
         if not isinstance(groups, list):
             continue
@@ -2312,8 +2393,31 @@ def _hook_positions(settings_file: Path, hooks_obj) -> list[tuple[dict[str, Any]
                 continue
             for handler_index, hook in enumerate(hooks):
                 if isinstance(hook, dict):
-                    positions.append((hook, _codex_hook_state_key(settings_file, event, group_index, handler_index)))
-    return positions
+                    yield event, group, hook, _codex_hook_state_key(settings_file, event, group_index, handler_index)
+
+
+def _codex_runner_positions(settings_file: Path, hooks_obj):
+    """Group possible replacements by owner. Only bound runners can renew a stored hash."""
+    runners = {}
+    for event, group, hook, key in _codex_hook_rows(settings_file, hooks_obj):
+        command = hook.get("command")
+        if hook.get("type") != "command" or not isinstance(command, str):
+            continue
+        parsed = hook_definitions.parse_hook_runner_command(command)
+        if not parsed or parsed["platform"] not in (None, "codex"):
+            continue
+        runner = parsed["hook_id"]
+        if not _hook_runner_id_match(command, runner):
+            continue
+        addon = _MANAGED_ADDON_HOOK_COMMENT_RE.search(command)
+        owner = addon.group("addon_id") if addon and addon.group("hook_id") == runner else None
+        digest = _codex_command_hook_hash(event, group, hook) if parsed["binding"] else None
+        runners.setdefault((event, owner, runner), []).append((key, digest))
+    return runners
+
+
+def _hook_positions(settings_file: Path, hooks_obj) -> list[tuple[dict[str, Any], str]]:
+    return [(hook, key) for _, _, hook, key in _codex_hook_rows(settings_file, hooks_obj)]
 
 
 def _trust_moves(before, settings_file: Path, hooks_obj) -> dict[str, Optional[str]]:
@@ -2322,7 +2426,8 @@ def _trust_moves(before, settings_file: Path, hooks_obj) -> dict[str, Optional[s
     `before` holds the original handler objects, so identity cannot match a handler created later.
     """
     after = {id(hook): key for hook, key in _hook_positions(settings_file, hooks_obj)}
-    return {key: after.get(id(hook)) for hook, key in before if after.get(id(hook)) != key}
+    # Include stationary handlers so a newly occupied slot cannot inherit an orphan's trust.
+    return {key: after.get(id(hook)) for hook, key in before}
 
 
 def _reconcile_codex_hook_trust(content: str, settings_file: Path, settings: dict[str, Any], moves) -> str:
@@ -2337,16 +2442,18 @@ def _reconcile_codex_hook_trust(content: str, settings_file: Path, settings: dic
     stops an install or a removal.
     """
     own = settings_file.as_posix().replace("\\", "/")
-    current = {key for _, key in _hook_positions(settings_file, settings.get("hooks"))}
+    current = {_codex_hook_state_key_parts(key) for _, key in _hook_positions(settings_file, settings.get("hooks"))}
+    moved = {_codex_hook_state_key_parts(key): value for key, value in moves.items()}
 
     def target(key):
         parts = _codex_hook_state_key_parts(key)
         if parts is None or parts[0] != own:
             return key
-        canonical = ":".join((own, *parts[1:]))
-        if canonical in moves:
-            return moves[canonical]
-        return key if canonical in current else None
+        destination = moved.get(parts)
+        if destination is None or _codex_hook_state_key_parts(destination) not in current:
+            return None
+        # Keep each original spelling distinct until the managed tables are migrated.
+        return ":".join((key.rsplit(":", 3)[0], *destination.rsplit(":", 3)[1:]))
 
     def unchanged(reason):
         _log(f"  Codex hook trust tables left unchanged: {reason}")
@@ -2361,7 +2468,17 @@ def _reconcile_codex_hook_trust(content: str, settings_file: Path, settings: dic
     if not isinstance(state, dict):
         return unchanged("hooks.state is not a table")
 
-    lines = content.split("\n")
+    if any(not isinstance(row, dict) for row in state.values()):
+        return unchanged("invalid hook state table")
+    lines = split_lines(content)
+    try:
+        if _expand_codex_hook_tables(lines, {key for key in state if target(key) != key}):
+            content_for_edit = _render_text_with_trailing_newline(lines)
+        else:
+            content_for_edit = content
+    except ValueError as error:
+        return unchanged(error)
+    lines = content_for_edit.split("\n")
     lines = [line + "\n" for line in lines[:-1]] + ([lines[-1]] if lines[-1] else [])
     headers = list(_toml_table_headers(lines))
     ends = [index for index, _table, _suffix in headers[1:]] + [len(lines)]
@@ -2402,14 +2519,13 @@ def _reconcile_codex_hook_trust(content: str, settings_file: Path, settings: dic
     return reconciled
 
 
-def _follow_codex_hook_trust(settings_file: Path, settings: dict[str, Any], before, *, dry_run: bool = False) -> bool:
+def _follow_codex_hook_trust(settings_file: Path, settings: dict[str, Any], moves, *, dry_run: bool = False) -> bool:
     """Match Codex trust tables to the handlers this install moved or removed."""
     config_file = _resolve_codex_config_toml()
     if not config_file.exists():
         return False
     current = _read_text_file(config_file)
-    updated = _reconcile_codex_hook_trust(current, settings_file, settings,
-                                          _trust_moves(before, settings_file, settings.get("hooks")))
+    updated = _reconcile_codex_hook_trust(current, settings_file, settings, moves)
     if updated == current:
         return False
     _write_text_file(config_file, updated, dry_run=dry_run)

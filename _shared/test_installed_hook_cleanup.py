@@ -83,10 +83,16 @@ class InstalledHookCleanupTests(TempHomeTestCase):
         path = self._config_file('claude')
         path.parent.mkdir(parents=True, exist_ok=True)
         self.assertEqual(install_hooks._read_settings(path, strict=True), {})
-        path.symlink_to(path.with_name('absent-target.json'))
-        with self.assertRaises(FileNotFoundError):
-            install_hooks._read_settings(path, strict=True)
-        path.unlink()
+        with self.subTest('dangling settings symlink'):
+            try:
+                path.symlink_to(path.with_name('absent-target.json'))
+            except OSError as error:
+                if getattr(error, 'winerror', None) == 1314:
+                    self.skipTest('Windows did not grant file symlink creation')
+                raise
+            with self.assertRaises(FileNotFoundError):
+                install_hooks._read_settings(path, strict=True)
+            path.unlink()
         path.write_text('{}')
         import builtins
         original_open = builtins.open
@@ -254,7 +260,7 @@ class InstalledHookCleanupTests(TempHomeTestCase):
         self.assertEqual(state["/elsewhere/hooks.json:stop:0:0"], {"trusted_hash": "other-file"})
         positions = {key(event, g, h) for event, groups in after["hooks"].items()
                      for g, group in enumerate(groups) for h, _ in enumerate(group["hooks"])}
-        self.assertLessEqual({k for k in state if k.startswith(hooks_file.as_posix() + ":")}, positions)
+        self.assertLessEqual({k for k in state if k.startswith(str(hooks_file) + ":")}, positions)
 
     def test_codex_uninstall_drops_ghost_alice_trust_and_moves_unmanaged_hook_trust(self):
         self._create_platform_dir("codex")

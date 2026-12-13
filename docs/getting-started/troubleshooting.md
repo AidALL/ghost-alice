@@ -178,13 +178,13 @@ The installer stops with exit code 1 when it cannot write `core.hooksPath` to th
 
 ## Native Hook Trust And Reload
 
-Check installation, Codex's hook trust entries and running-host adoption separately. The installer writes Codex's hook trust entries for managed hook commands on every install run; Codex can also record an entry after an answer that trusts the hook's new hash is entered at Codex's check of its hook trust entries. The installed script and registered command can match while the running Codex retains a previous command or hook trust entry. A native `modified` hook state identifies a trust mismatch.
+Check installation, hook trust and running-host adoption separately. On Windows, Codex looks up each hook by its native path in `hooks.state`. An older installer used forward slashes, so a hook could appear as `untrusted` even with a matching hash. A `modified` state means the stored hash does not match the current hook.
 
-1. Preserve local configuration, then run the Core installer: on every install run it writes the managed hook command and writes the command's new trusted hash (`trusted_hash`) into Codex's hook trust entry. Keep unrelated hook trust entries and each hook's enabled/disabled choice unchanged.
+1. Back up your local configuration and run the Core installer. It migrates old path keys and preserves disabled hooks. When replacing a managed command, it updates `trusted_hash` only if the saved hash matched the previous command. If Codex still asks for trust after reload, review the command before accepting. If several obsolete registrations map to one replacement, it stays disabled. Review its command in Codex before enabling it.
 2. Use the host's available reload controls. If the active host still uses an older command or trust entry, fully exit and reopen it; starting another conversation alone is not proof of reload.
 3. Observe the next actual input and routing in that session. Installed files and a separate diagnostic process do not establish what the active host invoked.
 
-Keep Ghost-ALICE hooks and audit records enabled, and run the Core installer of step 1 again, which on every install run restores the affected hook registration and Codex's hook trust entry. Reuse completed business checks under the [evidence reuse rule](../../architecture.md#evidence-and-native-delivery) instead of replaying them.
+Keep Ghost-ALICE hooks and audit records enabled. If a registration is missing, repeat step 1. Reuse completed business checks under the [evidence reuse rule](../../architecture.md#evidence-and-native-delivery).
 
 ## Intake Warning And Doctor Lists
 

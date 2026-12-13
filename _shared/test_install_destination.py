@@ -4,6 +4,7 @@ import inspect
 import json
 import os
 import shlex
+import tomllib
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -330,12 +331,27 @@ def test_ledger_retarget_prepares_existing_hooks_without_changing_other_settings
         settings_path.write_text(json.dumps(settings))
         original = settings_path.read_bytes()
         config_path = Path(value['platform_dir']) / 'config.toml'
+        if platform == 'codex':
+            # Simulate a Windows installation made with the old slash-separated keys.
+            content = config_path.read_text(encoding='utf-8')
+            content = content.replace(json.dumps(str(settings_path))[1:-1], settings_path.as_posix())
+            old = json.dumps(f"{settings_path.as_posix()}:stop:0:0")
+            content = content.replace(f'[hooks.state.{old}]', f'[hooks.state.{old}]\nenabled = false')
+            previous = tomllib.loads(content)['hooks']['state'][f"{settings_path.as_posix()}:stop:0:0"]
+            config_path.write_text(content.replace(previous['trusted_hash'], 'declined'), encoding='utf-8')
         config_before = config_path.read_bytes() if config_path.exists() else None
         prepared = install_hooks.prepare_ledger_retarget(platform, destination=value, ledger_root=root / 'new ledger')
         assert settings_path.read_bytes() == original
         assert (config_path.read_bytes() if config_path.exists() else None) == config_before
         revised = json.loads(prepared[settings_path])
         assert revised['user-preference'] == 'preserve'
+        if platform == 'codex':
+            state = tomllib.loads(prepared[config_path].decode('utf-8'))['hooks']['state']
+            expected = install_hooks._codex_trusted_hook_state_entries(settings_path, revised)
+            stop = f"{settings_path}:stop:0:0"
+            assert state[stop] == {'trusted_hash': 'declined', 'enabled': False}
+            expected[stop] = 'declined'
+            assert {key: row['trusted_hash'] for key, row in state.items()} == expected
         for event, groups in revised['hooks'].items():
             for group in groups:
                 for handler in group['hooks']:
@@ -346,8 +362,9 @@ def test_ledger_retarget_prepares_existing_hooks_without_changing_other_settings
                     assert binding == asdict(replace(install_destination.InstallDestination.parse(value),
                                                     ledger_root=str(root / 'new ledger')))
                     if parsed['hook_id'] in {'session-intent', 'session-start', 'session-receipt'}:
-                        assert str(root / 'old ledger') not in parsed['command']
-                        assert str(root / 'new ledger') in parsed['command']
+                        command = parsed['command'].replace('\\', '/')
+                        assert (root / 'old ledger').as_posix() not in command
+                        assert (root / 'new ledger').as_posix() in command
                     if '[addon:fixture]' in handler['command']:
                         assert parsed['command'] == 'printf addon-original'
                         assert handler['timeout'] == 9
