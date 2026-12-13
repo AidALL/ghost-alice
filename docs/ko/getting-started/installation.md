@@ -2,18 +2,37 @@
 
 [🇺🇸 English](../../getting-started/installation.md) | [🇰🇷 한국어](./installation.md)
 
-이 문서는 Ghost-ALICE OS의 설치, 업데이트, 상태 점검과 복구 명령을 안내합니다. 운영체제별 기본 실행 명령에서도 같은 긴 옵션 이름을 사용합니다.
+## 빠른 설치
 
-- macOS, Linux, WSL, Git Bash: `bash install.sh ...`
-- Windows 명령 프롬프트 또는 PowerShell에서 체크아웃의 인스톨러 실행: `.\install.cmd ...`. 아래 `cmd` 예시는 명령 프롬프트용입니다.
+작업을 저장하세요. Windows에서는 시작 메뉴에서 **PowerShell 7**을, Linux와 macOS에서는 **터미널**을 여세요. WSL을 쓰면 Linux 배포판을 여세요.
 
-Windows에서는 `install.cmd`가 기본 래퍼를 통해 인스톨러를 실행합니다. Python 3.11 이상을 요구하고 콘솔을 UTF-8로 설정하며 `-NoProfile -ExecutionPolicy Bypass`를 사용합니다. PowerShell 실행 정책으로 인한 차단을 처리하되 사용자나 컴퓨터의 실행 정책은 변경하지 않습니다.
+[Git](https://git-scm.com/downloads)을 먼저 설치하세요. Windows에서는 [PowerShell 7.6 이상](https://learn.microsoft.com/ko-kr/powershell/scripting/install/installing-powershell-on-windows)도 필요합니다.
 
-Windows 인스톨러에는 PowerShell 7.6 이상이 필요합니다. Windows PowerShell 5.1은 지원하지 않습니다. 더 낮은 PowerShell에서는 인스톨러가 요구 사항을 출력하고 멈춥니다. `winget install --id Microsoft.PowerShell --exact`로 PowerShell을 설치한 뒤 `.\install.cmd`를 다시 실행해 주세요.
+어느 폴더에서든 내 운영체제의 명령을 복사해 붙여넣고 Enter를 누르세요.
+
+### Windows · PowerShell
+
+```text
+if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { & "$HOME/ghost-alice/install.cmd" } }
+```
+
+### Linux · macOS · WSL — 터미널
+
+```bash
+if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
+```
+
+인스톨러는 `main`에서 최신 파일을 받아 Claude Code와 Codex 중 설치된 앱에 Ghost-ALICE를 설치합니다. 이미 설치했다면 각 앱에서 선택한 Core 스킬 중 지금도 제공하는 스킬을 갱신합니다.
+
+앱 종료 질문이 나오면 목록을 확인하고 종료에 동의할 때만 `y`와 Enter를 누르세요. 설치가 끝나면 앱을 다시 여세요.
+
+[설치가 멈췄을 때](#설치가-멈췄을-때) · [앱 종료 질문과 답변](#설치-전-프로그램-종료)
 
 ## 목차
 
 - [빠른 설치](#빠른-설치)
+- [설치가 멈췄을 때](#설치가-멈췄을-때)
+- [저장소 폴더나 릴리스 압축 파일에서 설치하기](#저장소-폴더나-릴리스-압축-파일에서-설치하기)
 - [설치 전 프로그램 종료](#설치-전-프로그램-종료)
 - [애드온 설치](#애드온-설치)
 - [플랫폼 하나만 설치](#플랫폼-하나만-설치)
@@ -25,23 +44,23 @@ Windows 인스톨러에는 PowerShell 7.6 이상이 필요합니다. Windows Pow
 - [제거](#제거)
 - [문제 해결](#문제-해결)
 
-## 빠른 설치
+## 설치가 멈췄을 때
 
-macOS, Linux, WSL, Git Bash:
+Git이 `already exists`라고 표시하면 홈 폴더에 `ghost-alice` 폴더가 이미 있습니다. 위 명령이 폴더를 만든 뒤 첫 설치가 중단됐다면, 이전 설치가 끝난 것을 확인하고 아래에서 내 운영체제의 명령을 한 번 실행하세요. 누가 만든 폴더인지 모르면 그 안의 파일을 실행하거나 삭제하지 마세요.
 
-```bash
-git clone https://github.com/AidALL/ghost-alice.git ~/ghost-alice
-cd ~/ghost-alice
-bash install.sh
-```
+- Windows용 PowerShell 7에서 `& "$HOME/ghost-alice/install.cmd"`를 실행하세요.
+- Linux, macOS, WSL 터미널에서 `bash "$HOME/ghost-alice/install.sh"`를 실행하세요.
 
-Windows Command Prompt:
+이전에 앱이나 스킬을 따로 선택했다면 [업데이트 안내](#업데이트)를 참고하세요. 스킬을 백업한 뒤 설치가 멈췄다면 [오류별 복구 방법](./troubleshooting.md#스킬-백업-뒤-설치-중단)을 확인하세요.
 
-```cmd
-git clone https://github.com/AidALL/ghost-alice.git %USERPROFILE%\ghost-alice
-cd %USERPROFILE%\ghost-alice
-.\install.cmd
-```
+## 저장소 폴더나 릴리스 압축 파일에서 설치하기
+
+- macOS, Linux, WSL, Git Bash: `bash install.sh ...`
+- Windows 명령 프롬프트 또는 PowerShell에서 체크아웃의 인스톨러 실행: `.\install.cmd ...`. 아래 `cmd` 예시는 명령 프롬프트용입니다.
+
+Windows에서는 `install.cmd`가 기본 래퍼를 통해 인스톨러를 실행합니다. Python 3.11 이상을 요구하고 콘솔을 UTF-8로 설정하며 `-NoProfile -ExecutionPolicy Bypass`를 사용합니다. PowerShell 실행 정책으로 인한 차단을 처리하되 사용자나 컴퓨터의 실행 정책은 변경하지 않습니다.
+
+Windows 인스톨러에는 PowerShell 7.6 이상이 필요합니다. Windows PowerShell 5.1은 지원하지 않습니다. 더 낮은 PowerShell에서는 인스톨러가 요구 사항을 출력하고 멈춥니다. `winget install --id Microsoft.PowerShell --exact`로 PowerShell을 설치한 뒤 `.\install.cmd`를 다시 실행해 주세요.
 
 `bash install.sh`와 `.\install.cmd`는 원격 Git 브랜치 `refs/heads/main`에서 Core를 내려받고 감지한 에이전트 플랫폼에 설치할 인스톨러를 시작합니다. 인스톨러는 체크아웃의 `origin`을 사용하고, 원격 저장소 설정이 없으면 Ghost-ALICE GitHub 저장소를 사용합니다.
 

@@ -250,6 +250,10 @@
     }
   </style>
   <link rel="stylesheet" href="{{ '/docs/assets/mermaid.css' | relative_url }}">
+  {% if page.path == 'README.md' or page.path == 'README_ko.md' or page.path contains 'getting-started/installation.md' %}
+  <link rel="stylesheet" href="{{ '/docs/assets/quick-install.css' | relative_url }}">
+  <script defer src="{{ '/docs/assets/quick-install.js' | relative_url }}"></script>
+  {% endif %}
 </head>
 <body>
   <header class="topbar">

@@ -2,18 +2,37 @@
 
 [🇺🇸 English](./installation.md) | [🇰🇷 한국어](../ko/getting-started/installation.md)
 
-This guide is the command reference for installing, updating, checking, and repairing Ghost-ALICE OS. Public guidance uses OS-native entrypoints with the same long flag surface.
+## Quick Install
 
-- macOS, Linux, WSL, or Git Bash: `bash install.sh ...`
-- From a checkout in Windows Command Prompt or PowerShell: `.\install.cmd ...`. The `cmd` examples below use Command Prompt.
+Save your work. Open **PowerShell 7** from Start on Windows or **Terminal** on Linux or macOS. For WSL, open your Linux distribution.
 
-On Windows, `install.cmd` keeps the native wrapper path, Python 3.11+ installer contract, UTF-8 console setup, and `-NoProfile -ExecutionPolicy Bypass`. This handles PowerShell execution policy blocks and does not change the user or machine execution policy.
+Install [Git](https://git-scm.com/downloads) first. Windows also requires [PowerShell 7.6 or later](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows).
 
-The Windows installer needs PowerShell 7.6 or newer. Windows PowerShell 5.1 is not supported: under an older PowerShell the installer prints the requirement and stops. Install PowerShell with `winget install --id Microsoft.PowerShell --exact`, then rerun `.\install.cmd`.
+Copy the command for your system, paste it and press Enter. You can start in any folder.
+
+### Windows · PowerShell
+
+```text
+if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { & "$HOME/ghost-alice/install.cmd" } }
+```
+
+### Linux · macOS · WSL — Terminal
+
+```bash
+if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
+```
+
+The installer downloads the latest files from `main` and installs Ghost-ALICE for Claude Code and Codex if it finds them. On later runs, it updates the Core skills you selected for each app, skipping discontinued skills.
+
+If the installer asks to close apps, check the list and type `y` followed by Enter only if you agree. Reopen the apps when installation finishes.
+
+[If installation stops](#if-installation-stops) · [How to answer the prompt to close apps](#close-programs-before-installation)
 
 ## Contents
 
 - [Quick Install](#quick-install)
+- [If installation stops](#if-installation-stops)
+- [Install from a repository folder or release archive](#install-from-a-repository-folder-or-release-archive)
 - [Close Programs Before Installation](#close-programs-before-installation)
 - [Install Addons](#install-addons)
 - [Install One Platform](#install-one-platform)
@@ -25,23 +44,23 @@ The Windows installer needs PowerShell 7.6 or newer. Windows PowerShell 5.1 is n
 - [Uninstall](#uninstall)
 - [Troubleshooting](#troubleshooting)
 
-## Quick Install
+## If installation stops
 
-macOS, Linux, WSL, or Git Bash:
+If Git reports `already exists`, your home folder already contains a `ghost-alice` folder. If the quick command above created it and the first installation stopped, wait for the previous installer to exit and run the command for your system below. If you do not recognize the folder, leave it in place and do not run its files.
 
-```bash
-git clone https://github.com/AidALL/ghost-alice.git ~/ghost-alice
-cd ~/ghost-alice
-bash install.sh
-```
+- In PowerShell 7 on Windows, run `& "$HOME/ghost-alice/install.cmd"`.
+- In Terminal on Linux, macOS or WSL, run `bash "$HOME/ghost-alice/install.sh"`.
 
-Windows Command Prompt:
+If you previously selected specific apps or skills, see [Update](#update). If installation stopped after backing up a skill, follow the [recovery steps for that error](./troubleshooting.md#installation-stopped-after-a-skill-backup).
 
-```cmd
-git clone https://github.com/AidALL/ghost-alice.git %USERPROFILE%\ghost-alice
-cd %USERPROFILE%\ghost-alice
-.\install.cmd
-```
+## Install from a repository folder or release archive
+
+- macOS, Linux, WSL, or Git Bash: `bash install.sh ...`
+- From a checkout in Windows Command Prompt or PowerShell: `.\install.cmd ...`. The `cmd` examples below use Command Prompt.
+
+On Windows, `install.cmd` keeps the native wrapper path, Python 3.11+ installer contract, UTF-8 console setup, and `-NoProfile -ExecutionPolicy Bypass`. This handles PowerShell execution policy blocks and does not change the user or machine execution policy.
+
+The Windows installer needs PowerShell 7.6 or newer. Windows PowerShell 5.1 is not supported: under an older PowerShell the installer prints the requirement and stops. Install PowerShell with `winget install --id Microsoft.PowerShell --exact`, then rerun `.\install.cmd`.
 
 `bash install.sh` and `.\install.cmd` fetch Core from the remote Git branch `refs/heads/main` and start the downloaded installer for the detected agent platforms. The installer uses this checkout’s `origin`, or the Ghost-ALICE GitHub repository when no remote is configured.
 

@@ -184,16 +184,10 @@
       cursor: pointer;
       transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
     }
-    .btn.primary {
-      border-color: var(--accent);
-      background: var(--accent);
-      color: #ffffff;
-    }
     .hero {
-      --hero-lockup-width: clamp(18rem, 34vw, 26.25rem);
+      --hero-lockup-width: clamp(15rem, 21vw, 18rem);
       --hero-action-width: min(100%, 36rem);
-      --quick-panel-width: clamp(19rem, 38vw, 32.5rem);
-      padding: 72px 0 28px;
+      padding: 40px 0 28px;
     }
     .hero-grid {
       display: grid;
@@ -251,50 +245,7 @@
       gap: 10px;
       margin-top: 26px;
     }
-    .quick-panel {
-      inline-size: min(100%, var(--quick-panel-width));
-      min-width: 0;
-      background: var(--code);
-      border: 1px solid var(--code-line);
-      border-radius: var(--radius);
-      box-shadow: var(--shadow);
-      overflow: hidden;
-    }
-    .hero-visual {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .panel-head {
-      display: flex;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 14px 16px;
-      border-bottom: 1px solid var(--code-line);
-      color: #d4ded8;
-      font-size: 13px;
-      font-weight: 720;
-    }
-    .copy-btn {
-      border: 1px solid #3f4c47;
-      border-radius: 6px;
-      background: #1b2420;
-      color: #e8eee9;
-      cursor: pointer;
-      font-size: 12px;
-      min-width: 58px;
-      min-height: 28px;
-    }
-    pre {
-      margin: 0;
-      padding: 18px;
-      overflow: auto;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-      color: #eef7f0;
-      font-size: 14px;
-      line-height: 1.7;
-    }
+    .hero-visual { display: flex; justify-content: center; }
     code { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace; }
     section { padding: 56px 0; }
     .section-head {
@@ -343,13 +294,6 @@
     }
     .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     .eyebrow a { color: inherit; }
-    .panel-note {
-      margin: 0;
-      padding: 0 18px 16px;
-      color: #c9d4ce;
-      font-size: 13px;
-    }
-    .panel-note a { color: #7ee0d2; }
     .section-text {
       max-width: 46rem;
       margin: 0 0 18px;
@@ -371,17 +315,13 @@
     }
     @media (max-width: 900px) {
       .hero-grid { grid-template-columns: 1fr; }
-      .hero-visual { justify-content: center; }
+      .hero-visual { grid-row: 1; }
+      .hero { padding-top: 24px; }
       .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .nav { width: 100%; order: 3; flex-wrap: wrap; gap: 8px 14px; font-size: 13px; }
+      .topbar-inner { gap: 10px; flex-wrap: wrap; padding-block: 10px; }
     }
     @media (max-width: 680px) {
-      .hero {
-        --hero-lockup-width: clamp(16rem, 86vw, 26.25rem);
-        --quick-panel-width: clamp(16rem, 92vw, 32.5rem);
-      }
-      .nav { display: flex; width: 100%; order: 3; justify-content: flex-start; flex-wrap: wrap; gap: 10px 16px; font-size: 13px; }
-      .topbar-inner { gap: 12px; flex-wrap: wrap; padding-block: 12px; }
-      .hero { padding-top: 48px; }
       h2 { font-size: 32px; }
       .lead { font-size: 17px; }
       .actions {
@@ -391,16 +331,6 @@
       .btn {
         min-width: 0;
         padding: 0 10px;
-      }
-      .hero-visual { width: 100%; justify-content: center; }
-      pre {
-        overflow-x: hidden;
-        word-break: break-all;
-        font-size: 13px;
-      }
-      pre code {
-        overflow-wrap: anywhere;
-        word-break: break-all;
       }
       .grid { grid-template-columns: 1fr; }
       .section-text { font-size: 17px; }
@@ -415,13 +345,15 @@
     }
     section[id] { scroll-margin-top: 112px; }
   </style>
+  <link rel="stylesheet" href="./docs/assets/quick-install.css">
+  <script defer src="./docs/assets/quick-install.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="topbar"><div class="wrap topbar-inner">
     <a class="brand" href="./"><img src="icon.png" alt="" aria-hidden="true"><span>Ghost-ALICE OS</span></a>
     <nav class="nav" aria-label="Primary">
-      <a href="#why">Why</a><a href="#features">Features</a><a href="#how-it-works">How it works</a><a href="#routes">Docs</a><a href="https://github.com/AidALL/ghost-alice/wiki">Wiki</a>
+      <a href="#get-started">Install</a><a href="#why">Why</a><a href="#features">Features</a><a href="#how-it-works">How it works</a><a href="#routes">Docs</a><a href="https://github.com/AidALL/ghost-alice/wiki">Wiki</a>
     </nav>
     <div class="topbar-actions">
       <a class="btn language-link" href="./index_ko.html" lang="ko" hreflang="ko">한국어</a>
@@ -438,13 +370,18 @@
         <div class="eyebrow">Agent governance layer · <a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.6.2">Core 0.6.2</a></div>
         <h1 class="sr-only" id="hero-heading">Ghost-ALICE OS</h1>
         <div class="hero-logo-lockup"><img src="imgs/Ghost-ALICE_logo.png" alt="Ghost-ALICE OS"></div>
-        <p class="lead">A governance layer for Claude Code and Codex. It instructs the response model to keep the human user's objective and to check each claim against its original evidence, and it records the tool calls that Claude Code or Codex reports to it, with the file or command each one used, so that you can review them.</p>
-        <div class="actions"><a class="btn primary" href="./docs/getting-started/installation.html">Get started</a><a class="btn" href="https://github.com/AidALL/ghost-alice">View on GitHub</a></div>
+        <p class="lead">Use Ghost-ALICE to review how Claude Code and Codex interpreted your request, which commands they ran and which files they used.</p>
+        <div class="actions"><a class="btn" href="./docs/getting-started/installation.html">Installation guide</a><a class="btn" href="https://github.com/AidALL/ghost-alice">View on GitHub</a></div>
       </div>
       <div class="hero-visual"><div class="quick-panel">
-        <div class="panel-head"><span>Quick start · Core</span><button class="copy-btn" type="button" data-copy="git clone https://github.com/AidALL/ghost-alice.git ~/ghost-alice &amp;&amp; cd ~/ghost-alice &amp;&amp; bash install.sh">Copy</button></div>
-        <pre><code>git clone https://github.com/AidALL/ghost-alice.git ~/ghost-alice &amp;&amp; cd ~/ghost-alice &amp;&amp; bash install.sh</code></pre>
-        <p class="panel-note">On macOS, Linux, WSL or Git Bash, this installs Core from remote <code>main</code> for each detected host. <a href="./docs/getting-started/installation.html">Install on Windows or install a tagged release</a> · <a href="./docs/getting-started/installation.html#update">Update an existing installation</a></p>
+        <h2>Install or update in one line</h2>
+        <p>Save your work and open PowerShell or Terminal. Copy the command for your system, paste it and press Enter.</p>
+        <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
+        <details><summary>Show command</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
+        <h3><span>Linux · macOS · WSL <small>Terminal</small></span></h3>
+        <details><summary>Show command</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
+        <p class="install-help">If asked to close apps, type <code>y</code> and press Enter only if you agree.<br><a href="https://git-scm.com/downloads">Git required</a> · <a href="https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows">Windows requires PowerShell 7.6+</a></p>
+        <p class="install-links"><a href="./docs/getting-started/installation.html#if-installation-stops">If installation stops</a> · <a href="./docs/getting-started/installation.html#update">Update guide</a></p>
       </div></div>
     </div></section>
     <section class="support-section" id="why" aria-labelledby="why-heading"><div class="wrap">
@@ -510,19 +447,6 @@
     applyThemeChoice(readThemeChoice());
     themeButtons.forEach((button) => {
       button.addEventListener("click", () => applyThemeChoice(button.dataset.themeChoice));
-    });
-
-    document.querySelectorAll("[data-copy]").forEach((button) => {
-      button.addEventListener("click", async () => {
-        const text = button.getAttribute("data-copy");
-        try {
-          await navigator.clipboard.writeText(text);
-          button.textContent = "Copied";
-          window.setTimeout(() => { button.textContent = "Copy"; }, 1400);
-        } catch {
-          button.textContent = "Copy";
-        }
-      });
     });
   </script>
 </body>

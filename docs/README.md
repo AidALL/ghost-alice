@@ -2,19 +2,11 @@
 
 [🇺🇸 English](./README.md) | [🇰🇷 한국어](./ko/README.md)
 
-Ghost-ALICE OS documentation is bilingual at the reader-facing documentation layer. English remains the default repository entry path. Korean counterparts live under `docs/ko/` with the same subdirectory shape.
-
-Every paired document has a language switch near the top. The [language policy](concepts/language-policy.md) defines its format.
-
 ## Quick Install
 
-From the cloned Core repository, run this command to install Core from remote `main` for each detected agent platform.
+[Copy the command for PowerShell 7.6+ on Windows or Terminal on Linux, macOS or WSL](./getting-started/installation.md#quick-install). Install or update from any folder with one line.
 
-```bash
-bash install.sh
-```
-
-The [installation guide](./getting-started/installation.md) covers cloning, OS-native commands and explicit platform selection. An addon is installed from its own repository or a local path; see [Install Addons](./getting-started/installation.md#install-addons).
+[Install addons](./getting-started/installation.md#install-addons) · [Choose just one app](./getting-started/installation.md#install-one-platform)
 
 ## Start Here
 
@@ -24,6 +16,8 @@ The [installation guide](./getting-started/installation.md) covers cloning, OS-n
 4. Understand the installer architecture from [reference/installer-architecture.md](./reference/installer-architecture.md).
 5. Use [SUPPORT.md](https://github.com/AidALL/ghost-alice/blob/main/SUPPORT.md) and GitHub Issues for public questions.
 6. Use [SECURITY.md](https://github.com/AidALL/ghost-alice/blob/main/SECURITY.md) for private vulnerability reporting.
+
+The [language policy](concepts/language-policy.md) explains where to find each English and Korean document and how to switch languages.
 
 ## Document Map
 
