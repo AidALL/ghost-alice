@@ -19,7 +19,7 @@ class InstallCmdWrapperTest(unittest.TestCase):
 
         self.assertIn('set "PS=pwsh.exe"', install_cmd)
         self.assertIn('where pwsh.exe >nul 2>nul || set "PS=powershell.exe"', install_cmd)
-        self.assertIn('%PS% -NoProfile -ExecutionPolicy Bypass -File "%~dpn0.ps1" %* & exit /b', install_cmd)
+        self.assertIn('%PS% -NoProfile -ExecutionPolicy Bypass -File "%~dpn0.ps1" %* & call exit /b %%ERRORLEVEL%%', install_cmd)
         self.assertNotIn("Set-ExecutionPolicy", install_cmd)
         self.assertNotIn("install_hooks.py", install_cmd)
         self.assertNotIn("Node.js fallback", install_cmd)
