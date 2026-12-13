@@ -1,3 +1,4 @@
+import html
 import re
 import sys
 import unittest
@@ -8,6 +9,21 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 from public_text_rules import POWERSHELL_COMMAND_PATTERNS, REMOVED_COMMAND_PATTERNS, pattern_findings  # noqa: E402
+
+
+# The published Windows command launches the native .cmd wrappers from PowerShell.
+WINDOWS_QUICK_START = (
+    'if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { '
+    '& "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { '
+    'git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; '
+    'if ($?) { & "$HOME/ghost-alice/install.cmd" } }'
+)
+UNIX_QUICK_START = (
+    'if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then '
+    '"$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; '
+    'else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" '
+    '&& bash "$HOME/ghost-alice/install.sh"; fi'
+)
 
 
 def _markdown_files(root: Path) -> list[Path]:
@@ -83,8 +99,37 @@ class PublicCommandSurfaceTest(unittest.TestCase):
             text = readme.read_text(encoding="utf-8")
             with self.subTest(readme=readme.name):
                 self.assertIn(guide, text)
-                self.assertEqual("bash install.sh",
-                                 text.split("```bash\n", 1)[1].split("```", 1)[0].strip())
+
+    def test_doc_indexes_link_to_quick_install_before_checkout_instructions(self) -> None:
+        for directory, section in (("docs", "quick-install"), ("docs/ko", "빠른-설치")):
+            with self.subTest(directory=directory):
+                text = (REPO_ROOT / directory / "README.md").read_text(encoding="utf-8")
+                quick_install = text.split("\n## ", 2)[1]
+                self.assertIn(f"(./getting-started/installation.md#{section})", quick_install)
+                self.assertIn("Windows", quick_install)
+                self.assertIn("Linux", quick_install)
+                self.assertNotIn("bash install.sh", quick_install)
+
+    def test_first_install_commands_match_the_published_one_liners(self) -> None:
+        for path in self.PRIMARY_INSTALL_GUIDES:
+            with self.subTest(path=path):
+                text = path.read_text(encoding="utf-8")
+                quick_start = text.split("\n## ", 2)[1]
+                commands = re.findall(r"^```(\w+)\n(.*?)\n```", quick_start, re.MULTILINE | re.DOTALL)
+                self.assertEqual(commands[:2], [("text", WINDOWS_QUICK_START), ("bash", UNIX_QUICK_START)])
+                self.assertIn("### Windows · PowerShell", quick_start.split("```text", 1)[0])
+                self.assertIn("### Linux · macOS · WSL", quick_start.split("```bash", 1)[0])
+
+    def test_homepage_copy_sources_match_the_install_guides(self) -> None:
+        for name in ("index.html", "index_ko.html"):
+            with self.subTest(page=name):
+                text = (REPO_ROOT / name).read_text(encoding="utf-8")
+                hero = text.split('id="get-started"', 1)[1].split("</section>", 1)[0]
+                commands = re.findall(r"<pre><code>(.*?)</code></pre>", hero, re.DOTALL)
+                self.assertEqual([html.unescape(c) for c in commands], [WINDOWS_QUICK_START, UNIX_QUICK_START])
+                self.assertIn('src="./docs/assets/quick-install.js"', text)
+                self.assertIn("Windows", hero)
+                self.assertIn("Linux", hero)
 
     def test_public_docs_avoid_powershell_style_installer_command_surface(self) -> None:
         self.assertEqual([], _scan_files(self.PUBLIC_DOC_SURFACES, self.PUBLIC_DOC_FORBIDDEN_PATTERNS))

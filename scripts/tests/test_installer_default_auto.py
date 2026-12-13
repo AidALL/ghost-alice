@@ -224,8 +224,7 @@ class InstallerDefaultAutoTest(unittest.TestCase):
         install_sh = INSTALL_SH.read_text(encoding="utf-8")
         install_ps1 = INSTALL_PS1.read_text(encoding="utf-8-sig")
 
-        first_command = readme.split("```bash\n", 1)[1].split("```", 1)[0].strip()
-        self.assertEqual(first_command, "bash install.sh")
+        self.assertIn('bash "$HOME/ghost-alice/install.sh"', readme)
         self.assertIn("./docs/getting-started/installation.md", readme)
         self.assertNotIn("```powershell\n.\\install.ps1\n```", readme)
         self.assertNotIn("bash install.sh --auto", readme)
