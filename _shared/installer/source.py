@@ -787,7 +787,7 @@ def for_platform(choices: dict, platform: str | None) -> dict:
 def reinstall_selection(package: Path | None, *, core: tuple[dict, dict] | None = None,
                         platform: str | None = None) -> dict | None:
     """Update (no package) selects installed skills. A saved package also resumes its own unfinished choices."""
-    from installer.selection import leaf_names
+    from installer.selection import leaf_names, skills_to_reinstall
     if package is not None and not saved_package(package):
         return None
     record, installed = core if core is not None else recorded_core()
@@ -795,7 +795,7 @@ def reinstall_selection(package: Path | None, *, core: tuple[dict, dict] | None 
         selected = for_platform(installed, platform)
         if not selected:
             raise ValueError('Update found no installed Core skills to update')
-        return selected
+        return skills_to_reinstall(selected)
     saved = json.loads((package.parent / 'version.json').read_text())
     selected = dict(installed)
     active = record.get('installer', {}).get('active_root')
@@ -804,4 +804,5 @@ def reinstall_selection(package: Path | None, *, core: tuple[dict, dict] | None 
             selected[host] = leaf_names([*selected.get(host, ()), *names])
     if not selected:
         raise ValueError('This saved package has no recorded Core selection; name the host and skills to reinstall')
-    return for_platform(selected, platform) or None
+    selected_for_host = for_platform(selected, platform)
+    return skills_to_reinstall(selected_for_host) or None

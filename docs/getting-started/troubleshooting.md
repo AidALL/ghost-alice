@@ -17,6 +17,7 @@ This document is a fast recovery playbook for cases where a user cannot pull the
 - [4. When Local Changes Must Be Preserved](#4-when-local-changes-must-be-preserved)
 - [5. Run the Installer After Git Is Clean](#5-run-the-installer-after-git-is-clean)
 - [6. Operating Principles](#6-operating-principles)
+- [Installation stopped after a skill backup](#installation-stopped-after-a-skill-backup)
 - [Git Hook Registration Failure](#git-hook-registration-failure)
 - [Native Hook Trust And Reload](#native-hook-trust-and-reload)
 - [Intake Warning And Doctor Lists](#intake-warning-and-doctor-lists)
@@ -158,6 +159,14 @@ If `Doctor` or `Status` reports a pending merge warning, the installer created a
 - If `git pull` creates a merge conflict, the installer cannot resolve that conflict for the user.
 - A blocked-user guide is not enough when it exists only inside the repo. Keep an online source link available from the Wiki so the guide can be read without pulling.
 - If `git status --short` still shows `UU` or `AA` in the checkout you are recovering, resolve those files before running that checkout’s install script.
+
+## Installation stopped after a skill backup
+
+If the installer stops after moving an old skill such as `jailbreak-detector`, open the details log named on screen. Find the line with `retired-incomplete`. Check the host and the original path (`path`), then read `reason` and any `errors`. A message about writing the install record after the move means the file may already be in the backup folder while the host still lists the skill.
+
+- If the log says only the holder of `install.lock` or its child can write the record, wait for the previous installer to exit. Leave the lock file, backup and `work.json` in place. Use a release containing the [#180 fix](https://github.com/AidALL/ghost-alice/issues/180). Running a saved v0.6.1 package with `--local-source` runs that package's old installer again.
+- If the installation has a registered source and each selected host still has a supported Core skill, follow [Update](./installation.md#update) to keep each host's selection. To repeat an automatic installation from a checkout, run `bash install.sh` or, in Windows PowerShell, `.\install.cmd` from that checkout. Without skill names these install the default Core set. Repeat any host or skill choices you made, omitting discontinued skills.
+- If the installer reports `retirement-content-changed` or `retirement-path-collision`, keep both paths intact. Compare the original and backup paths in the log with the files on disk before retrying. The installer will stop again while the recorded contents differ or both paths exist.
 
 ## Git Hook Registration Failure
 

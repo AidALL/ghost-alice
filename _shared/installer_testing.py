@@ -62,6 +62,30 @@ def inject_installer_python(env: dict[str, str], extra: str = '') -> None:
     env['PYTHONPATH'] = str(directory)
 
 
+def select_windows_installer_python(test: unittest.TestCase, env: dict[str, str], extra: str = '') -> None:
+    """Limit install.ps1 to the test interpreter and verify each installer invocation."""
+    import sys
+
+    def check_versions():
+        versions = (Path(env['HOME']) / 'installer-python.txt').read_text().splitlines()
+        test.assertEqual(set(versions), {f'{sys.version_info.major} {sys.version_info.minor}'})
+
+    test.addCleanup(check_versions)
+    paths = [p for p in env['PATH'].split(os.pathsep)
+             if p and Path(p).name.lower() != 'windowsapps'
+             and not (Path(p) / 'python.exe').is_file()
+             and not list(Path(p).glob('python3*.exe'))]
+    env['PATH'] = os.pathsep.join([str(Path(sys.executable).parent), *paths])
+    for key in ('LOCALAPPDATA', 'APPDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)'):
+        env[key] = str(Path(env['HOME']) / key)
+    inject_installer_python(env, """
+import sys
+if Path(sys.argv[0]).name == 'cli.py':
+    with (Path(os.environ['HOME']) / 'installer-python.txt').open('a') as output:
+        print(sys.version_info.major, sys.version_info.minor, file=output)
+""" + extra)
+
+
 def installer_env(home: str | Path) -> dict[str, str]:
     """Use fixture-owned home/config paths and the explicit Git checkout, without a host session identity."""
     home = Path(home)

@@ -6,6 +6,7 @@ and merge-companion manifest helpers. Unknown ownership is preserved.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import ctypes
 import errno
 import hashlib
@@ -22,7 +23,7 @@ from installer_assets import _content_hashes, classify_skill_root, OWNERSHIP_GHO
 from install_destination import assert_mutation_path
 from installer import locations
 from install_transaction import _rename_path
-from installed_payload import read_inventory
+import installed_payload
 import atomic_write
 import pending_manifest
 import state_retention
@@ -83,8 +84,13 @@ def content_identity(path):
     return _digest(rows)
 
 
-def _present(path):
-    return path.exists() or path.is_symlink()
+def _present(path: Path) -> bool:
+    """Count a dangling link as present. Only a missing entry confirms absence."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def _entry_identity(path):
@@ -291,18 +297,34 @@ def _retire(path, *, ownership, backup_root, platform, source_root, pending_root
         raise
 
 
-def _recorded_source(path, pending_root, platform):
+def _inventory_target(path, pending_root, platform):
     state_path = Path(pending_root)/'install-state'/f'{platform}.json'
-    state = read_inventory(state_path)
+    state = installed_payload.read_inventory(state_path, platform=platform)
     if state is None:
         return None
-    if state.get('platform', platform) != platform:
-        raise ValueError(f'install-state platform mismatch: {state_path}')
-    matches = [row for row in state['targets'] if Path(row['dest_path']).absolute() == path
-               and row['target_name'] == path.name and row.get('owner') != 'addon' and not row.get('addon_id')]
+    matches = [row for row in state['targets']
+               if installed_payload.inventory_destination(row['dest_path']).absolute() == path]
     if len(matches) > 1:
         raise ValueError(f'ambiguous retired asset inventory: {path}')
     return matches[0] if matches else None
+
+
+def _release_missing_skill_records(path, pending_root, platform, recorded):
+    """No move is pending. Release only a confirmed Core reference to the absent skill."""
+    from uninstall_cleanup import release_target_records
+
+    targets = (installed_payload.read(pending_root) or {}).get('targets', {})
+    key = installed_payload.target_key(path, targets)
+    if key in targets:
+        entry = targets[key]
+        if (not isinstance(entry, dict) or entry.get('kind') != 'skill' or
+                entry.get('provider') != 'core' or entry.get('name') != path.name or
+                platform not in installed_payload.target_hosts(key, entry)):
+            return False
+    elif not recorded:
+        return False
+    release_target_records(root=pending_root, platform=platform, destination=path, kind='skill', provider='core')
+    return True
 
 
 def retire_skill(path, *, platform, source_root, pending_root):
@@ -313,10 +335,14 @@ def retire_skill(path, *, platform, source_root, pending_root):
     if _work_for(path, backup_root, platform, 'skill'):
         return _retire(path, ownership=None, backup_root=backup_root, platform=platform,
                        source_root=source_root, pending_root=pending_root)
-    if not _present(path):
-        return dict(action='absent', path=str(path))
+    present = _present(path)
+    recorded = _inventory_target(path, pending_root, platform)
+    if recorded and (recorded['target_name'] != path.name or recorded.get('owner') == 'addon' or recorded.get('addon_id')):
+        return dict(action='preserved' if present else 'absent', path=str(path), reason='different-inventory-target')
+    if not present:
+        released = _release_missing_skill_records(path, pending_root, platform, recorded)
+        return dict(action='absent', path=str(path), records_released=released)
     classification = classify_skill_root(path, expected_asset_id=path.name, repo_root=Path(source_root), whole_copy=True)
-    recorded = _recorded_source(path, pending_root, platform)
     evidence = dict(classification_reason=classification.reason)
     if path.is_symlink():
         target = path.resolve(strict=False)
@@ -373,6 +399,39 @@ def retire_command(path, *, source_root, pending_root=None):
         evidence=dict(classification_reason='retired-command-template'))
 
 
+def retire_obsolete_skills_and_command(
+    *, skills_root: Path, source_root: Path, ghost_root: Path, platform: str,
+    commands_root: Path | None, write_detail: Callable[[str], None],
+) -> list[dict]:
+    """Write one JSON result per target and return the unfinished results."""
+    tasks = [
+        (retire_skill, skills_root / name,
+         dict(platform=platform, source_root=source_root, pending_root=ghost_root))
+        for name in RETIRED_SKILLS
+    ]
+    if platform == 'claude' and commands_root is not None:
+        tasks.append((retire_command, commands_root / 'jailbreak-detector.md',
+                      dict(source_root=source_root, pending_root=ghost_root)))
+
+    unfinished = []
+    for operation, path, kwargs in tasks:
+        try:
+            result = operation(path, **kwargs)
+        except (OSError, ValueError, RuntimeError) as error:
+            try:
+                source_exists = _present(path)
+            except OSError:
+                source_exists = None
+            result = dict(action='retired-incomplete', path=str(path),
+                          reason='retirement-failed', source_exists=source_exists,
+                          errors=[str(error), *getattr(error, '__notes__', [])])
+        result['platform'] = platform
+        write_detail(json.dumps(result, sort_keys=True))
+        if result['action'] == 'retired-incomplete':
+            unfinished.append(result)
+    return unfinished
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--skills-root', type=Path, required=True)
@@ -381,21 +440,12 @@ def main(argv=None):
     parser.add_argument('--platform', choices=('codex','claude'), required=True)
     parser.add_argument('--commands-root', type=Path)
     args = parser.parse_args(argv)
-    tasks = [(retire_skill, args.skills_root/name, dict(platform=args.platform,
-              source_root=args.source_root, pending_root=args.ghost_root)) for name in RETIRED_SKILLS]
-    if args.platform == 'claude' and args.commands_root is not None:
-        tasks.append((retire_command, args.commands_root/'jailbreak-detector.md',
-                      dict(source_root=args.source_root, pending_root=args.ghost_root)))
-    incomplete = False
-    for operation, path, kwargs in tasks:
-        try:
-            result = operation(path, **kwargs)
-        except (OSError, ValueError, RuntimeError) as error:
-            result = dict(action='retired-incomplete', path=str(path), reason='retirement-failed',
-                          source_exists=_present(path), errors=[str(error), *getattr(error, '__notes__', [])])
-        incomplete = incomplete or result['action'] == 'retired-incomplete'
-        print(json.dumps(result, sort_keys=True))
-    return 1 if incomplete else 0
+    unfinished = retire_obsolete_skills_and_command(
+        skills_root=args.skills_root, source_root=args.source_root,
+        ghost_root=args.ghost_root, platform=args.platform,
+        commands_root=args.commands_root, write_detail=print,
+    )
+    return 1 if unfinished else 0
 
 
 if __name__ == '__main__':

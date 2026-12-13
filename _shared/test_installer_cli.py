@@ -1634,6 +1634,22 @@ class AcquiredReleaseTests(ReleaseCase):
         code, output = self.run_entry(self.ENTRY, core, REMOTE, 'update')
         self.assertEqual((code, self.children), (1, []), output)
 
+    def test_update_compares_the_original_names_but_only_places_current_skills(self):
+        installed = {'claude': ['alpha'], 'codex': ['alpha', 'jailbreak-detector']}
+        self.write_record(skills=installed, root=str(self.source), remote=REMOTE)
+        commit = self.publish('release')
+        request = self.installed(self.ENTRY, self.source, REMOTE, 'update', root=self.source,
+                                 version='release', commit=commit, cause='update')
+        self.assertEqual(request['start_core'], installed)
+        self.assertEqual(request['selections'], {'claude': ['alpha'], 'codex': ['alpha']})
+        self.write_record(skills={'claude': ['alpha'], 'codex': ['jailbreak-detector']},
+                          root=str(self.source), remote=REMOTE)
+        before = self.home_files()
+        code, output = self.run_entry(self.ENTRY, self.source, REMOTE, 'update')
+        self.assertEqual((code, self.children), (1, []), output)
+        self.assertIn(report.message('only_obsolete_skills', platform='codex'), output)
+        self.assertEqual(self.home_files(), before)
+
     def test_a_skill_that_the_release_does_not_hold_stops_before_the_package_is_saved(self):
         self.publish('release')
         core = self.saved_package(status='successful', selections={'claude': ['fam']}, root=self.source,
@@ -2200,7 +2216,7 @@ class UnfinishedPublishTests(CliCase):
 class InstallOrderTests(CliCase):
     STEPS = ("acquire", "check_source_health",
              "collect_targets",
-             "cleanup_deprecated_installed_skills", "encoding_guard", "preflight", "resume_pending_uninstalls",
+             "retire_obsolete_skills_and_command", "encoding_guard", "preflight", "resume_pending_uninstalls",
              "check_addon_collisions", "sync_runtime_shared", "report_gateway", "install_hooks", "ensure_bootstrap",
              "sync_commands",
              "verify_after_copy", "snapshot_after_install", "migrate_state_once",
@@ -2217,7 +2233,7 @@ class InstallOrderTests(CliCase):
         self.stub("installer.selection.collect_targets", side_effect=self.collect)
         self.stub("installer.preservation.encoding_guard", True)
         self.stub("installer.preservation.preflight", True)
-        self.stub("installer.selection.cleanup_deprecated_installed_skills", True)
+        self.stub("retired_assets.retire_obsolete_skills_and_command", [])
         self.stub("installer.addons.resume_pending_uninstalls")
         self.stub("installer.selection.check_addon_collisions")
         self.stub("installer.transaction.install_shared", 0)
@@ -2409,6 +2425,19 @@ class InstallOrderTests(CliCase):
             self.assertIn(step, names)
             self.assertLess(names.index("copy_targets_batch"), names.index(step))
 
+    def test_retirement_receives_the_input_source_and_the_install_record_root(self):
+        ctx = make_context(self.home, "claude", args=["task-router"])
+        with mock.patch.dict(os.environ, {"GHOST_ALICE_GHOST_ROOT": str(self.home / "settings")}):
+            code, _ = self.captured(cli.run_command, cli.INSTALL, ctx)
+        self.assertEqual(code, 0)
+        calls = [kw for name, _, kw in self.calls if name == 'retire_obsolete_skills_and_command']
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]['source_root'], self.source)
+        self.assertEqual(calls[0]['ghost_root'], self.home / '.ghost-alice')
+        self.assertEqual(calls[0]['skills_root'], Path(ctx.skills_dir))
+        self.assertEqual(calls[0]['commands_root'], self.home / '.claude/commands')
+        self.assertEqual(calls[0]['platform'], 'claude')
+
     def test_every_required_step_failure_stops_the_install_and_releases_the_lock(self):
         # Every step the bash installer aborted on (installer_lib/install.sh:880-1139) still aborts the install:
         # the failing step itself ran, the step after it never runs, and the lock is
@@ -2416,7 +2445,9 @@ class InstallOrderTests(CliCase):
         # Placement failures carry their own codes: install_shared propagates the transaction's
         # code, a failed link or copy exits 1.
         cases = (
-            ("claude", "installer.selection.cleanup_deprecated_installed_skills", False, 1, None, "encoding_guard"),
+            ("claude", "retired_assets.retire_obsolete_skills_and_command",
+             [dict(platform="claude", path="old/SKILL.md", reason="retirement-failed", errors=["record denied"])],
+             1, "record denied", "encoding_guard"),
             ("claude", "installer.preservation.encoding_guard", False, 1, "[ERROR] encoding guard failed", "preflight"),
             ("claude", "installer.preservation.preflight", False, 1, None, "resume_pending_uninstalls"),
             ("claude", "installer.transaction.copy_targets_batch", False, 1, None, "sync_runtime_shared"),

@@ -1,4 +1,4 @@
-"""installer.selection: skill targets, families, validation, deprecated cleanup, collisions, --list.
+"""installer.selection: skill targets, families, validation, collisions, --list.
 
 Expected texts come from installer_lib/targets.sh, installer_lib/install.sh:728-764, 849-878
 and installer_lib/uninstall.sh:40-48, 81-108.
@@ -63,6 +63,19 @@ class SelectionCase(unittest.TestCase):
 
 
 class TargetTests(SelectionCase):
+    def test_reinstallation_uses_a_new_list_without_hiding_unknown_names(self):
+        names = {'codex': ['alpha', 'jailbreak-detector'], 'claude': ['missing-skill']}
+        choices = selection.skills_to_reinstall(names)
+        self.assertEqual(choices, {'codex': ['alpha'], 'claude': ['missing-skill']})
+        self.assertEqual(names['codex'], ['alpha', 'jailbreak-detector'])
+        for name in ('missing-skill', 'jailbreak-detector'):
+            with self.subTest(name=name), self.assertRaises(runner.InstallerExit):
+                selection.validate_requested_skills([name])
+
+    def test_obsolete_only_selection_does_not_expand_to_all_skills(self):
+        with self.assertRaisesRegex(ValueError, 'codex'):
+            selection.skills_to_reinstall({'claude': ['alpha'], 'codex': ['jailbreak-detector']})
+
     def test_lost_recorded_core_slot_keeps_host_support_after_the_catalog_changes(self):
         skills = self.context().skills_dir
         slot = skills / 'previous-leaf'
@@ -182,58 +195,6 @@ class TargetTests(SelectionCase):
             excluding=(skills_root / "writing-plans",)))
         self.assertTrue((skills_root / "writing-plans").is_symlink())
         self.assertFalse(selection.has_managed_installs(self.home / "nowhere", "claude"))
-
-
-class CleanupTests(SelectionCase):
-    def test_retirement_owner_preserves_unknown_names_and_moves_proven_core(self):
-        import retired_assets
-        from installer_assets import write_ownership_marker
-        ctx = self.context("claude")
-        skills_root = ctx.skills_dir
-        (skills_root / "harness-security-scan").mkdir(parents=True)
-        private = skills_root / "harness-security-scan" / "SKILL.md"
-        private.write_text("private", encoding="utf-8")
-        managed = skills_root / "session-intent-guard"
-        managed.mkdir()
-        (managed / 'SKILL.md').write_text('old managed\n')
-        write_ownership_marker(managed, platform='claude', asset_id=managed.name,
-                               source_repo=str(self.source), source_commit='old', install_mode='copy')
-        calls = []
-        def invoke(*args, **kwargs):
-            calls.append((args, kwargs))
-            return runner.ToolResult(retired_assets.main(list(args[1:])))
-        with mock.patch.dict(os.environ, {'GHOST_ALICE_GHOST_ROOT': str(self.home / 'runtime-settings')}), \
-                mock.patch("installer.runner.run_tool", side_effect=invoke), \
-                mock.patch('uninstall_cleanup.platforms_referencing_target', return_value=[]), \
-                mock.patch('uninstall_cleanup.release_target_records', create=True) as release:
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                self.assertTrue(selection.cleanup_deprecated_installed_skills(ctx, skills_root))
-        backups = sorted((self.home / ".ghost-alice" / "deprecated-skill-backups").iterdir())
-        self.assertEqual(private.read_text(), 'private')
-        self.assertFalse(managed.exists())
-        self.assertEqual(len(backups), 1)
-        self.assertEqual((backups[0] / managed.name / 'SKILL.md').read_text(), 'old managed\n')
-        release.assert_called_once_with(root=self.home / '.ghost-alice', platform='claude', destination=managed,
-                                        kind='skill', provider='core')
-        self.assertEqual(len(calls), 1)
-        args, kwargs = calls[0]
-        self.assertEqual(args, ("_shared/retired_assets.py", "--skills-root", str(skills_root), "--source-root",
-                                str(self.source), "--ghost-root", str(self.home / ".ghost-alice"), "--platform", "claude",
-                                "--commands-root", str(self.home / ".claude" / "commands")))
-        self.assertTrue(kwargs.get("no_bytecode"))
-
-    def test_missing_skills_root_still_delegates_backup_resume_and_command_cleanup(self):
-        ctx = self.context("claude")
-        with mock.patch("installer.runner.run_tool", return_value=runner.ToolResult(0)) as run_tool:
-            self.assertTrue(selection.cleanup_deprecated_installed_skills(ctx, self.home / "nowhere"))
-        run_tool.assert_called_once()
-
-    def test_retirement_failure_returns_false(self):
-        ctx = self.context("codex")
-        ctx.skills_dir.mkdir(parents=True)
-        with mock.patch("installer.runner.run_tool", return_value=runner.ToolResult(1)):
-            self.assertFalse(selection.cleanup_deprecated_installed_skills(ctx, ctx.skills_dir))
 
 
 class CollectTests(SelectionCase):

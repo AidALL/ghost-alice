@@ -183,6 +183,15 @@ class LocalizedMessageTests(ReportCase):
                 self.assertEqual(self.captured(report.emit, report.message("install_complete")), expected + "\n")
                 self.assertEqual(report.state().language, language)
 
+    def test_retirement_errors_name_the_changed_contents_and_both_paths(self):
+        item = dict(platform='codex', path='skills/old', backup_path='backups/old', reason='retirement-content-changed')
+        for locale, explanation in [('ko', '내용'), ('en', 'contents')]:
+            with self.subTest(locale=locale):
+                self.configure_locale({'GHOST_ALICE_INSTALL_LOCALE': locale})
+                error = report.retirement_failure(item)
+                for detail in ('codex', item['path'], item['backup_path'], item['reason'], explanation):
+                    self.assertIn(detail, error)
+
     def test_configured_language_does_not_change_with_environment(self):
         self.configure_locale({"GHOST_ALICE_INSTALL_LOCALE": "ko_KR"})
         with mock.patch.dict(os.environ, {"GHOST_ALICE_INSTALL_LOCALE": "en_US"}):

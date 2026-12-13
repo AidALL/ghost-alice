@@ -33,6 +33,7 @@ from typing import Callable  # noqa: E402
 
 import install_transaction  # noqa: E402
 import installed_payload  # noqa: E402
+import retired_assets  # noqa: E402
 from installer import (addons, auto, config, diagnostics, hosts, lifecycle, locations, lock, prerequisites,  # noqa: E402
                        preservation, report, runner, selection, source, terminal, transaction)
 from installer.runner import InstallerExit  # noqa: E402
@@ -546,9 +547,20 @@ def run_install(ctx: Context) -> int:
     # installation goes on with the install record and this command's selection.
     inventory = locations.install_state_path(ctx.platform)
     transaction.backup_unreadable_inventory(inventory)
-    # Checks before any placement. Deprecated installed skills leave the
-    # discovery path first, so that the encoding guard does not scan their content.
-    if not report.run_logged(selection.cleanup_deprecated_installed_skills, ctx, skills_dir):
+    # This process holds the install lock or is its holder's direct child.
+    # Retire obsolete assets here before the encoding guard scans the skills.
+    unfinished = report.run_logged(
+        retired_assets.retire_obsolete_skills_and_command,
+        skills_root=skills_dir,
+        source_root=Path(source.input_record()['root']),
+        ghost_root=locations.record_root(),
+        platform=ctx.platform,
+        commands_root=locations.claude_commands_dir(),
+        write_detail=report.emit,
+    )
+    if unfinished:
+        for item in unfinished:
+            report.error(report.retirement_failure(item))
         raise InstallerExit(1)
     if not report.run_logged(preservation.encoding_guard, ctx, collected):
         report.error(f"encoding guard failed; invalid-utf8 or semantic asset details: {report.state().log_file}")

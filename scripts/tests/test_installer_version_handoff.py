@@ -13,7 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / '_shared'))
-from installer_testing import checkout_copy, inject_installer_python, installer_env, run_pty
+from installer_testing import checkout_copy, inject_installer_python, installer_env, run_pty, select_windows_installer_python
 import content_digest
 import install_transaction
 import installed_payload
@@ -36,19 +36,9 @@ class DirectoryLinkUpgradeTests(unittest.TestCase):
         self.env.update(GIT_ALLOW_PROTOCOL='file', GHOST_ALICE_INSTALL_LOCALE='en')
         self.entry = ['cmd.exe', '/d', '/c', 'install.cmd'] if os.name == 'nt' else ['bash', './install.sh']
         if os.name == 'nt':
-            # install.ps1 chooses the newest Python it discovers in PATH or in standard install folders.
-            python_dir = Path(sys.executable).parent
-            paths = [p for p in self.env['PATH'].split(os.pathsep) if p and Path(p).name.lower() != 'windowsapps'
-                     and not (Path(p) / 'python.exe').is_file() and not list(Path(p).glob('python3*.exe'))]
-            self.env['PATH'] = os.pathsep.join([str(python_dir), *paths])
-            for key in ('LOCALAPPDATA', 'APPDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)'):
-                self.env[key] = str(self.home / key)
             # CI runners can create symlinks. Reproduce error 1314 so the old installer itself creates a junction.
-            inject_installer_python(self.env, '''
-import ctypes, sys
-if Path(sys.argv[0]).name == 'cli.py':
-    with (Path(os.environ['HOME']) / 'installer-python.txt').open('a') as output:
-        print(sys.version_info.major, sys.version_info.minor, file=output)
+            select_windows_installer_python(self, self.env, '''
+import ctypes
 if os.environ.get('DENY_DIRECTORY_SYMLINK') == '1':
     native_symlink = os.symlink
     def symlink(src, dst, target_is_directory=False, **kwargs):
@@ -130,9 +120,6 @@ if os.environ.get('DENY_DIRECTORY_SYMLINK') == '1':
         self.assertFalse(os.path.samefile(self.skill, self.source_skill))
         self.assertEqual(source_file.read_bytes(), before)
         self.assertFalse(list((self.ghost / 'rollbacks').glob('*/rollback-task-router-*')))
-        if os.name == 'nt':
-            versions = (self.home / 'installer-python.txt').read_text().splitlines()
-            self.assertEqual(set(versions), {f'{sys.version_info.major} {sys.version_info.minor}'})
 
     def test_plain_install_replaces_the_legacy_link_and_moves_work_records(self):
         self.upgrade_and_check()
