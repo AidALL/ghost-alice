@@ -614,12 +614,16 @@ def input_id_line(input_event_id):
     return f'{INPUT_ID_LINE_PREFIX}{input_event_id}'
 
 
-def has_input_id_line(entry, input_event_id):
-    """Whether the row stores a UserPromptSubmit hook's systemMessage that has the input's ID line among its lines."""
+def has_input_id_line(entry, input_event_id=None):
+    """Whether the prompt hook names this input, or any input when checking a legacy candidate."""
     attachment = entry.get('attachment') if entry.get('type') == 'attachment' else None
-    return (isinstance(attachment, dict) and attachment.get('type') == 'hook_system_message'
-            and attachment.get('hookEvent') == 'UserPromptSubmit' and isinstance(attachment.get('content'), str)
-            and input_id_line(input_event_id) in attachment['content'].splitlines())
+    if not (isinstance(attachment, dict) and attachment.get('type') == 'hook_system_message'
+            and attachment.get('hookEvent') == 'UserPromptSubmit' and isinstance(attachment.get('content'), str)):
+        return False
+    lines = attachment['content'].splitlines()
+    if input_event_id is None:
+        return any(line.startswith(INPUT_ID_LINE_PREFIX) and line[len(INPUT_ID_LINE_PREFIX):].strip() for line in lines)
+    return input_id_line(input_event_id) in lines
 
 
 def owns_row(row, session_id):
@@ -780,12 +784,15 @@ class TranscriptSnapshot:
     def matches_boundary(self, boundary):
         """Whether this read still holds what the boundary captured before its position.
 
+        A file read must have the same resolved path at capture, read and lookup.
         A boundary with tail_digest compares the bytes right before the position, so a file
         replaced with other bytes there or cut before the position does not match; a position
         after the first byte compares at least one byte. A boundary with prefix_digest compares
         the whole prefix and needs a read from the first byte.
         """
         if not isinstance(boundary, dict) or type(boundary.get('offset')) is not int:
+            return False
+        if self.path is not None and (boundary.get('path') != self.path or self.cursor_key(self.path) != self.path):
             return False
         offset = boundary['offset']
         if 'tail_digest' in boundary:
@@ -823,7 +830,7 @@ class TranscriptSnapshot:
         return [row for row in self._index.get((char_count, digest), []) if row[0] >= start]
 
     def rows_by_uuid(self, start):
-        """uuid -> (start, end, row) for committed rows at or after start; positions are file positions."""
+        """Index committed rows with a nonempty UUID by that key and retain their file positions."""
         if start not in self._uuid_rows:
             rows = {}
             for row_start, end, line in committed_byte_lines(self.raw, start - self.base):
@@ -831,8 +838,9 @@ class TranscriptSnapshot:
                     entry = json.loads(line)
                 except (ValueError, UnicodeError, RecursionError):
                     continue
-                if isinstance(entry, dict) and isinstance(entry.get('uuid'), str):
-                    rows[entry['uuid']] = (row_start + self.base, end + self.base, entry)
+                key = row_link_key(entry) if isinstance(entry, dict) else None
+                if key is not None:
+                    rows[key] = (row_start + self.base, end + self.base, entry)
             self._uuid_rows[start] = rows
         return self._uuid_rows[start]
 
@@ -876,13 +884,24 @@ def _first_row_above(rows, entry, accepts):
     return None
 
 
+def _prompts_named_by_hooks(rows, session_id, input_event_id, prompt_shaped):
+    """Index the first prompt above each matching hook message by the prompt's UUID."""
+    reached = {}
+    for _, _, entry in rows.values():
+        if owns_row(entry, session_id) and has_input_id_line(entry, input_event_id):
+            row = _first_row_above(rows, entry, prompt_shaped)
+            if row is not None:
+                reached[row[2]['uuid']] = row
+    return reached
+
+
 def locate_staged_input(observation, session_id, cursors, *, cache=None, taken=None):
     """Find the one transcript row of a staged input, or name why no row is usable.
 
     status is located, row-not-found, row-ambiguous, transcript-unavailable or
     transcript-read-failed. An input staged with input_event_id is located through the rows
     that carry its input ID line: each row's parentUuid chain leads to the first prompt-shaped
-    row. An input staged without one is located by the host's promptId. Equal text alone
+    row. An input staged without one uses the host's promptId among prompts no ID line names. Equal text alone
     locates no row. taken holds the link key and the (cursor key, start offset) of each row that
     already belongs to another input; a row without a uuid is known by its position alone.
     """
@@ -899,7 +918,7 @@ def locate_staged_input(observation, session_id, cursors, *, cache=None, taken=N
     try:
         if not snapshot.matches_boundary(boundary):
             return unavailable
-        cursor_key = snapshot.cursor_key(boundary['path'])
+        cursor_key = snapshot.path
         start = max(boundary['offset'], cursors.get(cursor_key, 0))
     except (KeyError, TypeError, ValueError):
         return unavailable
@@ -914,13 +933,9 @@ def locate_staged_input(observation, session_id, cursors, *, cache=None, taken=N
                 and matches_input_text(_row_content(entry), observation)
                 and (taken is None or taken.isdisjoint({row_link_key(entry), (cursor_key, row_start)})))
 
-    if observation.get('input_event_id') is not None:
-        rows, reached = snapshot.rows_by_uuid(start), {}
-        for _, _, entry in rows.values():
-            if has_input_id_line(entry, observation['input_event_id']):
-                row = _first_row_above(rows, entry, prompt_shaped)
-                if row is not None:
-                    reached[row[2]['uuid']] = row
+    input_event_id = observation.get('input_event_id')
+    reached = _prompts_named_by_hooks(snapshot.rows_by_uuid(start), session_id, input_event_id, prompt_shaped)
+    if input_event_id is not None:
         candidates = [row for row in reached.values() if usable(row[0], row[2])]
     else:
         candidates = []
@@ -928,7 +943,8 @@ def locate_staged_input(observation, session_id, cursors, *, cache=None, taken=N
             entry = json.loads(snapshot.raw[row_start - snapshot.base:end - snapshot.base])
             # promptId belongs to a native prompt grain and may repeat, so it narrows the
             # rows with the staged text and never identifies an input on its own.
-            if (entry.get('promptId') is not None and prompt_id_matches(entry, observation)
+            if (row_link_key(entry) not in reached and entry.get('promptId') is not None
+                    and prompt_id_matches(entry, observation)
                     and usable(row_start, entry)):
                 candidates.append((row_start, end, entry))
     if len(candidates) != 1:

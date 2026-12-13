@@ -1319,6 +1319,45 @@ class LocateStagedInputTests(TranscriptFileCase):
         self.assertEqual(self.locate(observation(self.TEXT, boundary, native_prompt_id='typed')),
                          dict(status='row-ambiguous', cursor_key=str(self.path)))
 
+    def test_legacy_input_cannot_take_a_prompt_identified_by_a_new_hook(self):
+        newer = self.prompt()
+        between = linked(answer('Between.'), 'between', 'prompt')
+        line = id_line_row('gaid-1', uuid='line', parent='between', before=['Notice'])
+        for older in (None, self.prompt(uuid='older')):
+            with self.subTest(two_prompts=older is not None):
+                rows = ([older] if older else []) + [newer, between, line]
+                content, boundary = self.transcript(rows, turns=0, boundary=prefix_boundary)
+                legacy = observation(self.TEXT, boundary, native_prompt_id='typed')
+                cache = adapter.TranscriptCache()
+                first = self.locate(legacy, cache=cache)
+                self.assertEqual(first, self.located(content, older) if older else self.not_found())
+                taken = {first['link_key']} if older else set()
+                modern = self.staged(tail_boundary(self.path, content, 0))
+                self.assertEqual(self.locate(modern, cache=cache, taken=taken), self.located(content, newer))
+
+    def test_empty_uuid_cannot_link_a_hook_to_a_legacy_prompt(self):
+        prompt = self.prompt(uuid='')
+        line = id_line_row('gaid-1', uuid='line', parent='')
+        content, boundary = self.transcript([prompt, line], turns=0)
+        legacy = observation(self.TEXT, prefix_boundary(self.path, content, 0), native_prompt_id='typed')
+        located = self.locate(legacy)
+        self.assertEqual(located['status'], 'located')
+        self.assertIsNone(located['link_key'])
+        self.assertEqual(located['start_offset'], 0)
+        self.assertEqual(self.locate(self.staged(boundary)), self.not_found())
+
+    def test_only_an_owned_prompt_hook_with_an_input_id_can_reserve_a_prompt(self):
+        prompt = self.prompt()
+        line = id_line_row('gaid-1', uuid='line', parent='prompt')
+        for other in (dict(line, sessionId='other'), dict(line, isSidechain=True),
+                      dict(line, attachment=dict(line['attachment'], hookEvent='Stop')),
+                      id_line_row('', uuid='line', parent='prompt')):
+            with self.subTest(other=other):
+                content, boundary = self.transcript([prompt, other], boundary=prefix_boundary)
+                legacy = observation(self.TEXT, boundary, native_prompt_id='typed')
+                self.assertEqual(self.locate(legacy), self.located(content, prompt))
+                self.assertEqual(self.locate(self.staged(boundary)), self.not_found())
+
     def test_a_row_at_a_taken_position_belongs_to_another_input(self):
         row = shapes.typed_human(self.TEXT)
         self.assertNotIn('uuid', row)
@@ -1441,6 +1480,22 @@ class LocateStagedInputTests(TranscriptFileCase):
                     self.assertEqual(self.locate(self.staged(changed)), dict(status='transcript-unavailable'))
         self.assertEqual(read.call_count, 3)
 
+    def test_changed_resolved_path_rejects_both_cached_and_fresh_reads(self):
+        content, boundary = self.transcript([self.prompt(), id_line_row('gaid-1', uuid='line', parent='prompt')],
+                                            turns=0)
+        legacy = prefix_boundary(self.path, content, 0)
+        cache = adapter.TranscriptCache()
+        original = cache.snapshot(str(self.path), boundary)
+        other = self.path.with_name('replacement.jsonl')
+        self.path.rename(other)
+        self.path.symlink_to(other)
+        for captured in (boundary, legacy):
+            with self.subTest(captured=captured):
+                self.assertFalse(original.matches_boundary(captured))
+                self.assertEqual(self.locate(self.staged(captured)), dict(status='transcript-unavailable'))
+        other.write_bytes(b'{}\n')
+        self.assertEqual(self.locate(self.staged(boundary), cache=cache), dict(status='transcript-unavailable'))
+
     def test_path_that_is_a_symlink_loop_is_a_read_failure(self):
         loop, other = self.path.with_name('loop.jsonl'), self.path.with_name('other.jsonl')
         loop.symlink_to(other)
@@ -1451,15 +1506,15 @@ class LocateStagedInputTests(TranscriptFileCase):
         self.assertEqual(self.locate(self.staged(boundary)), dict(status='transcript-read-failed'))
 
     def test_row_nested_too_deeply_to_parse_is_passed_over(self):
-        prompt = self.prompt()
-        content, boundary = self.transcript([prompt, id_line_row('gaid-1', uuid='line', parent='prompt')])
+        legacy, prompt = self.prompt(uuid='legacy'), self.prompt()
+        content, boundary = self.transcript([legacy, prompt, id_line_row('gaid-1', uuid='line', parent='prompt')])
         deep = b'{"uuid": "deep", "nested": ' + b'[' * 400000 + b']' * 400000 + b'}\n'
         with self.assertRaises(RecursionError):  # the premise: this interpreter's parser refuses the row
             json.loads(deep)
         self.path.write_bytes(content + deep)
         self.assertEqual(self.locate(self.staged(boundary)), self.located(content, prompt))
         self.assertEqual(self.locate(observation(self.TEXT, boundary, native_prompt_id='typed')),
-                         self.located(content, prompt))
+                         self.located(content, legacy))
 
     def test_sdk_row_after_a_partial_read_references_the_file_from_its_first_byte(self):
         brief = linked(shapes.desktop_sdk(self.TEXT), 'brief', self.PARENT)
