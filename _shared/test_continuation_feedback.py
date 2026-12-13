@@ -198,13 +198,14 @@ class ContinuationFeedbackTests(unittest.TestCase):
                 self.fixture.record(self.candidate([row]))
             self.assertEqual(ledger.read_session_state(**self.fixture.coords), before)
 
-    def test_latest_input_makes_previous_feedback_stale_without_rebinding_its_original_input(self):
+    def test_latest_input_keeps_previous_feedback_current_without_rebinding_its_original_input(self):
         self.fixture.record(self.candidate([self.required()]))
-        current = self.fixture.intake('Stop the previous work.')
+        latest = self.fixture.intake('Stop the previous work.')
         route = self.read()
-        self.assertEqual(route['status'], 'stale')
+        self.assertNotEqual(latest, self.fixture.event)
+        self.assertEqual(route['status'], 'ready')
         self.assertEqual(route['input_event_id'], self.fixture.event)
-        self.assertEqual(route['current_input_event_id'], current)
+        self.assertEqual(route['current_input_event_id'], self.fixture.event)
 
     def test_direct_canonical_writer_authenticates_sources_and_matches_original_event_digest(self):
         route = ledger.record_response_route(**self.fixture.coords,

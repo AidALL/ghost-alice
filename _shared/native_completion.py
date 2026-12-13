@@ -7,7 +7,6 @@ does not depend on the host ordering its independently registered Stop hooks.
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
 import sqlite3
 
 from completion_check_validator import extract_original_proof, looks_like_evidence_claim, validate_completion_text
@@ -146,10 +145,12 @@ consumers obtain it directly from this Core API and check their input binding.
                     # A damaged route does not erase its independently recorded input.
                     context_issue = str(exc)
                     state = ledger._session_header(connection, platform, session, fields=ledger.INTAKE_CONTEXT_FIELDS)
-                    if state is not None and ledger._canonical_input_bound(connection, Path(root), state):
-                        event = state['latest_input_event_id']
-                        state['canonical_input_event_id'] = event
-                        selection = ledger.ResponseSelection(state, None, None)
+                    if state is not None:
+                        answered = ledger._answered_input(state)
+                        if ledger._recorded_input(connection, state, answered) is not None:
+                            event = answered
+                            state['canonical_input_event_id'] = event
+                            selection = ledger.ResponseSelection(state, None, None)
             if event is not None:
                 input_observation = dict(input_digest=state.get('latest_input_digest'),
                     input_char_count=state.get('latest_input_char_count'))

@@ -145,6 +145,18 @@ class CompletionAssessmentTests(unittest.TestCase):
         with closing(sqlite3.connect(self.fixture.root / 'ghost-state.sqlite3')) as connection:
             self.assertEqual(connection.execute('SELECT value FROM integrated_use_marker').fetchall(), [('bound',)])
 
+    def test_completion_review_and_post_use_judgments_must_name_the_same_input(self):
+        api = completion_assessment
+        candidate = api.prepare_response_review(self.source, response_text=self.proof(),
+            source_paths=[str(self.observation)], verified_at=self.time)
+        second = self.fixture.intake('another request')
+        from unittest.mock import patch
+        with patch('response_context_use.record_use_judgments', return_value={}) as record, \
+                self.assertRaisesRegex(api.CompletionAssessmentError, 'same input'):
+            api.record_response_review(self.source, candidate['candidate_reference'], self.response_review(candidate),
+                context_use_judgments=[], expected_input_event_id=second)
+        record.assert_not_called()
+
     def test_rejected_source_use_judgment_rolls_back_the_response_review(self):
         from unittest.mock import patch
         api = completion_assessment

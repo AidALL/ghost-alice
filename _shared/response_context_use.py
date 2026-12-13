@@ -8,7 +8,7 @@ native answers add only optional locators.
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import sqlite3
@@ -16,12 +16,13 @@ import sqlite3
 import completion_assessment as core_api
 from claude_context_adapter import (NativeContextRejected, SignedPrefixSelectionUnsupported, claude_home,
                                     require_rewriteable_prefix)
+import codex_transcript_adapter
 import ledger_access
 from hook_definitions import SUPPORTED_PLATFORMS
 from native_transcript import (codex_home, codex_transcript_path, codex_session_owner, codex_item as _clean,
-    codex_input_text, is_codex_user_message, is_prompt_row, matches_input_text, correlate_prompt_index)
+    codex_input_text, cursor_key, is_codex_user_message, is_prompt_row, matches_input_text, correlate_prompt_index)
 from source_reference import SourceReferenceError, json_digest, matches_input, reference_source, verify_source
-from text_lines import committed_records
+from text_lines import committed_byte_lines, committed_records
 
 
 class ResponseUseRejected(ValueError):
@@ -41,10 +42,17 @@ class _Native:
     results: tuple
     finals: tuple
     locator: str = ''
+    link_keys: dict = field(default_factory=dict)
+    start_offsets: dict = field(default_factory=dict)
 
     @classmethod
-    def from_records(cls, records, platform, *, user_role_prompts=(), finals=(), locator=''):
-        """Index already-normalized native records; ownership stays with the reader."""
+    def from_records(cls, records, platform, *, user_role_prompts=(), finals=(), locator='', link_keys=None,
+                     start_offsets=None):
+        """Index already-normalized native records; ownership stays with the reader.
+
+        link_keys holds each row's answer link key and start_offsets each Claude row's start byte offset, by row
+        number; both are empty when the reader supplies none.
+        """
         calls, results = [], []
         if platform == 'codex':
             for record, item in records.items():
@@ -59,7 +67,8 @@ class _Native:
                     calls.append((record, index, block.get('id'), block))
                 if block.get('type') == 'tool_result' and role == 'user':
                     results.append((record, index, block.get('tool_use_id'), block))
-        return cls(records, user_role_prompts, tuple(calls), tuple(results), finals, locator)
+        return cls(records, user_role_prompts, tuple(calls), tuple(results), finals, locator,
+                   {} if link_keys is None else link_keys, {} if start_offsets is None else start_offsets)
 
     def pair(self, identifier):
         """Return one ordered native call/result pair, retaining both coordinates."""
@@ -87,9 +96,10 @@ class _Native:
         return pending[0]
 
 def _native(path, platform, session):
-    rows = committed_records(Path(path).read_bytes())
+    raw = Path(path).read_bytes()
+    rows = committed_records(raw)
     _require(all(isinstance(row, dict) for row in rows.values()), 'Native JSONL objects are required')
-    user_role_prompts, finals = [], []
+    user_role_prompts, finals, start_offsets = [], [], {}
     if platform == 'codex':
         try:
             owner = codex_session_owner(rows.values())
@@ -99,6 +109,8 @@ def _native(path, platform, session):
         payloads = {n: r.get('payload') for n, r in rows.items() if r.get('type') == 'response_item'}
         _require(all(isinstance(item, dict) for item in payloads.values()), 'Native response items are required')
         records = {n: _clean(item) for n, item in payloads.items()}
+        # The copied records lack the host-only metadata that carries a row's link key.
+        link_keys = {n: codex_transcript_adapter.row_link_key(item) for n, item in payloads.items()}
         for n, item in records.items():
             typ = item.get('type')
             if is_codex_user_message(rows[n]['payload']):
@@ -113,8 +125,10 @@ def _native(path, platform, session):
         # Ownership and normalized records must describe the same row snapshot.
         records = adapter.native_records_from_rows(rows)
         owned = {n: rows[n] for n in records}
-        _require(all(row.get('sessionId') == session and not row.get('isSidechain')
-                     for row in owned.values()), 'Native Claude transcript owner differs')
+        _require(all(adapter.owns_row(row, session) for row in owned.values()), 'Native Claude transcript owner differs')
+        link_keys = {n: adapter.row_link_key(row) for n, row in owned.items()}
+        # Line numbers count the same complete lines that committed_records numbers.
+        start_offsets = {n: start for n, (start, _, _) in enumerate(committed_byte_lines(raw), 1) if n in records}
         for n, item in records.items():
             row = owned[n]
             if is_prompt_row(row):
@@ -137,7 +151,8 @@ def _native(path, platform, session):
                 if later and later[0] in user_role_prompts and n not in finals:
                     finals.append(n)
     return _Native.from_records(records, platform, user_role_prompts=tuple(user_role_prompts),
-                                finals=tuple(sorted(finals)), locator=str(Path(path).resolve()))
+                                finals=tuple(sorted(finals)), locator=str(Path(path).resolve()),
+                                link_keys=link_keys, start_offsets=start_offsets)
 
 def _text_present(content, block_type):
     return isinstance(content, list) and any(isinstance(block, dict)
@@ -159,29 +174,64 @@ def _input_message_text(item, platform):
                    if block.get('type') == 'text' and isinstance(block.get('text'), str))
 
 
-def _binding(source, event=None, *, current=False, transaction=None):
+def _binding(source, event=None, *, transaction=None, recorded=None):
     from context_lifecycle import context_input_binding
-    return context_input_binding(source, event, current=current, transaction=transaction)
+    return context_input_binding(source, event, transaction=transaction, recorded=recorded)
 
 
-def _bound_input_row(native, binding, platform):
-    if platform == 'codex':
-        matches = []
-        for record, item in reversed(tuple(native.records.items())):
-            if item.get('type') != 'message' or item.get('role') != 'user':
-                continue
-            text = codex_input_text(item)
-            if text is not None and matches_input(text, binding):
-                matches.append((record, item))
-            # Context metadata can locate a boundary, but cannot disqualify a
-            # row whose text matches the input Core recorded. Never skip a
-            # newer ordinary prompt to bind an older recorded input.
-            if record in native.user_role_prompts:
-                break
-        _require(len(matches) == 1, 'The transcript row for the bound input is unavailable or ambiguous')
-        return matches[0]
-    _require(bool(native.user_role_prompts), 'The transcript row for the bound input is unavailable')
-    record = native.user_role_prompts[-1]
+def _bound_input_row(native, binding, platform, *, locator=None):
+    """Return the (record, message) of the bound input's own transcript row.
+
+    locator is what the ledger's _input_row_locator returns for the input. The input's link key finds its row
+    first. Without a key, the start offset that Core code recorded for a Claude row of this transcript finds it.
+    Without either, only a caller without a locator, an input that the locator marks current while no received input
+    waits for its row, or a context-only input uses the last user-role prompt row. For any other input that row can belong to a later
+    input with equal text, so the input has no row.
+    """
+    link_key = None if locator is None else locator['link_key']
+    native_row = locator['native_row'] if locator is not None and platform == 'claude' else None
+    if link_key is not None:
+        keyed = [(record, native.records[record]) for record, key in native.link_keys.items() if key == link_key]
+        if platform == 'codex':
+            # One visible prompt cannot identify either of two identical inputs in the same turn.
+            _require(not locator.get('repeated_turn_text'),
+                     'The transcript row for the bound input is unavailable or ambiguous')
+            messages = [(record, item) for record, item in keyed if is_codex_user_message(item)]
+            _require(bool(messages), 'The transcript row for the bound input is unavailable')
+            matches = []
+            for record, item in messages:
+                text = codex_input_text(item)
+                if text is not None and matches_input(text, binding):
+                    matches.append((record, item))
+            _require(len(matches) == 1, 'The transcript row for the bound input is unavailable or ambiguous')
+            return matches[0]
+        _require(bool(keyed), 'The transcript row for the bound input is unavailable')
+        _require(len(keyed) == 1, 'The transcript row for the bound input is unavailable or ambiguous')
+        record = keyed[0][0]
+    elif native_row is not None and cursor_key(native.locator) == native_row['cursor_key']:
+        record = next((record for record, start in native.start_offsets.items()
+                       if start == native_row['start_offset']), None)
+        _require(record is not None, 'The transcript row for the bound input is unavailable')
+    elif locator is None or (locator['current'] and not locator['pending_inputs']) or binding.get('context_only'):
+        if platform == 'codex':
+            matches = []
+            for record, item in reversed(tuple(native.records.items())):
+                if item.get('type') != 'message' or item.get('role') != 'user':
+                    continue
+                text = codex_input_text(item)
+                if text is not None and matches_input(text, binding):
+                    matches.append((record, item))
+                # Context metadata can locate a boundary, but cannot disqualify a
+                # row whose text matches the input Core recorded. Never skip a
+                # newer ordinary prompt to bind an older recorded input.
+                if record in native.user_role_prompts:
+                    break
+            _require(len(matches) == 1, 'The transcript row for the bound input is unavailable or ambiguous')
+            return matches[0]
+        _require(bool(native.user_role_prompts), 'The transcript row for the bound input is unavailable')
+        record = native.user_role_prompts[-1]
+    else:
+        raise ResponseUseRejected('The transcript row for the bound input is unavailable')
     item = native.records[record]
     if binding.get('context_only'):
         _require(platform == 'claude' and native.locator == binding.get('native_transcript_path')
@@ -201,7 +251,7 @@ def _bound_record_matches(native, payload, platform):
         text = codex_input_text(item)
         return (item.get('type') == 'message' and item.get('role') == 'user'
                 and text is not None and matches_input(text, payload['input_binding']))
-    return record in native.user_role_prompts and matches_input_text(item['content'], payload['input_binding'])
+    return item.get('role') == 'user' and matches_input_text(item['content'], payload['input_binding'])
 
 
 def _schema(connection):
@@ -233,9 +283,10 @@ def record_use(source, expected_input_event_id, observation, *, purpose, call_id
     path = _path(home, platform, session)
     _require(path is not None, 'The owned original native transcript is unavailable')
     with core._transaction(root) as connection:
-        binding = _binding(source, expected_input_event_id, current=True, transaction=connection)
+        binding = _binding(source, expected_input_event_id, transaction=connection)
+        locator = core._input_row_locator(connection, platform, session, binding['input_event_id'])
         native = _native(path, platform, session)
-        input_record, input_message = _bound_input_row(native, binding, platform)
+        input_record, input_message = _bound_input_row(native, binding, platform, locator=locator)
         if call_id is not None:
             _require(isinstance(call_id, str) and bool(call_id), 'An explicit native call ID is required')
         pending = native.pending_call(input_record, call_id)
@@ -322,14 +373,18 @@ def record_use_judgments(source, expected_input_event_id, judgments, *, transact
     _require(path is not None, 'The owned original native transcript is unavailable')
     references = []
     with core._transaction(root, transaction=transaction) as connection:
-        binding = _binding(source, expected_input_event_id, current=True, transaction=connection)
+        binding = _binding(source, expected_input_event_id, transaction=connection)
+        locator = core._input_row_locator(connection, platform, session, binding['input_event_id'])
         native = _native(path, platform, session)
-        input_record, input_message = _bound_input_row(native, binding, platform)
+        input_record, input_message = _bound_input_row(native, binding, platform, locator=locator)
+        payloads = [_use_payload(connection, judgment['use_reference'], owner) for judgment in judgments]
+        # One lookup proves every input that the judged uses name, whatever the number of judgments.
+        recorded = core._recorded_inputs(connection, core._session_header(connection, **owner),
+                                         {payload['input_binding']['input_event_id'] for payload in payloads})
         validated = []
-        for judgment in judgments:
-            payload = _use_payload(connection, judgment['use_reference'], owner)
+        for judgment, payload in zip(judgments, payloads):
             original_binding = _binding(source,
-                payload['input_binding']['input_event_id'], transaction=connection)
+                payload['input_binding']['input_event_id'], transaction=connection, recorded=recorded)
             _require(payload['input_binding'] == original_binding and payload['original']['locator'] == path,
                      'The read-use input or original native owner differs')
             verify_source(payload['original'])
@@ -422,8 +477,8 @@ def _output(value, platform, reference, digest, replacement, *, marker='use_refe
     return (result if count else value), count, occurrences
 
 
-def _wire_input_index(request, platform, binding, original, native):
-    input_record, bound = _bound_input_row(native, binding, platform)
+def _wire_input_index(request, platform, binding, original, native, locator=None):
+    input_record, bound = _bound_input_row(native, binding, platform, locator=locator)
     _require(json_digest(original) == json_digest(bound), 'The native input message differs')
     if platform == 'codex':
         _require(matches_input(_input_message_text(original, platform), binding),
@@ -492,6 +547,17 @@ def _model_capsule(reference, purpose, summary, next_need, original, original_po
                 next_need=next_need, original=original, original_pointer=original_pointer)
 
 
+def _stored_input_id(raw):
+    """The input ID that a stored use or judgment names; None for a stored value of another form."""
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    binding = value.get('input_binding') if isinstance(value, dict) else None
+    event = binding.get('input_event_id') if isinstance(binding, dict) else None
+    return event if isinstance(event, str) else None
+
+
 def _protected_coordinates(uses, *, server=False):
     """Project authenticated inspections into enclosing-result protection."""
     dispositions = ('keep', 'replace') if server else ('keep',)
@@ -542,15 +608,21 @@ def select_uses(request, root, native_home, *, platform='codex', session_id=None
                 WHERE c.platform=? AND c.session_id=? AND j.platform=c.platform AND j.session_id=c.session_id
                     AND j.use_reference=c.use_reference''', (platform, session)).fetchall()
             current_judgments = {use_reference: (reference, raw) for use_reference, reference, raw in judgment_rows}
-            binding = None if _retained_boundary is not None else _binding(source, current=True, transaction=connection)
+            binding = None if _retained_boundary is not None else _binding(source, transaction=connection)
             path = _path(native_home, platform, session)
             _require(path is not None, 'The original native transcript is unavailable')
             native = _native(path, platform, session)
             if _retained_boundary is None:
-                input_record, input_item = _bound_input_row(native, binding, platform)
-                input_index = _wire_input_index(request, platform, binding, input_item, native)
+                input_locator = core._input_row_locator(connection, platform, session, binding['input_event_id'])
+                input_record, input_item = _bound_input_row(native, binding, platform, locator=input_locator)
+                input_index = _wire_input_index(request, platform, binding, input_item, native, input_locator)
             else:
                 input_record, input_index = _retained_boundary
+            # One lookup proves every input that the stored uses and judgments name, whatever their number.
+            header = core._session_header(connection, **owner)
+            named = {_stored_input_id(value) for reference, raw in rows if reference in current_judgments
+                     for value in (raw, current_judgments[reference][1])} - {None}
+            recorded = {} if header is None else core._recorded_inputs(connection, header, named)
             eligible = []
             for reference, raw in rows:
                 if reference not in current_judgments:
@@ -560,7 +632,7 @@ def select_uses(request, root, native_home, *, platform='codex', session_id=None
                     or json_digest(payload) != reference or payload['original']['locator'] != path):
                     continue
                 original_binding = _binding(source,
-                    payload['input_binding']['input_event_id'], transaction=connection)
+                    payload['input_binding']['input_event_id'], transaction=connection, recorded=recorded)
                 if payload['input_binding'] != original_binding:
                     continue
                 try:
@@ -577,7 +649,7 @@ def select_uses(request, root, native_home, *, platform='codex', session_id=None
                     or judgment.get('observation_digest') != payload['observation_digest']):
                     continue
                 judgment_binding = _binding(source,
-                    judgment['input_binding']['input_event_id'], transaction=connection)
+                    judgment['input_binding']['input_event_id'], transaction=connection, recorded=recorded)
                 if judgment_binding != judgment['input_binding'] or judgment['original']['locator'] != path:
                     continue
                 try:

@@ -643,7 +643,7 @@ class SQLiteAuthorityTests(unittest.TestCase):
         self.assertEqual(ledger.read_session_events(**self.args), [event])
         self.assertEqual({key: paths[key].read_bytes() for key in originals}, originals)
 
-    def test_v1_input_history_survives_read_import_and_v2_write(self):
+    def test_v1_input_history_survives_read_and_import_and_its_copied_input_cannot_bind_a_write(self):
         for anchored in (False, True):
             with self.subTest(anchored=anchored):
                 root = self.root / ("anchored" if anchored else "without-anchor")
@@ -670,13 +670,15 @@ class SQLiteAuthorityTests(unittest.TestCase):
                 originals = {key: paths[key].read_bytes() for key in ("state", "events")}
                 self.assertEqual(ledger.read_session_state(**args), stored)
                 self.assertFalse(ledger.storage_database_path(root).exists())
-                self.assertEqual(ledger.migrate_session(**args), state)
+                migrated = ledger.migrate_session(**args)
+                self.assertEqual(migrated, state)
                 with ledger.storage_transaction(root) as transaction:
                     self.assertEqual(ledger._current_observation_sequence(transaction, state), 1)
-                ledger.record_turn(**args, expected_input_event_id=event_id,
-                                   intent_delta={"current_goal": "Continue the existing work"})
+                with self.assertRaisesRegex(ValueError, "unrecorded input"):
+                    ledger.record_turn(**args, expected_input_event_id=event_id,
+                                       intent_delta={"current_goal": "Continue the existing work"})
                 current = ledger.read_session_state(**args)
-                self.assertEqual(current["schema_version"], "session-intent-ledger.v2")
+                self.assertEqual(current, migrated)
                 self.assertEqual(current["latest_input_event_id"], event_id)
                 self.assertEqual(ledger.read_session_events(**args)[0], event)
                 self.assertEqual({key: paths[key].read_bytes() for key in originals}, originals)

@@ -344,8 +344,12 @@ def refresh_declared_remaining_work(projection, root, connection):
 
 
 def validate_response_route(state: dict[str, Any], candidate: dict[str, Any],
-                            boundary_ref: str | None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Validate current selection against owned criteria and immutable contracts."""
+                            boundary_ref: str | None, *,
+                            input_event_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Validate current selection against owned criteria and immutable contracts.
+
+    The projection records input_event_id, the input that the caller names as the one this selection answers.
+    """
     candidate = route_comparison_view(candidate)
     _object(candidate, CANDIDATE_KEYS, "candidate", optional={"declared_remaining_work"})
     if candidate["schema_version"] != SCHEMA_VERSION:
@@ -422,7 +426,7 @@ def validate_response_route(state: dict[str, Any], candidate: dict[str, Any],
         resolved.append(dict({field: criterion[field] for field in CRITERION_KEYS}, criterion_id=key[2]))
     projection = {
         "schema_version": SCHEMA_VERSION, "status": "ready", "platform": state["platform"],
-        "session_id": state["session_id"], "input_event_id": state["latest_input_event_id"],
+        "session_id": state["session_id"], "input_event_id": input_event_id,
         "boundary_ref": boundary_ref, "routing_surface": deepcopy(surface),
         "work_units": list(units.values()), "selected_work_unit_ids": deepcopy(selected_ids),
         "selected_criteria": resolved,
@@ -440,9 +444,9 @@ def project_stored_response_route(state, expected_input_event_id=None, *, eligib
 
 def assess_stored_response_route(state, expected_input_event_id=None, *, eligible_owners=None):
     """Return the public route and the selected criterion whose withdrawal alone made it stale, if any."""
-    current = state.get("latest_input_event_id")
+    current = state.get("canonical_input_event_id", "")
     if expected_input_event_id is not None and expected_input_event_id != current:
-        raise RouteBindingError("read receipt does not match the current input event")
+        raise RouteBindingError("read receipt does not match the answered input event")
     original = state.get("response_route")
     if original is None:
         return None, None
@@ -492,9 +496,9 @@ def assess_stored_response_route(state, expected_input_event_id=None, *, eligibl
         _validate_declared_remaining_work(stored['declared_remaining_work'], stored['selected_criteria'], resolved=True)
     owned = _owned_criteria(state.get("acceptance_criteria", []))
     route = deepcopy(original)
-    # canonical_input_event_id identifies the current input Core recorded; current_context_input_event_id names an SDK-started context input.
+    # canonical_input_event_id identifies the answered input when Core recorded it. current_context_input_event_id names an SDK-started context input.
     independently_stale = (route["status"] == "stale" or route["input_event_id"] != current
-        or state.get("canonical_input_event_id") != current or state.get('current_context_input_event_id')
+        or state.get('current_context_input_event_id')
         or route["routing_surface"]["response_mode"] in RETIRED_RESPONSE_MODES)
     ineligible = _ineligible_execution_units(units, selected, owned, eligible_owners)
     withdrawn = []
@@ -605,7 +609,7 @@ def main(argv=None):
                 raise RouteBindingError("read cannot bind criterion ownership")
             if args.registration_sequence is not None:
                 if args.expected_input_event_id is not None:
-                    raise RouteBindingError("historical lookup does not check the current input")
+                    raise RouteBindingError("historical lookup does not check the answered input")
                 result = read_response_route_at(args.root, args.platform, args.session_id, args.registration_sequence)
             else:
                 result = read_response_route(args.root, args.platform, args.session_id,

@@ -70,8 +70,8 @@ class ClaudeContextIntakeTests(unittest.TestCase):
             platform='claude', session_id='current')
         return core.read_session_state(**self.coords)
 
-    def binding(self, expected=None, *, current=True):
-        return lifecycle.context_input_binding(self.source, expected, current=current)
+    def binding(self, expected=None):
+        return lifecycle.context_input_binding(self.source, expected)
 
     def publish_call(self):
         self.append(self.row('assistant', [dict(type='tool_use', id='publish-context', name='Bash',
@@ -131,7 +131,7 @@ class ClaudeContextIntakeTests(unittest.TestCase):
         self.complete_publication(receipt)
         self.stage('Next content decision.'); self.reconcile()
         self.assertNotEqual(self.binding()['input_event_id'], first['input_event_id'])
-        self.assertEqual(self.binding(first['input_event_id'], current=False), first)
+        self.assertEqual(self.binding(first['input_event_id']), first)
         self.assertEqual(self.select().state, 'selected')
         with self.assertRaises(lifecycle.ContextSelectionRejected):
             lifecycle.record_disposition(self.source, first['input_event_id'], [self.choice])
@@ -180,7 +180,7 @@ class ClaudeContextIntakeTests(unittest.TestCase):
         self.assertTrue(later['latest_input_event_id'])
         self.assertNotIn('context_only', self.binding())
         core.record_turn(**self.coords, expected_input_event_id=later['latest_input_event_id'], intent_delta={'current_goal':'Human authority restored'})
-        self.assertEqual(self.binding(first['input_event_id'], current=False), first)
+        self.assertEqual(self.binding(first['input_event_id']), first)
 
     def test_unknown_conflicting_meta_sidechain_tool_result_and_notification_shapes_stay_guarded(self):
         variants = [dict(entrypoint='unknown'),dict(userType='internal'),dict(promptSource='system'),
@@ -234,13 +234,13 @@ class ClaudeContextIntakeTests(unittest.TestCase):
     def test_sdk_frozen_row_survives_later_repeat_but_changed_prefix_or_inode_is_rejected(self):
         self.stage(); self.reconcile(); first = self.binding()
         self.append(self.row('user', 'Continue the source comparison.', entrypoint='sdk-cli',userType='external',promptSource='sdk',turnOrigin='sdk'))
-        self.assertEqual(self.binding(first['input_event_id'], current=False), first)
+        self.assertEqual(self.binding(first['input_event_id']), first)
         original = self.log.read_bytes()
         changed = original.replace(b'Earlier context',b'Altered context',1); self.log.write_bytes(changed)
-        with self.assertRaises(lifecycle.ContextSelectionRejected): self.binding(first['input_event_id'], current=False)
+        with self.assertRaises(lifecycle.ContextSelectionRejected): self.binding(first['input_event_id'])
         self.log.write_bytes(original)
         replacement = self.log.with_suffix('.replacement'); replacement.write_bytes(original); replacement.replace(self.log)
-        with self.assertRaises(lifecycle.ContextSelectionRejected): self.binding(first['input_event_id'], current=False)
+        with self.assertRaises(lifecycle.ContextSelectionRejected): self.binding(first['input_event_id'])
 
     def test_unstaged_repeated_native_row_cannot_substitute_the_frozen_sdk_input(self):
         self.stage(); self.reconcile()
@@ -257,14 +257,15 @@ class ClaudeContextIntakeTests(unittest.TestCase):
         with self.assertRaises(lifecycle.ContextSelectionRejected):
             lifecycle.record_disposition(dict(self.source,GHOST_ALICE_CLAUDE_DIR=str(other)),None,[self.choice],project_replacements=True)
 
-    def test_pending_unknown_blocks_existing_context_binding_and_public_selectors_remain_pure(self):
+    def test_pending_unknown_blocks_only_the_unnamed_context_binding_and_public_selectors_remain_pure(self):
         self.stage(); self.reconcile(); first = self.binding()
         self.publish_call(); receipt = lifecycle.record_disposition(self.source, None, [self.choice], project_replacements=True)
         self.complete_publication(receipt)
         self.stage('Unknown input.', metadata={'entrypoint':'unknown'})
         before = core.read_session_state(**self.coords)
         self.assertEqual(self.select().state, 'preserved')
-        with self.assertRaises(lifecycle.ContextSelectionRejected): self.binding(first['input_event_id'], current=True)
+        self.assertEqual(self.binding(first['input_event_id']), first)
+        with self.assertRaises(lifecycle.ContextSelectionRejected): self.binding()
         self.assertEqual(core.read_session_state(**self.coords), before)
 
     def test_copied_sdk_state_without_native_context_records_has_no_binding(self):
@@ -297,6 +298,27 @@ class ClaudeContextIntakeTests(unittest.TestCase):
         with closing(sqlite3.connect(self.fixture.root / 'ghost-state.sqlite3')) as tx:
             original = json.loads(tx.execute('SELECT payload_json FROM core_response_context_uses').fetchone()[0])
             self.assertEqual(original['input_binding'], first)
+
+    def test_unkeyed_human_input_cannot_record_with_the_prompt_row_of_a_current_sdk_turn(self):
+        # The prompt row of an SDK-started turn follows the human input's row and can have its text, so while that
+        # turn's context input is current the last prompt row is not known to be the human input's.
+        text = 'Continue the source comparison.'
+        self.stage(text, actor='human'); human = self.reconcile()['latest_input_event_id']
+        self.stage(text); state = self.reconcile()
+        self.assertEqual((state['latest_input_event_id'], state['pending_native_inputs']), (human, []))
+        self.assertTrue(state['current_context_input_event_id'])
+        self.assertNotEqual(state['current_context_input_event_id'], human)
+        source_file = Path(self.fixture.tmp.name) / 'source.json'; source_file.write_text(json.dumps({'needed':'Original source body.'}))
+        observation = source_lookup.lookup(source_file,pointer='/needed')
+        self.append(self.row('assistant',[dict(type='tool_use',id='lookup',name='Read',input={'file_path':str(source_file)})]))
+        with self.assertRaises(uses.ResponseUseRejected) as caught:
+            uses.record_use(self.source,human,observation,purpose='Compare the original source.')
+        self.assertEqual(str(caught.exception),'The transcript row for the bound input is unavailable')
+        with closing(sqlite3.connect(self.fixture.root / 'ghost-state.sqlite3')) as tx:
+            tables = {name for name, in tx.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            stored = (tx.execute('SELECT COUNT(*) FROM core_response_context_uses').fetchone()[0]
+                      if 'core_response_context_uses' in tables else 0)
+        self.assertEqual(stored, 0)
 
 
 if __name__ == '__main__':

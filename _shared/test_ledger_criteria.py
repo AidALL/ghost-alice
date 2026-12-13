@@ -119,7 +119,8 @@ class CriteriaStorageTests(unittest.TestCase):
             current = self.current(criterion_keys=[("X", 2, "AC1"), ("X", 2, invalid["id"])])
             state = dict(platform="codex", session_id="a", latest_input_event_id="input", acceptance_criteria=current)
             with self.subTest(invalid=invalid), self.assertRaisesRegex(response_route.RouteSchemaError, error):
-                response_route.validate_response_route(state, candidate, None)
+                response_route.validate_response_route(state, candidate, None,
+                                                       input_event_id=state["latest_input_event_id"])
         self.write([dict(self.owned, selectable=False), missing, raw], [])
         self.assertEqual(criteria.selectable_execution_units(self.db, *self.owner, [("X", 2)]), set())
         with self.assertRaisesRegex(response_route.RouteSchemaError, "flag must be boolean"):

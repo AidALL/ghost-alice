@@ -270,10 +270,11 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
             ledger_api.record_turn(**coords, expected_input_event_id=before['latest_input_event_id'],
                                    intent_delta={'current_goal': 'Cannot authorize this yet'})
         with ledger_api.storage_transaction(self.ledger_root) as connection:
-            self.assertFalse(ledger_api._canonical_input_bound(connection, self.ledger_root, state))
+            # The staged input has no input ID, so the session's only recorded input is the one before it.
+            self.assertEqual(list(ledger_api._recorded_inputs(connection, state)), [before['latest_input_event_id']])
         self.assertNotIn(b'Delegated work finished.', ledger_api.storage_database_path(self.ledger_root).read_bytes())
 
-    def test_claude_native_human_promotion_reuses_canonical_commit(self):
+    def test_claude_native_human_promotion_keeps_the_route_current_and_a_write_can_name_the_earlier_input(self):
         coords, transcript, before = self.native_fixture()
         self.stage_native(coords, transcript)
         self.append_native(transcript, self.human_native(coords['session_id']))
@@ -281,14 +282,20 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
         state = ledger_api.read_session_state(**coords)
         self.assertNotEqual(state['latest_input_event_id'], before['latest_input_event_id'])
         self.assertEqual(state['pending_native_inputs'], [])
-        self.assertEqual(state['response_route']['status'], 'stale')
+        # The promoted input leaves the route that answers the earlier input ready and current.
+        self.assertEqual(state['response_route']['status'], 'ready')
+        route = ledger_api.read_response_route(**coords)
+        self.assertEqual((route['status'], route['input_event_id'], route['current_input_event_id']),
+                         ('ready', before['latest_input_event_id'], before['latest_input_event_id']))
         with ledger_api.storage_transaction(self.ledger_root) as connection:
-            self.assertTrue(ledger_api._canonical_input_bound(connection, self.ledger_root, state))
+            self.assertIsNotNone(ledger_api._recorded_input(connection, state, state['latest_input_event_id']))
         ledger_api.record_turn(**coords, expected_input_event_id=state['latest_input_event_id'],
                               intent_delta={'current_goal': 'Human follow-up'})
-        with self.assertRaisesRegex(ValueError, 'stale input'):
-            ledger_api.record_turn(**coords, expected_input_event_id=before['latest_input_event_id'],
-                                  intent_delta={'current_goal': 'Old decision'})
+        # A write may name an earlier input that Core code recorded; the ledger keeps it as the answered input.
+        ledger_api.record_turn(**coords, expected_input_event_id=before['latest_input_event_id'],
+                              intent_delta={'current_goal': 'Old decision'})
+        self.assertEqual(ledger_api.read_session_state(**coords)['answered_input_event_id'],
+                         before['latest_input_event_id'])
 
     def test_claude_native_notification_preserves_route_and_identical_human_is_new_input(self):
         for kind in ('user', 'attachment', 'peer'):
@@ -342,7 +349,8 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
                 self.assertEqual(state['latest_input_event_id'], before['latest_input_event_id'])
                 self.assertEqual(len(state['pending_native_inputs']), 1)
                 with ledger_api.storage_transaction(self.ledger_root) as connection:
-                    self.assertFalse(ledger_api._canonical_input_bound(connection, self.ledger_root, state))
+                    self.assertEqual(list(ledger_api._recorded_inputs(connection, state)),
+                                     [before['latest_input_event_id']])
 
     def test_claude_reused_prompt_id_has_distinct_transport_observations(self):
         coords, transcript, before = self.native_fixture()
@@ -809,6 +817,98 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
                     env=env, cwd=self.tmp_home, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.state(receipt["session_id"], receipt["platform"])["current_goal"], "receipt-bound goal")
+
+    def test_records_that_name_the_first_input_succeed_after_the_codex_hook_records_a_steer_input(self):
+        # The second input is a steer input of the turn that answers the first input, so its hook input carries
+        # that turn's turn_id. The response model still answers the first input and names it in each record.
+        sys.path.insert(0, str(SCRIPT.parent))
+        import completion_assessment
+        import response_context_use
+        import source_lookup
+        session, turn = 'steered-session', 'turn-answering-first'
+        first_text, second_text = 'Summarize the open items in the plan file.', 'Also name the owner of each item.'
+        native = self.tmp_home / 'codex-native'
+        coords = dict(root=self.ledger_root, platform='codex', session_id=session)
+        # The hook, the ledger command and the writes in this process read no file in the user's home.
+        self.enterContext(patch.dict(os.environ, {'HOME': str(self.tmp_home), 'GHOST_ALICE_CODEX_DIR': str(native),
+                                                  'GHOST_ALICE_GHOST_ROOT': str(self.tmp_home / '.ghost-alice')}))
+        ledger = SCRIPT.parents[1] / 'session-intent-analyzer/scripts/session_intent_ledger.py'
+
+        def hook(prompt):
+            result = self.run_hook({'session_id': session, 'turn_id': turn, 'prompt': prompt})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return receipt_from(json.loads(result.stdout)['hookSpecificOutput']['additionalContext'])['input_event_id']
+
+        def ledger_command(*args):
+            env = os.environ.copy()
+            for name in ('CODEX_THREAD_ID', 'GHOST_ALICE_SESSION_ID', 'GHOST_ALICE_SESSION_INTENT_ROOT'):
+                env.pop(name, None)
+            result = subprocess.run([sys.executable, '-B', str(ledger), '--root', str(self.ledger_root),
+                '--platform', 'codex', '--session-id', session, *args],
+                env=env, cwd=self.tmp_home, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        first = hook(first_text)
+        read_before_second = json.loads(ledger_command('--read-intent'))
+        self.assertEqual(read_before_second['input_event_id'], first)
+        second = hook(second_text)
+        observed = [event for event in self.events(session) if event['event'] == 'input-observed']
+        self.assertEqual([(event['event_id'], event.get('link_key')) for event in observed],
+                         [(first, turn), (second, turn)])
+        self.assertEqual(self.state(session)['latest_input_event_id'], second)
+        self.assertLess(read_before_second['ledger_revision'], self.state(session)['ledger_revision'])
+
+        def user_row(text):
+            return {'type': 'response_item', 'payload': {'type': 'message', 'role': 'user',
+                'content': [{'type': 'input_text', 'text': text}],
+                'internal_chat_message_metadata_passthrough': {'turn_id': turn, 'content_item_kinds': ['user.text']}}}
+        # The turn's transcript: the first input, the lookup call that is still running, and the second input.
+        lookup_call = {'type': 'response_item', 'payload': {'type': 'custom_tool_call', 'call_id': 'lookup',
+            'name': 'exec', 'input': 'read the plan file',
+            'internal_chat_message_metadata_passthrough': {'turn_id': turn}}}
+        transcript = native / 'sessions' / f'rollout-{session}.jsonl'
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text(''.join(json.dumps(row) + '\n' for row in (
+            {'type': 'session_meta', 'payload': {'id': session}},
+            user_row(first_text), lookup_call, user_row(second_text))))
+
+        # The interpreted-as record names the first input and passes the revision read before the hook recorded
+        # the second input.
+        goal = 'Summarize the open items in the plan file'
+        ledger_command('--expected-input-event-id', first,
+                       '--expected-revision', str(read_before_second['ledger_revision']),
+                       '--delta-json', json.dumps({'current_goal': goal}))
+        self.assertEqual(self.state(session)['current_goal'], goal)
+        candidate = dict(schema_version='response-route.v2',
+            routing_surface=dict(response_mode='normal', boundary_contract='n/a', reason='Answer the first input'),
+            work_units=[], selected_work_unit_ids=[], selected_criteria=[])
+        ledger_api.record_response_route(**coords, expected_input_event_id=first, candidate=candidate, boundary_ref=None)
+        route = ledger_api.read_response_route(**coords)
+        self.assertEqual((route['status'], route['input_event_id']), ('ready', first))
+
+        plan = self.tmp_home / 'plan.json'
+        plan.write_text(json.dumps({'open_items': 'Two items remain open.'}))
+        source = dict(GHOST_ALICE_SESSION_INTENT_ROOT=str(self.ledger_root), GHOST_ALICE_PLATFORM='codex',
+                      GHOST_ALICE_SESSION_ID=session, CODEX_THREAD_ID=session, GHOST_ALICE_CODEX_DIR=str(native))
+        use = response_context_use.record_use(source, first, source_lookup.lookup(plan, pointer='/open_items'),
+                                              purpose='Read the open items that the first input asks to summarize')
+        self.assertEqual(use['status'], 'recorded')
+
+        answer = 'Two items in the plan file remain open.'
+        review = completion_assessment.prepare_response_review(source, response_text=answer,
+            source_paths=[str(plan)], claim_statements=[answer])
+        source_ids = [review['sources'][0]['source_id']]
+        rationale = 'The plan file states that two items remain open.'
+        reviewed = completion_assessment.record_response_review(source, review['candidate_reference'], dict(
+            claims=[dict(binding_id=binding['binding_id'], verdict='supported', source_ids=source_ids,
+                         rationale=rationale) for binding in review['bindings']],
+            response=dict(binding_id=review['response_binding']['binding_id'], verdict='supported',
+                          source_ids=source_ids, rationale=rationale)))
+        self.assertEqual(reviewed['status'], 'reviewed')
+
+        read_after = json.loads(ledger_command('--read-intent'))
+        self.assertEqual((read_after['input_event_id'], read_after['answered_input_event_id']), (second, first))
 
     def test_hook_cannot_use_shared_pointer_as_missing_write_identity(self) -> None:
         first = self.run_hook({

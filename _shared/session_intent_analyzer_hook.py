@@ -336,6 +336,11 @@ def main(argv: list[str] | None = None) -> int:
                     session_id=session_id,
                     raw_input=prompt,
                 )
+                # The turn_id of a Codex hook input is the answer link key by which Core code finds the input's transcript row.
+                link_key = None
+                if args.platform == "codex":
+                    import transcript_adapters
+                    link_key = transcript_adapters.adapter("codex").hook_link_key(payload)
                 paths = record_turn(
                     root=ledger_root,
                     platform=args.platform,
@@ -344,6 +349,7 @@ def main(argv: list[str] | None = None) -> int:
                     intent_delta=None,
                     recording_path="hook",
                     observation=observation,
+                    link_key=link_key,
                 )
                 _clear_degrade_marker(ledger_root, args.platform, payload)
                 message = input_receipt(ledger_root, args.platform, session_id, paths, observation)

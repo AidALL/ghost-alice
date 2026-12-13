@@ -142,7 +142,7 @@ class ResponseRouteTests(unittest.TestCase):
             self.assertEqual(connection.execute("PRAGMA user_version").fetchone(), (0,))
             self.assertEqual(list(connection.iterdump()), before)
 
-    def test_selected_context_preserves_missing_and_invalid_null_intake_fields(self):
+    def test_selected_context_does_not_read_a_missing_or_null_pending_input_list(self):
         self.event = self.setup_owned()
         self.record()
         with ledger.storage_transaction(self.root) as tx:
@@ -152,10 +152,12 @@ class ResponseRouteTests(unittest.TestCase):
             self.assertNotIn("pending_native_inputs", state)
             self.assertEqual(route["status"], "ready")
             tx.execute("UPDATE sessions SET state_json=json_set(state_json,'$.pending_native_inputs',NULL)")
-            with self.assertRaisesRegex(ValueError, "pending native input state is invalid"):
-                ledger.read_response_route(**self.coords, transaction=tx)
+            state, route = ledger.read_response_context(**self.coords, transaction=tx)
+            self.assertNotIn("pending_native_inputs", state)
+            self.assertEqual(route["status"], "ready")
+            self.assertEqual(ledger.read_response_route(**self.coords, transaction=tx)["status"], "ready")
 
-    def test_cli_reads_each_registration_after_reselection_withdrawal_and_new_input(self):
+    def test_cli_reads_each_registration_and_the_latest_stays_current_after_withdrawal_and_new_input(self):
         self.event = self.setup_owned()
         cli = [sys.executable, "-B", str(ROOT / "_shared/response_route.py"), "--root", str(self.root),
                "--platform", "codex", "--session-id", "current"]
@@ -183,7 +185,9 @@ class ResponseRouteTests(unittest.TestCase):
             self.assertEqual(historical["input_event_id"], self.event)
             self.assertEqual(historical["selected_criteria"][0]["summary"], "verify " + unit)
             self.assertNotIn("status", historical)
-        self.assertEqual(call("--read")["status"], "stale")
+        current = call("--read")
+        self.assertEqual(current["status"], "ready")
+        self.assertEqual(current["registration_sequence"], numbers[1])
         for number in ("0", "-1", "1", "9999"):
             self.assertIn("error", call("--read", "--registration-sequence", number, ok=False))
         self.assertEqual(ledger.read_session_events(**self.coords), before)
@@ -261,7 +265,7 @@ class ResponseRouteTests(unittest.TestCase):
                 self.assertEqual(ledger.read_session_state(**self.coords), before)
         candidate = self.candidate(); candidate["routing_surface"] = minimal
         with self.assertRaisesRegex(self.api.RouteSchemaError, "boundary_ref"):
-            self.api.validate_response_route(before, candidate, None)
+            self.api.validate_response_route(before, candidate, None, input_event_id=before["latest_input_event_id"])
 
     def test_runtime_cli_uses_the_explicit_platform_installation(self):
         self.event = self.setup_owned()
@@ -472,7 +476,7 @@ class ResponseRouteTests(unittest.TestCase):
     def test_binding_does_not_trust_a_copied_input_header(self):
         before = self.legacy_registered(native=False)
         events = ledger.read_session_events(**self.coords)
-        with self.assertRaisesRegex(self.api.RouteBindingError, "canonical"):
+        with self.assertRaisesRegex(ValueError, "unrecorded input"):
             self.bind_legacy(before)
         self.assertEqual(ledger.read_session_state(**self.coords), before)
         self.assertEqual(ledger.read_session_events(**self.coords), events)
@@ -581,24 +585,50 @@ class ResponseRouteTests(unittest.TestCase):
                        "AND work_unit_id='first' AND contract_revision=1 AND criterion_id='AC1'")
         self.assertEqual(self.api.read_response_route(**self.coords)["status"], "stale")
 
-    def test_new_input_stales_binding_and_preserves_the_unit(self):
+    def test_new_input_keeps_the_route_current_and_rebinding_preserves_the_unit(self):
         self.event = self.setup_owned()
         self.record()
         next_event = self.intake("status; continue the approved work")
         route = self.api.read_response_route(**self.coords)
-        self.assertEqual(route["status"], "stale")
-        self.assertEqual(route["current_input_event_id"], next_event)
+        self.assertEqual(route["status"], "ready")
+        self.assertEqual(route["current_input_event_id"], self.event)
         self.assertEqual(route["input_event_id"], self.event)
         rebound = self.record(event=next_event)
         self.assertEqual(rebound["work_units"][0]["work_unit_id"], "first")
 
-    def test_stale_writer_is_rejected_without_mutation(self):
+    def test_a_human_input_during_the_turn_keeps_the_route_current_until_the_model_names_that_input(self):
+        first = self.event = self.setup_owned()
+        registered = self.record()
+        second = self.intake("also check the second unit while you work")
+        route = self.api.read_response_route(**self.coords)
+        self.assertEqual(route["status"], "ready")
+        self.assertEqual(route["registration_sequence"], registered["registration_sequence"])
+        self.assertEqual(route["input_event_id"], first)
+        self.assertEqual(route["current_input_event_id"], first)
+        self.assertEqual(ledger.read_session_state(**self.coords)["response_route"], registered)
+        ledger.record_turn(**self.coords, expected_input_event_id=second,
+                           intent_delta={"current_goal": "Check the second unit as well"})
+        route = self.api.read_response_route(**self.coords)
+        self.assertEqual(route["status"], "stale")
+        self.assertEqual(route["input_event_id"], first)
+        self.assertEqual(route["current_input_event_id"], second)
+        rebound = self.record(event=second)
+        self.assertEqual(rebound["status"], "ready")
+        self.assertEqual(rebound["input_event_id"], second)
+        route = self.api.read_response_route(**self.coords)
+        self.assertEqual(route["status"], "ready")
+        self.assertEqual(route["registration_sequence"], rebound["registration_sequence"])
+        self.assertEqual(route["input_event_id"], second)
+
+    def test_writer_naming_an_earlier_recorded_input_records_the_route_for_that_input(self):
         self.event = self.setup_owned()
-        self.intake("new current objective")
-        before = ledger.read_session_state(**self.coords)
-        with self.assertRaises(self.api.RouteBindingError):
-            self.record()
-        self.assertEqual(ledger.read_session_state(**self.coords), before)
+        later = self.intake("new current objective")
+        route = self.record()
+        self.assertEqual(route["status"], "ready")
+        self.assertEqual(route["input_event_id"], self.event)
+        state = ledger.read_session_state(**self.coords)
+        self.assertEqual(state["answered_input_event_id"], self.event)
+        self.assertEqual(state["latest_input_event_id"], later)
 
     def test_unknown_legacy_owner_is_not_guessed(self):
         self.event = self.setup_owned()
@@ -766,7 +796,7 @@ class ResponseRouteTests(unittest.TestCase):
         self.assertEqual(self.record()["status"], "ready")
         after = ledger.read_session_events(**self.coords)
         self.assertEqual([e for e in after if e["event"] == "input-observed"], observations)
-        self.assertEqual(ledger.read_session_state(**self.coords)["canonical_input_event_id"], self.event)
+        self.assertEqual(ledger.read_session_state(**self.coords)["answered_input_event_id"], self.event)
 
     def test_older_native_intake_after_import_upgrades_from_attested_event_boundary(self):
         create_v1_database(self.root)
@@ -825,7 +855,7 @@ class ResponseRouteTests(unittest.TestCase):
             self.api.record_response_route(**coords, expected_input_event_id=self.event,
                 candidate=self.candidate(), boundary_ref="boundary-1")
 
-    def test_trusted_intake_record_must_match_current_digest_count_and_sequence(self):
+    def test_a_damaged_canonical_intake_row_neither_stales_nor_blocks_the_route(self):
         self.event = self.setup_owned()
         self.record()
         with ledger.storage_transaction(self.root) as tx:
@@ -839,9 +869,8 @@ class ResponseRouteTests(unittest.TestCase):
                 with ledger.storage_transaction(self.root) as tx:
                     tx.execute(f"UPDATE canonical_intakes SET {column}=? WHERE platform=? AND session_id=?",
                                (invalid, "codex", "current"))
-                self.assertEqual(self.api.read_response_route(**self.coords)["status"], "stale")
-                with self.assertRaises(self.api.RouteBindingError):
-                    self.record()
+                self.assertEqual(self.api.read_response_route(**self.coords)["status"], "ready")
+                self.assertEqual(self.record()["status"], "ready")
                 with ledger.storage_transaction(self.root) as tx:
                     tx.execute("UPDATE canonical_intakes SET input_event_id=?,input_digest=?,input_char_count=?,event_sequence=? WHERE platform=? AND session_id=?",
                                (*row, "codex", "current"))
@@ -922,7 +951,7 @@ class ResponseRouteTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.api.read_response_route(**self.coords)["status"], "ready")
 
-    def test_real_intake_hook_stales_the_route(self):
+    def test_real_intake_hook_records_the_input_and_keeps_the_route_current(self):
         self.event = self.setup_owned()
         self.record()
         result = subprocess.run([sys.executable, str(ROOT / "_shared" / "session_intent_analyzer_hook.py"),
@@ -931,7 +960,10 @@ class ResponseRouteTests(unittest.TestCase):
             capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("session-intent-receipt", result.stdout)
-        self.assertEqual(self.api.read_response_route(**self.coords)["status"], "stale")
+        self.assertNotEqual(ledger.read_session_state(**self.coords)["latest_input_event_id"], self.event)
+        route = self.api.read_response_route(**self.coords)
+        self.assertEqual(route["status"], "ready")
+        self.assertEqual(route["input_event_id"], self.event)
 
     def test_read_rejects_wrong_input_receipt_and_unknown_stored_enum(self):
         create_v1_database(self.root)

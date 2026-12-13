@@ -121,7 +121,6 @@ def _current_response_context(core, root, owner, connection):
 
 def _require_current_route(state, route):
     _require(not state.get('pending_audit_event') and isinstance(route, dict) and route.get('status') == 'ready'
-        and route.get('input_event_id') == state.get('latest_input_event_id')
         and state.get('canonical_input_event_id') == route['input_event_id'],
         'route-unavailable', 'Current owned route is required')
 
@@ -152,7 +151,7 @@ def _selected_contract(state, route, owner, work_unit_id):
     # The response model records decisions; only each optional source records who decided, and Core does not require it.
     contract = dict(work_unit_id=unit['work_unit_id'], contract_revision=unit['contract_revision'], owner=owner,
         criteria=rows, relevant_context=_relevant_context(state))
-    return contract, state['latest_input_event_id'], route['selected_criteria']
+    return contract, route['input_event_id'], route['selected_criteria']
 
 
 def _lookup_key(contract, proof, verified_at):
@@ -227,8 +226,12 @@ def _reference_sources(source_paths):
     return [reference_source(path) for path in source_paths]
 
 
-def response_input_binding(source, expected_input_event_id=None, *, transaction=None):
-    """Authenticate an original native intake without promoting it to current input."""
+def response_input_binding(source, expected_input_event_id=None, *, transaction=None, recorded=None):
+    """Authenticate an original native intake without promoting it to current input.
+
+    A caller that authenticates several inputs passes recorded, the result of one
+    session_intent_ledger._recorded_inputs call on the same connection; otherwise this function looks up the input.
+    """
     core, root, owner = _coordinates(source)
     with core._read_connection(root, transaction) as connection:
         _require(connection is not None, 'input-unavailable', 'Original intake is unavailable')
@@ -236,24 +239,11 @@ def response_input_binding(source, expected_input_event_id=None, *, transaction=
             'input-unavailable', 'An exact original input event is required')
         state = core._session_header(connection, **owner)
         _require(state is not None, 'input-unavailable', 'Original owner is unavailable')
-        rows = connection.execute('''SELECT sequence,event_json FROM intent_events
-            WHERE platform=? AND session_id=? AND json_extract(event_json, '$.event_id')=?''',
-            (owner['platform'], owner['session_id'], expected_input_event_id)).fetchall()
-        _require(len(rows) == 1, 'input-unavailable', 'One original intake is required')
-        sequence, raw = rows[0]
-        event = json.loads(raw)
-        digest, count = event.get('input_digest'), event.get('input_char_count')
-        _require(isinstance(digest, str) and digest.startswith('sha256:')
-            and len(digest) == 71 and type(count) is int and count >= 0
-            and core._observation_matches(event, owner['platform'], owner['session_id'],
-                expected_input_event_id, digest, count), 'input-unavailable', 'Original intake binding is invalid')
-        canonical = core._canonical_intake_record(connection, state)
-        protected = canonical is not None and tuple(canonical) == (
-            expected_input_event_id, digest, count, sequence)
-        if not protected:
-            imported = core._imported_event_count(connection, root, state)
-            _require(imported is not None and sequence > imported,
-                'input-unavailable', 'Copied legacy input cannot be the original input that a response review binds to')
+        value = (core._recorded_input(connection, state, expected_input_event_id) if recorded is None
+                 else recorded.get(expected_input_event_id))
+        _require(value is not None, 'input-unavailable',
+            "The ledger database does not prove that Core code recorded this original intake in the owner's session")
+    _, digest, count, _ = value
     binding = dict(owner, input_event_id=expected_input_event_id, input_digest=digest, input_char_count=count)
     return binding
 
@@ -453,15 +443,22 @@ def record_response_review(source, candidate_reference, review, *, context_use_j
     core, root, owner = _coordinates(source)
     if context_use_judgments is not None:
         _require(isinstance(expected_input_event_id, str) and bool(expected_input_event_id),
-            'input-unbound', 'Post-use judgments require the exact current intake event')
+            'input-unbound', 'Post-use judgments require the input ID of the response under review')
         from response_context_use import record_use_judgments
         with core._transaction(root, transaction=transaction) as connection:
-            result = record_response_review(source, candidate_reference, review, transaction=connection)
+            result = record_response_review(source, candidate_reference, review,
+                expected_input_event_id=expected_input_event_id, transaction=connection)
             judgment_receipt = record_use_judgments(source, expected_input_event_id,
                 context_use_judgments, transaction=connection)
             return dict(result, context_use_judgments=judgment_receipt)
     with core._transaction(root, transaction=transaction) as connection:
         candidate = _stored(connection, 'core_completion_candidates', candidate_reference)
+        if expected_input_event_id is not None:
+            # A source may have been read on an earlier input. Its post-use judgment belongs to this answer.
+            reviewed_input = (candidate['route']['input_event_id'] if candidate.get('kind') == _SOURCE_RESPONSE_KIND
+                              else candidate['input_event_id'])
+            _require(reviewed_input == expected_input_event_id, 'input-unbound',
+                'The response review and post-use judgments must name the same input')
         judgment = review['response']
         if candidate.get('schema_version') == 'completion-assessment-candidate.v1':
             _require(candidate.get('response_binding') is not None, 'response-unbound',
@@ -557,8 +554,8 @@ def _authenticate_matching_review(source, root, owner, connection, text, selecti
 def _lookup_registered_review(source, root, owner, connection, text, selection, *, completion=False):
     """Match historical reviews to the observed selection. A stale registration can only yield a diagnostic."""
     state, route, withdrawn = selection
-    event = state.get('latest_input_event_id')
-    bound = event and state.get('canonical_input_event_id') == event
+    event = state.get('canonical_input_event_id')
+    bound = bool(event)
     if not bound or not connection.execute(
             "SELECT 1 FROM sqlite_master WHERE name='core_completion_responses'").fetchone():
         raise ResponseReviewNotRecorded()

@@ -19,7 +19,7 @@ RUNTIME_MODULES = (
     "claude_stop_verification_hook", "native_completion", "stop_notice", "strict_session_log",
     "agent_visibility_policy", "work_impact_projection", "completion_check_validator",
     "context_lifecycle", "response_context_use", "claude_context_adapter", "native_transcript", "source_lookup",
-    "context_gateway",
+    "context_gateway", "codex_transcript_adapter", "transcript_adapters",
 )
 INSTALLER_MODULES = (
     "install_hooks", "addon_installer", "addon_uninstall", "addon_registry", "addon_migration",

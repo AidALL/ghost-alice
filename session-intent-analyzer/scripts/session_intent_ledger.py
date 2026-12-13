@@ -27,6 +27,8 @@ from typing import Any, NamedTuple
 
 
 _SHARED_MODULE_LOAD = threading.RLock()
+# The Core helper modules whose file paths _shared_module checked, with those paths, by module name.
+_CHECKED_SHARED_MODULES = {}
 _UNSET = object()
 
 SCHEMA_VERSION = "session-intent-ledger.v2"
@@ -61,21 +63,32 @@ CONDUCT_PATTERN_CLASSES = (
 # JSON numbers must retain their exact value in the JavaScript consumers.
 MAX_SHARED_INTEGER = (1 << 53) - 1
 INPUT_ANCHOR_FIELDS = ("ledger_revision", "latest_input_event_id", "latest_input_digest", "latest_input_char_count")
-INTAKE_CONTEXT_FIELDS = ("pending_native_inputs", "current_context_input_event_id")
+INTAKE_CONTEXT_FIELDS = ("answered_input_event_id", "current_context_input_event_id")
 # Names of the events that record an input. The last one records an input that an earlier release staged only.
 OBSERVED_INPUT_EVENT_NAMES = ("input-observed", "user-input-observed")
 STAGED_INPUT_EVENT_NAME = "staged-input-recorded"
 INPUT_EVENT_NAMES = OBSERVED_INPUT_EVENT_NAMES + (STAGED_INPUT_EVENT_NAME,)
+# Names of the events that record a write of the response model; each event's input_event_id names the input it answers.
+MODEL_RECORD_EVENT_NAMES = ("intent-updated", "acceptance-criteria-ownership-bound", "response-route-recorded")
 
 
 def _shared_module(name):
-    """Load the sibling Core helper; installation preserves this shared layout."""
-    path = Path(__file__).resolve().parents[2] / "_shared" / (name + ".py")
+    """Load the sibling Core helper; installation preserves this shared layout.
+
+    The module object whose file path was checked is kept with that path. While sys.modules holds that object under
+    the name, a call returns it without checking the path again.
+    """
     with _SHARED_MODULE_LOAD:  # one thread loads a helper; the others wait for the loaded module
+        retained = sys.modules.get(name)
+        checked, path = _CHECKED_SHARED_MODULES.get(name, (None, None))
+        if retained is None or retained is not checked:
+            path = Path(__file__).resolve().parents[2] / "_shared" / (name + ".py")
         if str(path.parent) not in sys.path:
             sys.path.insert(0, str(path.parent))
-        retained = sys.modules.get(name)
+        if retained is not None and retained is checked:
+            return retained
         if retained is not None and Path(retained.__file__).resolve() == path:
+            _CHECKED_SHARED_MODULES[name] = retained, path
             return retained
         spec = importlib.util.spec_from_file_location(name, path)
         if spec is None or spec.loader is None:
@@ -83,6 +96,7 @@ def _shared_module(name):
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
         spec.loader.exec_module(module)
+        _CHECKED_SHARED_MODULES[name] = module, path
         return module
 
 
@@ -223,7 +237,9 @@ def default_state(platform: str, session_id: str) -> dict[str, Any]:
         "platform": platform,
         "session_id": session_id,
         "ledger_revision": 0,
+        "non_input_revision": 0,
         "latest_input_event_id": "",
+        "answered_input_event_id": "",
         "canonical_input_event_id": "",
         "current_context_input_event_id": "",
         "pending_native_inputs": [],
@@ -287,6 +303,10 @@ def _load_legacy_state(paths: dict[str, Path], platform: str, session_id: str, *
         raise ValueError("ledger input anchor is incomplete; inspect it before writing")
     state = default_state(platform, session_id)
     state.update(data)
+    # Missing means the first revision check or write must read the imported events.
+    # Zero would assert that the response model has never written to this session.
+    if "non_input_revision" not in data:
+        del state["non_input_revision"]
     # Reading imported state must not fabricate a creation/update instant
     # on every call. Unknown historical timestamps stay explicitly unknown.
     for key in ("created_at", "updated_at"):
@@ -316,21 +336,52 @@ def _load_legacy_state(paths: dict[str, Path], platform: str, session_id: str, *
     return state
 
 
-def _check_expected(state: dict[str, Any], expected_input_event_id: str | None,
+def _is_model_record(event: dict[str, Any]) -> bool:
+    """Whether the response model recorded the event: one of its writes, or an input event of an earlier release that
+    also carries the delta sent with the input."""
+    return event.get("event") in MODEL_RECORD_EVENT_NAMES or bool(event.get("delta_keys"))
+
+
+def _non_input_revision(connection: sqlite3.Connection, state: dict[str, Any]) -> int:
+    """The ledger revision of the session's last record of the response model, or 0 without one.
+
+    The state stores the value. A state that an earlier release recorded lacks it, and the session's events give it.
+    """
+    if type(state.get("non_input_revision")) is int:
+        return state["non_input_revision"]
+    for (raw,) in connection.execute(
+            "SELECT event_json FROM intent_events WHERE platform=? AND session_id=? ORDER BY sequence DESC",
+            (state["platform"], state["session_id"])):
+        event = json.loads(raw)
+        if _is_model_record(event) and type(event.get("ledger_revision")) is int:
+            return event["ledger_revision"]
+    return 0
+
+
+def _revision_is_current(connection: sqlite3.Connection, state: dict[str, Any], expected_revision: Any) -> bool:
+    """Whether a write or read may pass the revision that the response model read.
+
+    The revision stays current while the hooks record inputs and the other events that are not records of the
+    response model; a later record of the response model makes it stale. A legacy state read from JSON files can
+    lack its revision, which its loader reads as 0.
+    """
+    return (type(expected_revision) is int
+            and _non_input_revision(connection, state) <= expected_revision <= state.get("ledger_revision", 0))
+
+
+def _check_expected(connection: sqlite3.Connection, state: dict[str, Any], expected_input_event_id: str | None,
                     expected_revision: int | None, *, new_input: bool = False) -> None:
     if _pending_native_inputs(state):
         raise ValueError("native input origin is pending; reconcile native intake before writing")
     if state.get('current_context_input_event_id'):
         raise ValueError("the context input of the current SDK-started turn does not provide the recorded input binding required for this write")
-    if expected_revision is not None and (
-        type(expected_revision) is not int or expected_revision != state["ledger_revision"]
-    ):
+    if expected_revision is not None and not _revision_is_current(connection, state, expected_revision):
         raise ValueError("stale ledger revision; read the current state and re-evaluate before writing")
     active_input = state["latest_input_event_id"]
     if active_input and expected_input_event_id is None and not new_input:
-        raise ValueError("expected-input-event-id is required; use the input_event_id that session_intent_ledger.py --read-intent returns")
-    if expected_input_event_id is not None and expected_input_event_id != active_input:
-        raise ValueError("stale input event; re-evaluate against the current input that Core code recorded before writing")
+        raise ValueError("expected-input-event-id is required; name the input this write answers (session_intent_ledger.py --read-intent returns input_event_id and answered_input_event_id)")
+    if expected_input_event_id is not None and _recorded_input(connection, state, expected_input_event_id) is None:
+        raise ValueError("unrecorded input event; name an input that Core code recorded in this session (a copied legacy input cannot bind a write)")
 
 
 STORAGE_SCHEMA_VERSION = 2
@@ -409,6 +460,12 @@ def _initialize_database(connection: sqlite3.Connection) -> None:
         PRIMARY KEY(platform, session_id, input_event_id),
         FOREIGN KEY(platform, session_id, event_sequence) REFERENCES intent_events(platform, session_id, sequence))""")
     _declare_immutable_rows(connection, 'core_input_texts', 'immutable_input_text', 'immutable input text')
+    connection.execute("""CREATE TABLE IF NOT EXISTS core_input_summaries (
+        platform TEXT NOT NULL, session_id TEXT NOT NULL, event_sequence INTEGER NOT NULL,
+        summary TEXT NOT NULL,
+        PRIMARY KEY(platform, session_id, event_sequence),
+        FOREIGN KEY(platform, session_id, event_sequence) REFERENCES intent_events(platform, session_id, sequence))""")
+    _declare_immutable_rows(connection, 'core_input_summaries', 'immutable_input_summary', 'immutable input summary')
     connection.execute("""CREATE TABLE IF NOT EXISTS legacy_migrations (
         platform TEXT NOT NULL, session_id TEXT NOT NULL, sources_json TEXT NOT NULL,
         imported_at TEXT NOT NULL, PRIMARY KEY(platform, session_id),
@@ -672,9 +729,9 @@ def _load_state_for_update(connection, paths, platform, session_id):
     state, events, mismatch = _legacy_import(paths, platform, session_id)
     if mismatch is not None:
         raise ValueError(mismatch)
-    # Portable state may carry a copied intake stamp or ready route. Only a
-    # fresh intake committed here can record an input as the current input that later writes bind to.
+    # The destination retains the history, but only its own inputs can bind a response.
     state["canonical_input_event_id"] = ""
+    state["answered_input_event_id"] = ""
     if isinstance(state.get("response_route"), dict):
         state["response_route"].pop("registration_sequence", None)
         state["response_route"]["status"] = "stale"
@@ -706,7 +763,12 @@ def _commit(connection, state: dict[str, Any], event: dict[str, Any], *, registr
     if state["ledger_revision"] >= MAX_SHARED_INTEGER:
         raise ValueError("ledger revision has reached the shared JSON integer limit; no mutation was applied")
     state["schema_version"] = SCHEMA_VERSION
+    if type(state.get("non_input_revision")) is not int:
+        # A state that an earlier release recorded stores the value from its first write on.
+        state["non_input_revision"] = _non_input_revision(connection, state)
     state["ledger_revision"] += 1
+    if _is_model_record(event):
+        state["non_input_revision"] = state["ledger_revision"]
     event.update(ledger_revision=state["ledger_revision"], mutation_id=uuid.uuid4().hex)
     sequence = _next_event_sequence(connection, state["platform"], state["session_id"])
     if registration is not None:
@@ -1517,53 +1579,70 @@ def apply_delta(state: dict[str, Any], delta: dict[str, Any] | None) -> dict[str
     return state
 
 
-def _commit_turn(connection, state, observation, *, has_input, intent_delta, recording_path, native_human=False):
-    """Single owner of semantic updates and canonical input promotion."""
+def _commit_turn(connection, state, observation, *, has_input, intent_delta, recording_path, native_human=False,
+                 link_key=None, named_input=None):
+    """Single owner of semantic updates and canonical input promotion.
+
+    An input is recorded in an input-observed event without the delta. A write without an input, and a delta or a
+    named input sent with an input, is recorded in an intent-updated event. That event names named_input, or the
+    current input when the call names none, and a named input becomes the answered input. A new input leaves the
+    response route unchanged.
+    """
     platform, session_id = state['platform'], state['session_id']
     if intent_delta is not None and not isinstance(intent_delta, dict):
         raise ValueError("intent_delta must be an object")
+    events = []
     if has_input:
         if state.get('current_context_input_event_id') and not native_human:
             raise ValueError("Only a positively reconciled input whose transcript row carries the host's human-origin markers clears the current context input of an SDK-started turn")
         if native_human:
             state['current_context_input_event_id'] = ''
-        route = state.get("response_route")
-        if isinstance(route, dict) and route.get("input_event_id") != observation["input_event_id"]:
-            # Reopen only the response route's binding to its input.
-            route["status"] = "stale"
         state["latest_input_event_id"] = observation["input_event_id"]
         state["canonical_input_event_id"] = observation["input_event_id"]
         state["latest_input_digest"] = observation["input_digest"]
         state["latest_input_char_count"] = observation["input_char_count"]
-    before = _semantic_projection(state)
-    feedback_ids = {item["id"] for item in state.get("conduct_feedback", []) if isinstance(item, dict) and item.get("id")}
-    state = apply_delta(state, intent_delta)
-    retired_feedback = sorted(feedback_ids - {item["id"] for item in state.get("conduct_feedback", []) if item.get("id")})
-    if "routing_keywords" in (intent_delta or {}):
-        state["keywords_input_event_id"] = state.get("latest_input_event_id", "")
-    state["intake_status"] = "pending-native-origin" if _pending_native_inputs(state) else "observed"
-    event: dict[str, Any] = {
-        "ts": observation["observed_at"],
-        "event": "input-observed" if has_input else "intent-updated",
-        "platform": platform,
-        "session_id": session_id,
-        "recording_path": recording_path,
-        "intent_delta_status": "recorded" if intent_delta else "not-provided",
-        "input_event_id": state["latest_input_event_id"],
-        "semantic_changes": _semantic_changes(before, state),
-    }
-    if retired_feedback:
-        event["retired_feedback_ids"] = retired_feedback
-    if has_input:
-        event["event_id"] = observation["input_event_id"]
-        event["input_digest"] = observation["input_digest"]
-        event["input_char_count"] = observation["input_char_count"]
-    if intent_delta:
-        event["intent_delta_digest"] = json_digest(intent_delta)
-        event["delta_keys"] = sorted(str(key) for key in intent_delta.keys())
-    _commit(connection, state, event)
-    if has_input:
-        _persist_canonical_intake(connection, state, native=True)
+        events.append(("input-observed", None, observation["input_event_id"]))
+    if not has_input or intent_delta or named_input is not None:
+        events.append(("intent-updated", intent_delta,
+                       state["latest_input_event_id"] if named_input is None else named_input))
+    for name, delta, input_event_id in events:
+        before = _semantic_projection(state)
+        feedback_ids = {item["id"] for item in state.get("conduct_feedback", []) if isinstance(item, dict) and item.get("id")}
+        state = apply_delta(state, delta)
+        retired_feedback = sorted(feedback_ids - {item["id"] for item in state.get("conduct_feedback", []) if item.get("id")})
+        if "routing_keywords" in (delta or {}):
+            state["keywords_input_event_id"] = input_event_id
+        if name == "intent-updated" and named_input is not None:
+            state["answered_input_event_id"] = named_input
+        state["intake_status"] = "pending-native-origin" if _pending_native_inputs(state) else "observed"
+        event: dict[str, Any] = {
+            "ts": observation["observed_at"],
+            "event": name,
+            "platform": platform,
+            "session_id": session_id,
+            "recording_path": recording_path,
+            "intent_delta_status": "recorded" if delta else "not-provided",
+            "input_event_id": input_event_id,
+            "semantic_changes": _semantic_changes(before, state),
+        }
+        if retired_feedback:
+            event["retired_feedback_ids"] = retired_feedback
+        if name == "input-observed":
+            event["event_id"] = observation["input_event_id"]
+            event["input_digest"] = observation["input_digest"]
+            event["input_char_count"] = observation["input_char_count"]
+            if link_key is not None:
+                event["link_key"] = link_key
+        if delta:
+            event["intent_delta_digest"] = json_digest(delta)
+            event["delta_keys"] = sorted(str(key) for key in delta.keys())
+        sequence = _commit(connection, state, event)
+        if name == "input-observed":
+            _persist_canonical_intake(connection, state, native=True)
+        elif "routing_summary" in event["semantic_changes"]:
+            # The summary of the named input stays as it was recorded; a later summary adds a row.
+            connection.execute("INSERT INTO core_input_summaries VALUES(?,?,?,?)",
+                               (platform, session_id, sequence, state["routing_summary"]))
     return state
 
 
@@ -1581,6 +1660,7 @@ def record_turn(
     transaction: sqlite3.Connection | None = None,
     raw_user_input=_UNSET,
     source=_UNSET,
+    link_key: str | None = None,
 ) -> dict[str, Path]:
     root = default_root() if root is None else root
     if raw_user_input is not _UNSET:
@@ -1614,10 +1694,15 @@ def record_turn(
     paths = session_paths(root, platform, session_id)
     with _transaction(root, transaction) as connection:
         state = _load_state_for_update(connection, paths, platform, session_id)
-        _check_expected(state, expected_input_event_id, expected_revision,
+        _check_expected(connection, state, expected_input_event_id, expected_revision,
                         new_input=raw_input is not None and not intent_delta)
+        # The write names the input it answers. The first input of a session, sent with a delta, names itself.
+        named_input = expected_input_event_id
+        if named_input is None and raw_input is not None and intent_delta:
+            named_input = observation["input_event_id"]
         _commit_turn(connection, state, observation, has_input=raw_input is not None,
-                     intent_delta=intent_delta, recording_path=recording_path)
+                     intent_delta=intent_delta, recording_path=recording_path, link_key=link_key,
+                     named_input=named_input)
     return paths
 
 
@@ -2119,6 +2204,12 @@ def _staged_input_id(platform, session_id, transport_observation_id, input_ids):
                  if event_id in input_ids), None)
 
 
+def _transport_id(event):
+    """Only a nonempty transport ID links a staging event to a resolution in the imported history."""
+    value = event.get('transport_observation_id')
+    return value if isinstance(value, str) and value else None
+
+
 def _resolved_input_id(platform, session_id, event, input_ids):
     """The ID of the input whose transcript row a native-input-resolved event records, or None.
 
@@ -2126,8 +2217,10 @@ def _resolved_input_id(platform, session_id, event, input_ids):
     when the row was found, which need not be the row's own input; that input's ID is looked up among input_ids.
     """
     if 'link_key' in event:
-        return event['input_event_id']
-    return _staged_input_id(platform, session_id, event['transport_observation_id'], input_ids)
+        event_id = event.get('input_event_id')
+        return event_id if isinstance(event_id, str) and event_id else None
+    transport = _transport_id(event)
+    return _staged_input_id(platform, session_id, transport, input_ids) if transport is not None else None
 
 
 def _input_sequences(connection, platform, session_id):
@@ -2144,7 +2237,9 @@ def _input_sequences(connection, platform, session_id):
             AND json_extract(event_json,'$.event') IN ('native-input-staged','native-input-resolved')
             ORDER BY sequence''', (platform, session_id)):
         event = json.loads(raw)
-        transport = event['transport_observation_id']
+        transport = _transport_id(event)
+        if transport is None:
+            continue
         if event['event'] == 'native-input-resolved':
             if transport in staged:
                 received[_resolved_input_id(platform, session_id, event, input_ids)] = staged[transport]
@@ -2226,6 +2321,134 @@ def _recorded_input(connection, state, event_id):
     return _recorded_inputs(connection, state, {event_id}).get(event_id)
 
 
+def _answered_input(state, stop_binding=None):
+    """The ID of the input that the response model answers, without a read of the ledger.
+
+    That input is the one that a Stop bound, else the one that the response model's last record named, else the
+    current input, and '' when the state has none of them.
+    """
+    if stop_binding is not None and stop_binding['input_event_id'] is not None:
+        return stop_binding['input_event_id']
+    return state.get('answered_input_event_id') or state.get('latest_input_event_id', '')
+
+
+def _named_input_ids(connection, platform, session_id):
+    """The input IDs that the session's records of the response model name, read with one statement.
+
+    The statement selects the events whose name is in MODEL_RECORD_EVENT_NAMES or that carry delta_keys, and
+    _is_model_record decides which of them the response model recorded. Such a record names the input whose ID its
+    input_event_id field holds as a string. An input event of an earlier release that also carries the delta sent
+    with the input can hold its own ID in that field.
+    """
+    named = set()
+    for (raw,) in connection.execute(
+            """SELECT json_extract(event_json, '$.input_event_id', '$.event', '$.delta_keys') FROM intent_events
+            WHERE platform=? AND session_id=? AND (json_extract(event_json, '$.event') IN (?, ?, ?)
+            OR json_type(event_json, '$.delta_keys') IS NOT NULL)""",
+            (platform, session_id, *MODEL_RECORD_EVENT_NAMES)):
+        event_id, name, delta_keys = json.loads(raw)
+        if isinstance(event_id, str) and _is_model_record(dict(event=name, delta_keys=delta_keys)):
+            named.add(event_id)
+    return named
+
+
+def _unnamed_inputs(connection, state, after, through=None):
+    """The (input ID, sequence) of each recorded input that no record of the response model names, in sequence order.
+
+    Only an input whose sequence is above after, and at most through when through is given, is returned.
+    """
+    named = _named_input_ids(connection, state['platform'], state['session_id'])
+    return sorted(((event_id, values[0]) for event_id, values in _recorded_inputs(connection, state).items()
+                   if after < values[0] and (through is None or values[0] <= through) and event_id not in named),
+                  key=lambda item: item[1])
+
+
+def unnamed_input_event_ids(connection, state):
+    """The IDs of the recorded inputs, after the last input that a record of the response model names, that no such
+    record names, in sequence order.
+
+    --read-intent returns them, so that the response model tells the inputs it has not interpreted yet from the
+    input it answers.
+    """
+    owner = state['platform'], state['session_id']
+    sequences = _input_sequences(connection, *owner)
+    after = max((sequences[event_id] for event_id in _named_input_ids(connection, *owner) if event_id in sequences),
+                default=0)
+    return [event_id for event_id, _ in _unnamed_inputs(connection, state, after)]
+
+
+def _keyed_inputs(connection, platform, session_id):
+    """The session's inputs by the link key that finds their transcript rows, as {link_key: [(input ID, sequence,
+    digest), ...]} with each list in sequence order.
+
+    A Codex input event carries the key of its turn, which a steer input of that turn shares. A native-input-resolved
+    event carries the key of a Claude input's row. A key that is not a nonempty string is no key, and the events of
+    an earlier release carry none.
+    """
+    sequences = _input_sequences(connection, platform, session_id)
+    inputs, keys = {}, []
+    for _, _, event in _input_events(connection, platform, session_id=session_id):
+        if isinstance(event.get('event_id'), str):
+            inputs.setdefault(event['event_id'], (sequences[event['event_id']], event.get('input_digest')))
+            if event['event'] == 'input-observed' and isinstance(event.get('link_key'), str) and event['link_key']:
+                keys.append((event['link_key'], event['event_id']))
+    for (raw,) in connection.execute("""SELECT event_json FROM intent_events WHERE platform=? AND session_id=?
+            AND json_extract(event_json, '$.event')='native-input-resolved' ORDER BY sequence""", (platform, session_id)):
+        event = json.loads(raw)
+        if isinstance(event.get('link_key'), str) and event['link_key']:
+            keys.append((event['link_key'], _resolved_input_id(platform, session_id, event, inputs)))
+    keyed = {}
+    for key, event_id in dict.fromkeys(keys):
+        if event_id in inputs:
+            keyed.setdefault(key, []).append((event_id, *inputs[event_id]))
+    return {key: sorted(rows, key=lambda row: row[1]) for key, rows in keyed.items()}
+
+
+def _input_row_locators(connection, platform, session_id, event_ids):
+    """What finds the transcript row of each input: dict(link_key=..., native_row=..., current=..., pending_inputs=...)
+    by input ID.
+
+    link_key is the key that _keyed_inputs gives the input when it gives exactly one, else None. native_row is the row
+    position that the input's last native-input-resolved event records, or None. current tells whether the input is
+    the session's current input, and is false for every input while the session state names the context input of an
+    SDK-started turn, because that turn's prompt row follows the current input's row. pending_inputs tells whether a
+    received input waits for its transcript row, which can follow the current input's row. For Codex, repeated_turn_text
+    marks inputs that share both their turn key and text digest. The statement count is independent of the input count.
+    """
+    wanted = set(event_ids)
+    keys = {}
+    repeated = set()
+    for key, rows in _keyed_inputs(connection, platform, session_id).items():
+        if platform == 'codex' and len(rows) > 1:
+            counts = Counter(digest for _, _, digest in rows if isinstance(digest, str))
+            repeated.update(event_id for event_id, _, digest in rows if isinstance(digest, str) and counts[digest] > 1)
+        for event_id, _, _ in rows:
+            keys.setdefault(event_id, []).append(key)
+    native_rows = {}
+    for (raw,) in connection.execute("""SELECT event_json FROM intent_events WHERE platform=? AND session_id=?
+            AND json_extract(event_json, '$.event')='native-input-resolved' ORDER BY sequence""", (platform, session_id)):
+        event = json.loads(raw)
+        event_id = _resolved_input_id(platform, session_id, event, wanted)
+        if event_id in wanted and isinstance(event.get('native_row'), dict):
+            native_rows[event_id] = event['native_row']
+    state = _session_header(connection, platform, session_id,
+                            fields=('pending_native_inputs', 'current_context_input_event_id'))
+    current = (None if state is None or state.get('current_context_input_event_id')
+               else state['latest_input_event_id'])
+    pending = state is not None and bool(_pending_native_inputs(state))
+    locators = {event_id: dict(link_key=keys[event_id][0] if len(keys.get(event_id, ())) == 1 else None,
+                               native_row=native_rows.get(event_id), current=current == event_id, pending_inputs=pending)
+                for event_id in wanted}
+    for event_id in repeated & wanted:
+        locators[event_id]['repeated_turn_text'] = True
+    return locators
+
+
+def _input_row_locator(connection, platform, session_id, input_event_id):
+    """What finds the transcript row of one input, as _input_row_locators gives it."""
+    return _input_row_locators(connection, platform, session_id, [input_event_id])[input_event_id]
+
+
 def _current_observation_sequence(connection: sqlite3.Connection, state: dict[str, Any]) -> int | None:
     matches = []
     for sequence, raw in connection.execute(
@@ -2258,25 +2481,6 @@ def _trusted_current_intake_sequence(connection: sqlite3.Connection, state: dict
     return record[3]
 
 
-def _canonical_input_bound(connection: sqlite3.Connection, root: Path, state: dict[str, Any]) -> bool:
-    """Only a protected SQLite record or verified native audit origin binds intake."""
-    if _pending_native_inputs(state) or state.get('current_context_input_event_id') or not state.get("latest_input_event_id"):
-        return False
-    record = _canonical_intake_record(connection, state)
-    if record is not None and record[0] == state["latest_input_event_id"]:
-        return _trusted_current_intake_sequence(connection, state) is not None
-    sequence = _current_observation_sequence(connection, state)
-    if sequence is None:
-        return False
-    if record is not None:
-        prior = connection.execute("SELECT event_json FROM intent_events WHERE platform=? AND session_id=? AND sequence=?",
-                                   (state["platform"], state["session_id"], record[3])).fetchone()
-        return (prior is not None and sequence > record[3]
-                and _observation_matches(json.loads(prior[0]), state["platform"], state["session_id"], *record[:3]))
-    imported_count = _imported_event_count(connection, root, state)
-    return imported_count is not None and sequence > imported_count
-
-
 def _persist_canonical_intake(connection: sqlite3.Connection, state: dict[str, Any], *, native=False) -> None:
     # New intake still checks ID uniqueness across the audit; a trusted current
     # record already establishes that proof for repeated route consumers.
@@ -2300,7 +2504,7 @@ def bind_legacy_acceptance_criteria(
 ) -> dict[str, Any]:
     """Core code binds existing selectable rows to their frozen unit and returns state.
 
-    The caller supplies the current input, revision and complete row snapshots.
+    The caller supplies the input it answers, the revision and complete row snapshots.
     Core code preserves the criterion's meaning and selection flag; binding does not
     accept evidence or establish a response route.
     """
@@ -2316,9 +2520,9 @@ def bind_legacy_acceptance_criteria(
         return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
     with _transaction(root, transaction) as connection:
         state = _stored_state(connection, platform, session_id)
-        if state is None or not expected_input_event_id or not _canonical_input_bound(connection, root, state):
-            raise routes.RouteBindingError("ownership binding requires current canonical SQLite intake provenance")
-        _check_expected(state, expected_input_event_id, expected_revision)
+        if state is None or not expected_input_event_id:
+            raise routes.RouteBindingError("ownership binding requires a session and a named input")
+        _check_expected(connection, state, expected_input_event_id, expected_revision)
         registry = state.get("work_units")
         if not isinstance(registry, list) or any(not isinstance(unit, dict) for unit in registry):
             raise routes.RouteBindingError("ownership binding requires an existing work unit registry")
@@ -2361,6 +2565,7 @@ def bind_legacy_acceptance_criteria(
             raise routes.RouteBindingError("binding snapshots must match exactly the frozen criterion definitions")
         for row in selected:
             row.update(work_unit_id=work_unit_id, contract_revision=contract_revision)
+        state["answered_input_event_id"] = expected_input_event_id
         state["updated_at"] = utc_now()
         _commit(connection, state, dict(ts=state["updated_at"], event="acceptance-criteria-ownership-bound",
             platform=platform, session_id=session_id, input_event_id=expected_input_event_id,
@@ -2382,15 +2587,16 @@ def record_response_route(*, root: Path | None = None, platform: str, session_id
         raise routes.RouteBindingError(str(exc)) from exc
     with _transaction(root, transaction) as connection:
         state = _stored_state(connection, platform, session_id)
-        if state is None or not expected_input_event_id or not _canonical_input_bound(connection, root, state):
-            raise routes.RouteBindingError("ready route requires canonical SQLite intake provenance; restore missing import-boundary evidence, never fabricate a new input")
+        if state is None or not expected_input_event_id:
+            raise routes.RouteBindingError("ready route requires a session and a named input; never fabricate a new input")
         try:
-            _check_expected(state, expected_input_event_id, None)
+            _check_expected(connection, state, expected_input_event_id, None)
         except ValueError as exc:
             raise routes.RouteBindingError(str(exc)) from exc
-        state["canonical_input_event_id"] = state["latest_input_event_id"]
+        state["answered_input_event_id"] = expected_input_event_id
         _persist_canonical_intake(connection, state)
-        projection, units = routes.validate_response_route(state, candidate, boundary_ref)
+        projection, units = routes.validate_response_route(state, candidate, boundary_ref,
+                                                           input_event_id=expected_input_event_id)
         projection = routes.authenticate_declared_remaining_work(projection, root, connection)
         state["response_route"] = projection
         state["work_units"] = units
@@ -2419,7 +2625,7 @@ class ResponseSelection(NamedTuple):
 
 def read_response_selection(*, root, platform, session_id, expected_input_event_id=None, transaction=None,
                             include_contract=True):
-    """Read current input, registration and its eligibility from one SQLite snapshot."""
+    """Read the answered input, registration and its eligibility from one SQLite snapshot."""
     root = default_root() if root is None else Path(root)
     routes = _response_route_module()
     try:
@@ -2434,8 +2640,10 @@ def read_response_selection(*, root, platform, session_id, expected_input_event_
         state = _session_header(connection, platform, session_id, fields=fields if relational else ())
         if state is None:
             return ResponseSelection({}, None, None)
-        state["canonical_input_event_id"] = (state["latest_input_event_id"]
-            if _canonical_input_bound(connection, root, state) else "")
+        # The copy names the answered input only when the ledger database proves that Core code recorded it.
+        answered = _answered_input(state)
+        recorded = bool(answered) and _recorded_input(connection, state, answered) is not None
+        state["canonical_input_event_id"] = answered if recorded else ""
         eligible = None
         if relational:
             criteria = _shared_module("ledger_criteria")
@@ -2544,11 +2752,17 @@ def consumer_snapshot(state_or_path: dict[str, Any] | Path) -> dict[str, Any]:
     }
 
 
-def intent_reference(state):
-    """References to the response model's recorded objective, scope and decisions, not grants of authority."""
+def intent_reference(state, unnamed=()):
+    """References to the response model's recorded objective, scope and decisions, not grants of authority.
+
+    input_event_id is the current input, answered_input_event_id the input that the response model's last record
+    named, and unnamed_input_event_ids the inputs in unnamed, which no such record has named yet.
+    """
     return {
         "schema_version": "session-intent-reference.v1",
         "input_event_id": state.get("latest_input_event_id", ""),
+        "answered_input_event_id": state.get("answered_input_event_id", ""),
+        "unnamed_input_event_ids": list(unnamed),
         "ledger_revision": state.get("ledger_revision", 0),
         "keywords": list(state.get("routing_keywords", [])),
         "summary": state.get("routing_summary", ""),
@@ -2592,7 +2806,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--session-id", default="", help="session identifier; required for writes without a bound host session")
     parser.add_argument("--delta-json", default=None, help="JSON update to the response model's interpreted-as record")
     parser.add_argument("--expected-input-event-id", default=None,
-                        help="input_event_id that --read-intent returns; required after intake")
+                        help="ID of the input that the write answers, from --read-intent; required after intake")
     parser.add_argument("--expected-revision", type=int, default=None,
                         help="optional ledger_revision of the snapshot used for this update")
     parser.add_argument("--snapshot", action="store_true", help="emit consumer snapshot")
@@ -2671,19 +2885,24 @@ def main(argv: list[str] | None = None) -> int:
             elif args.read_events:
                 result = read_session_events(**coordinates)
             else:
-                result = read_session_state(**coordinates)
-                if args.expected_input_event_id and result.get("latest_input_event_id") != args.expected_input_event_id:
-                    raise ValueError("State input changed; read the reference to the response model's interpreted-as record again")
-                if args.expected_revision is not None and result.get("ledger_revision") != args.expected_revision:
-                    raise ValueError("State revision changed; read the reference to the response model's interpreted-as record again")
-                if args.read_intent:
-                    result = intent_reference(result)
-                elif args.pointer:
-                    result = state_detail(result, args.pointer)
-                elif args.snapshot:
-                    result = consumer_snapshot(result)
-                else:
-                    result = intent_reference(result)
+                with _read_connection(root) as connection:
+                    result = read_session_state(**coordinates, transaction=connection)
+                    # Without a ledger database or a state, no input is recorded and no revision is current.
+                    found = connection is not None and bool(result)
+                    if args.expected_input_event_id is not None and not (
+                            found and _recorded_input(connection, result, args.expected_input_event_id) is not None):
+                        raise ValueError("State input is not recorded in this session; name the input_event_id or answered_input_event_id that --read-intent returns")
+                    if args.expected_revision is not None and not (
+                            found and _revision_is_current(connection, result, args.expected_revision)):
+                        raise ValueError("State revision changed; read the reference to the response model's interpreted-as record again")
+                    if args.read_intent:
+                        result = intent_reference(result, unnamed_input_event_ids(connection, result) if found else [])
+                    elif args.pointer:
+                        result = state_detail(result, args.pointer)
+                    elif args.snapshot:
+                        result = consumer_snapshot(result)
+                    else:
+                        result = intent_reference(result, unnamed_input_event_ids(connection, result) if found else [])
         except (OSError, ValueError, sqlite3.Error) as exc:
             raise SystemExit(str(exc)) from None
         print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))

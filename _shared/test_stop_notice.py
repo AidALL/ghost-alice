@@ -72,7 +72,8 @@ class StopNoticeCase(unittest.TestCase):
         if ledger:
             evidence.review_format_fixture(root, "codex", text, env, **fixture)
         if new_input is not None:
-            # Another input is recorded through the intake hook path after the route was registered, so that route is stale.
+            # Another input is recorded through the intake hook path after the route was registered; the route still
+            # answers the input that the response model named when it registered the route.
             import test_response_route as fixtures
             fixtures.ledger.record_turn(root=root / "ledger", platform="codex", session_id="fixture-stop",
                                         raw_input=new_input, recording_path="hook")
@@ -312,11 +313,18 @@ class StopNoticeMessageTests(StopNoticeCase):
         self.assertEqual(message["claims"], {"reviewed": 2, "supported": 1})
         self.assertEqual(message["unsupported_claims"], [{"criteria": ["c2"], "claim": "the report was checked"}])
 
-    def test_a_declaration_in_a_route_for_an_earlier_input_is_not_shown(self):
+    def test_a_declaration_in_the_route_for_the_answered_input_is_still_shown_after_a_new_input(self):
+        # The new input does not make the route stale; the route still answers the input the response model named.
         payload = self.run_stop("", record_review=False, declared_remaining_work=declared(criterion="c1"),
                                 new_input="A new request.")
-        self.assertEqual((payload["stop_notice"]["state"], payload["stop_notice"]["remaining_work"]), ("quiet", {"declared": False}))
-        self.assertNotIn("systemMessage", payload)
+        message = payload["stop_notice"]
+        self.assertEqual((message["state"], message["claims"], message["issues"]), ("notice", None, []))
+        self.assertEqual(self.lines(payload), [
+            "Ghost-ALICE Stop notice: 1 remaining work item the response model declared.",
+            "- Remaining work the response model declared (criterion c1): the summary still needs the reviewer's numbers",
+            "  Next needed information: Ask the reviewer for the final numbers.",
+            "  Prerequisite: not available yet",
+        ])
 
     def test_issue_lines_name_the_problem_without_the_diagnostic(self):
         import stop_notice

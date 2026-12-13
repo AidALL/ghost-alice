@@ -3,7 +3,8 @@
 Dependencies: Python 3.11+ standard library only.
 """
 import importlib.util
-from contextlib import closing
+from contextlib import closing, redirect_stdout
+import io
 import json
 import os
 import sqlite3
@@ -146,16 +147,18 @@ class TransactionTests(unittest.TestCase):
             self.write(intent_delta={"current_goal": "unbound"})
         self.assertEqual(self.state(), before)
 
-    def test_stale_input_is_rejected_after_new_intake(self):
+    def test_a_write_that_names_an_earlier_recorded_input_succeeds_after_new_intake(self):
         self.write(raw_input="first request")
         old_id = self.observed_id()
         self.write(raw_input="revised request")
-        before = self.state()
-        with self.assertRaisesRegex(ValueError, "stale"):
-            self.write(intent_delta={"current_goal": "old goal"}, expected_input_event_id=old_id)
-        self.assertEqual(self.state(), before)
-        self.write(intent_delta={"current_goal": "new goal"}, expected_input_event_id=self.observed_id())
-        self.assertEqual(self.state()["current_goal"], "new goal")
+        new_id = self.observed_id()
+        self.write(intent_delta={"current_goal": "old goal"}, expected_input_event_id=old_id)
+        state = self.state()
+        self.assertEqual((state["current_goal"], state["answered_input_event_id"]), ("old goal", old_id))
+        self.assertEqual(state["latest_input_event_id"], new_id)
+        self.write(intent_delta={"current_goal": "new goal"}, expected_input_event_id=new_id)
+        state = self.state()
+        self.assertEqual((state["current_goal"], state["answered_input_event_id"]), ("new goal", new_id))
 
     def test_a_stored_field_the_ledger_does_not_define_never_blocks_later_writes(self):
         self.write(raw_input="first request")
@@ -310,7 +313,7 @@ m.record_turn(root=root, platform="codex", session_id="session-a", intent_delta=
         self.assertEqual(changes["decisions"]["after_digest"],
                          digest([{"id": "repair", "summary": "Repair authorized", "superseded": False}]))
         self.assertEqual(rows[-1]["input_event_id"], anchor)
-        self.assertEqual(rows[-1]["ledger_revision"], 2)
+        self.assertEqual(rows[-1]["ledger_revision"], 3)
         for raw in ("RAW_USER_PROMPT", "RAW_SCOPE", "RAW_TOOL_OUTPUT"):
             self.assertNotIn(raw, json.dumps(self.events()))
 
@@ -358,7 +361,7 @@ m.record_turn(root=root, platform="codex", session_id="session-a", intent_delta=
         self.assertEqual(self.ledger.read_session_state(**self.identity, recover_audit=False).get("ledger_revision", 0), 0)
         self.assertEqual(list(self.root.rglob("*")), [])
 
-    def test_legacy_valid_header_migrates_input_anchor_with_cas(self):
+    def test_legacy_valid_header_import_needs_a_named_input_and_its_copied_input_cannot_bind_a_write(self):
         self.write(raw_input="legacy input")
         anchor = self.observed_id()
         legacy = self.state()
@@ -372,9 +375,10 @@ m.record_turn(root=root, platform="codex", session_id="session-a", intent_delta=
         self.paths["events"].write_text("".join(json.dumps(row) + "\n" for row in original_events))
         with self.assertRaisesRegex(ValueError, "expected.input"):
             self.write(intent_delta={"current_goal": "unbound"})
-        self.write(expected_input_event_id=anchor, intent_delta={"current_goal": "bound"})
-        self.assertEqual(self.state()["latest_input_event_id"], anchor)
-        self.assertEqual(self.state()["ledger_revision"], 1)
+        before = self.state()
+        with self.assertRaisesRegex(ValueError, "unrecorded input"):
+            self.write(expected_input_event_id=anchor, intent_delta={"current_goal": "bound"})
+        self.assertEqual(self.state(), before)
 
     def test_one_legacy_import_reader_serves_the_writer_and_the_import_check(self):
         self.write(raw_input="legacy input")
@@ -404,7 +408,6 @@ m.record_turn(root=root, platform="codex", session_id="session-a", intent_delta=
 
     def test_an_import_that_also_attested_an_unread_file_keeps_its_event_count(self):
         self.write(raw_input="legacy input")
-        anchor = self.observed_id()
         legacy = self.state()
         original_events = self.events()
         self.root = self.root / "legacy-import"
@@ -414,7 +417,7 @@ m.record_turn(root=root, platform="codex", session_id="session-a", intent_delta=
             legacy.pop(key)
         self.ledger.write_json(self.paths["state"], legacy)
         self.paths["events"].write_text("".join(json.dumps(row) + "\n" for row in original_events))
-        self.write(expected_input_event_id=anchor, intent_delta={"current_goal": "bound"})
+        self.ledger.migrate_session(**self.identity)
         with self.ledger.storage_transaction(self.root) as connection:
             state = self.ledger._stored_state(connection, "codex", "session-a")
             count = self.ledger._imported_event_count(connection, self.root, state)
@@ -440,7 +443,7 @@ m.record_turn(root=root, platform="codex", session_id="session-a", intent_delta=
             self.paths["events"].write_text("")
             self.assertIsNone(self.ledger._imported_event_count(connection, self.root, state))
 
-    def test_delayed_subprocess_cannot_apply_old_input_after_new_intake(self):
+    def test_delayed_subprocess_write_binds_its_earlier_input_after_new_intake(self):
         self.write(raw_input="first input")
         old = self.observed_id()
         worker = '''import importlib.util, pathlib, sys, time
@@ -448,11 +451,7 @@ spec=importlib.util.spec_from_file_location("ledger", sys.argv[1])
 m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 root=pathlib.Path(sys.argv[2]); (root / "ready").touch()
 while not (root / "release").exists(): time.sleep(0.005)
-try:
-    m.record_turn(root=root, platform="codex", session_id="session-a", expected_input_event_id=sys.argv[3], intent_delta={"current_goal":"STALE"})
-except ValueError as error:
-    print(str(error)); sys.exit(0)
-sys.exit(7)
+m.record_turn(root=root, platform="codex", session_id="session-a", expected_input_event_id=sys.argv[3], intent_delta={"current_goal":"DELAYED"})
 '''
         process = subprocess.Popen([sys.executable, "-B", "-c", worker, str(MODULE), str(self.root), old],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -460,15 +459,17 @@ sys.exit(7)
             deadline = time.monotonic() + 15
             while not (self.root / "ready").exists():
                 if time.monotonic() > deadline:
-                    self.fail("worker did not capture its old-input operation")
+                    self.fail("worker did not capture its earlier-input operation")
                 time.sleep(0.01)
             self.write(raw_input="replacement input")
+            replacement = self.observed_id()
             (self.root / "release").touch()
             out, err = process.communicate(timeout=10)
             self.assertEqual(process.returncode, 0, err)
-            self.assertIn("stale input", out)
-            self.assertEqual(self.state()["current_goal"], "")
-            self.assertEqual(self.state()["ledger_revision"], 2)
+            state = self.state()
+            self.assertEqual((state["current_goal"], state["answered_input_event_id"]), ("DELAYED", old))
+            self.assertEqual(state["latest_input_event_id"], replacement)
+            self.assertEqual(state["ledger_revision"], 3)
         finally:
             if process.poll() is None:
                 process.kill()
@@ -694,6 +695,37 @@ class CopiedInputTests(unittest.TestCase):
         self.assertEqual(state["latest_input_digest"], self.ledger.text_digest(text))
         return state["latest_input_event_id"]
 
+    def test_import_restores_last_model_revision_from_pre_upgrade_events(self):
+        events = [self.observed("codex", "first", ledger_revision=1),
+                  self.event("codex", "intent-updated", input_event_id="first", ledger_revision=2),
+                  self.observed("codex", "later", ledger_revision=3)]
+        coordinates = self.write_files("codex", events, ledger_revision=3)
+        path = self.ledger.session_paths(**coordinates)["state"]
+        old = json.loads(path.read_text(encoding="utf-8"))
+        del old["non_input_revision"]
+        del old["answered_input_event_id"]
+        self.ledger.write_json(path, old)
+        self.ledger.migrate_session(**coordinates)
+        fresh = self.record_turn(coordinates, "new")
+        with self.assertRaisesRegex(ValueError, "stale ledger revision"):
+            self.ledger.record_turn(**coordinates, expected_revision=1, expected_input_event_id=fresh,
+                                    intent_delta={"current_goal": "stale"})
+        self.ledger.record_turn(**coordinates, expected_revision=2, expected_input_event_id=fresh,
+                                intent_delta={"current_goal": "valid"})
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), old)
+
+    def test_import_does_not_select_an_answer_from_the_exporting_ledger(self):
+        source = dict(root=self.root / "source", platform="claude", session_id=self.SESSION)
+        self.ledger.record_turn(**source, raw_input="old", intent_delta={"current_goal": "old"})
+        destination = dict(source, root=self.root / "destination")
+        self.ledger.export_session(**source, destination=destination["root"])
+        self.ledger.migrate_session(**destination)
+        fresh = self.record_turn(destination, "new")
+        state = self.ledger.read_session_state(**destination)
+        self.assertEqual(self.ledger.intent_reference(state)["answered_input_event_id"], "")
+        self.assertEqual(self.ledger.read_response_selection(**destination).state["canonical_input_event_id"], fresh)
+        self.assertEqual(state["current_goal"], "old")
+
     def test_the_number_of_copied_events_is_recorded(self):
         for platform in self.PLATFORMS:
             with self.subTest(platform=platform):
@@ -800,6 +832,262 @@ class CopiedInputTests(unittest.TestCase):
                     self.assertFalse(self.ledger._has_table(connection, "legacy_import_counts"))
                     self.assertIsNone(self.ledger._legacy_prefix_count(connection, platform, self.SESSION))
                     self.assertEqual(self.ledger._legacy_prefix_count(connection, platform, "session-without-files"), 0)
+
+
+class NamedInputTests(unittest.TestCase):
+    """Writes that name the input they answer after a hook recorded a later input, and the revision check."""
+
+    PLATFORMS = ("codex", "claude")
+    SESSION = "session-a"
+
+    def setUp(self):
+        self.ledger = load_module()
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+
+    def session(self, platform, name, *, registered_unit=False):
+        """Return the coordinates of a new session with an empty transcript.
+
+        With registered_unit, Core code copies the session from the files of an earlier release before any input. Its
+        registered execution unit freezes a selectable criterion that has no owner yet, as an ownership binding requires.
+        """
+        folder = self.base / platform / name
+        folder.mkdir(parents=True)
+        (folder / "transcript.jsonl").write_text("", encoding="utf-8")
+        coordinates = dict(root=folder / "ledger", platform=platform, session_id=self.SESSION)
+        if registered_unit:
+            row = dict(id="AC1", summary="Verify the first request", source="user-said", selectable=True)
+            state = self.ledger.default_state(platform, self.SESSION)
+            state.update(acceptance_criteria=[row], work_units=[dict(
+                work_unit_id="first", contract_revision=1, kind="execution", selectable=True,
+                owner=dict(platform=platform, session_id=self.SESSION),
+                criteria=[{key: row[key] for key in ("id", "summary", "source")}])])
+            self.ledger.write_json(self.ledger.session_paths(**coordinates)["state"], state)
+            self.ledger.migrate_session(**coordinates)
+        return coordinates
+
+    def hook_input(self, coordinates, text):
+        """Record an input as the platform's hooks record it; return its ID.
+
+        The Codex prompt hook records the input in one call. The Claude prompt hook stages the input, the host
+        appends the transcript row of the input that the user typed, and a later hook finds the row and records the input.
+        """
+        if coordinates["platform"] == "codex":
+            self.ledger.record_turn(**coordinates, raw_input=text, recording_path="hook")
+        else:
+            transcript = coordinates["root"].parent / "transcript.jsonl"
+            self.ledger.stage_native_input(**coordinates, raw_input=text, prompt_id="typed",
+                                           transcript_path=str(transcript))
+            row = dict(type="user", sessionId=self.SESSION, entrypoint="claude-desktop", userType="external",
+                       promptSource="sdk", turnOrigin="human", origin=dict(kind="human"), isSidechain=False,
+                       promptId="typed", message=dict(role="user", content=[dict(type="text", text=text)]))
+            with transcript.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(row) + "\n")
+            self.ledger.reconcile_native_inputs(**coordinates)
+        state = self.ledger.read_session_state(**coordinates)
+        self.assertEqual(state["latest_input_digest"], self.ledger.text_digest(text))
+        return state["latest_input_event_id"]
+
+    def interpret(self, coordinates, event_id, expected_revision=None):
+        """Record the response model's interpretation of the named input."""
+        self.ledger.record_turn(**coordinates, expected_input_event_id=event_id, expected_revision=expected_revision,
+                                intent_delta={"current_goal": "Answer the named input"})
+
+    def bind(self, coordinates, event_id, expected_revision=None):
+        """Bind the registered unit's criterion to its owner with a binding that names the input it answers."""
+        state = self.ledger.read_session_state(**coordinates)
+        self.ledger.bind_legacy_acceptance_criteria(
+            **coordinates, work_unit_id="first", contract_revision=1, expected_input_event_id=event_id,
+            expected_revision=state["ledger_revision"] if expected_revision is None else expected_revision,
+            expected_criteria=[dict(state["acceptance_criteria"][0])])
+
+    def route(self, coordinates, event_id):
+        """Record a work selection without work units for the named input."""
+        candidate = dict(schema_version="response-route.v2", routing_surface=dict(
+            response_mode="normal", boundary_contract="n/a", reason="Answer the named input"),
+            work_units=[], selected_work_unit_ids=[], selected_criteria=[])
+        self.ledger.record_response_route(**coordinates, expected_input_event_id=event_id,
+                                          candidate=candidate, boundary_ref=None)
+
+    def read(self, coordinates, *arguments):
+        """Run a read of the ledger's command line in this process; return the JSON that it prints."""
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.ledger.main(["--root", str(coordinates["root"]), "--platform", coordinates["platform"],
+                              "--session-id", coordinates["session_id"], *arguments])
+        return json.loads(output.getvalue())
+
+    def stored_state(self, coordinates):
+        """The state that the database stores, as stored."""
+        with closing(sqlite3.connect(self.ledger.storage_database_path(coordinates["root"]))) as connection:
+            (raw,) = connection.execute("SELECT state_json FROM sessions WHERE platform=? AND session_id=?",
+                                        (coordinates["platform"], coordinates["session_id"])).fetchone()
+        return json.loads(raw)
+
+    def change_stored_state(self, coordinates, *, remove=(), **values):
+        """Change the state that the database stores, without a ledger write."""
+        owner = coordinates["platform"], coordinates["session_id"]
+        with self.ledger.storage_transaction(coordinates["root"]) as connection:
+            (raw,) = connection.execute("SELECT state_json FROM sessions WHERE platform=? AND session_id=?",
+                                        owner).fetchone()
+            stored = {key: value for key, value in json.loads(raw).items() if key not in remove}
+            connection.execute("UPDATE sessions SET state_json=? WHERE platform=? AND session_id=?",
+                               (json.dumps(dict(stored, **values)), *owner))
+
+    def give_input_event_a_delta(self, coordinates, event_id, delta):
+        """Add an interpretation to the input's event, as an earlier release recorded an input and a delta in one event.
+
+        Return the event's revision. The stored state stays the same.
+        """
+        owner = coordinates["platform"], coordinates["session_id"]
+        with self.ledger.storage_transaction(coordinates["root"]) as connection:
+            ((sequence, raw),) = connection.execute("""SELECT sequence,event_json FROM intent_events
+                WHERE platform=? AND session_id=? AND json_extract(event_json,'$.event')='input-observed'
+                AND json_extract(event_json,'$.event_id')=?""", (*owner, event_id)).fetchall()
+            event = dict(json.loads(raw), intent_delta_status="recorded", intent_delta_digest=self.ledger.json_digest(delta),
+                         delta_keys=sorted(delta))
+            connection.execute("UPDATE intent_events SET event_json=? WHERE platform=? AND session_id=? AND sequence=?",
+                               (json.dumps(event, ensure_ascii=False, sort_keys=True), *owner, sequence))
+        return event["ledger_revision"]
+
+    def revision_before_a_later_input(self, platform, name, *, registered_unit=False):
+        """Record an input, the response model's interpretation of it, and then a later input by the hooks.
+
+        Return the coordinates, the first input's ID and the revision that the response model read after its record.
+        """
+        coordinates = self.session(platform, name, registered_unit=registered_unit)
+        first = self.hook_input(coordinates, "first request")
+        self.interpret(coordinates, first)
+        revision = self.ledger.read_session_state(**coordinates)["ledger_revision"]
+        self.hook_input(coordinates, "second request")
+        self.assertLess(revision, self.ledger.read_session_state(**coordinates)["ledger_revision"])
+        return coordinates, first, revision
+
+    def test_incomplete_imported_transport_records_cannot_bind_or_block_a_new_input(self):
+        coordinates = self.session("claude", "incomplete")
+        owner = dict(platform="claude", session_id=self.SESSION)
+        paths = self.ledger.session_paths(**coordinates)
+        self.ledger.write_json(paths["state"], self.ledger.default_state(**owner))
+        events = [dict(owner, event="native-input-staged"),
+                  dict(owner, event="native-input-resolved", native_row={"start_offset": 99}),
+                  dict(owner, event="native-input-resolved", link_key="orphan", transport_observation_id=[])]
+        paths["events"].write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+        self.ledger.migrate_session(**coordinates)
+        self.ledger.record_turn(**coordinates, raw_input="new")
+        fresh = self.ledger.read_session_state(**coordinates)["latest_input_event_id"]
+        self.assertEqual(self.read(coordinates, "--read-intent")["unnamed_input_event_ids"], [fresh])
+        self.interpret(coordinates, fresh)
+        with self.ledger._read_connection(coordinates["root"]) as connection:
+            locator = self.ledger._input_row_locator(connection, "claude", self.SESSION, fresh)
+        self.assertIsNone(locator["link_key"])
+        self.assertIsNone(locator["native_row"])
+        self.assertEqual(self.ledger.read_session_events(**coordinates)[:len(events)], events)
+
+    def test_explicit_empty_id_is_not_an_unconditional_read(self):
+        coordinates = self.session("codex", "empty")
+        self.hook_input(coordinates, "new")
+        with self.assertRaisesRegex(SystemExit, "not recorded in this session"):
+            self.read(coordinates, "--read-state", "--expected-input-event-id", "")
+
+    def test_writes_that_name_an_earlier_input_after_a_later_input_succeed_and_record_it_as_answered(self):
+        writers = dict(interpretation=self.interpret, ownership=self.bind, route=self.route)
+        for platform in self.PLATFORMS:
+            for name, write in writers.items():
+                with self.subTest(platform=platform, writer=name):
+                    coordinates = self.session(platform, name, registered_unit=name == "ownership")
+                    first = self.hook_input(coordinates, "first request")
+                    second = self.hook_input(coordinates, "second request")
+                    before = self.ledger.read_session_state(**coordinates)
+                    with self.assertRaisesRegex(ValueError, "unrecorded input"):
+                        write(coordinates, "unrecorded-input")
+                    self.assertEqual(self.ledger.read_session_state(**coordinates), before)
+                    write(coordinates, first)
+                    state = self.ledger.read_session_state(**coordinates)
+                    self.assertEqual((state["latest_input_event_id"], state["answered_input_event_id"]), (second, first))
+                    self.assertEqual(self.ledger.read_session_events(**coordinates)[-1]["input_event_id"], first)
+                    reference = self.read(coordinates, "--read-intent")
+                    self.assertEqual((reference["input_event_id"], reference["answered_input_event_id"]), (second, first))
+                    self.read(coordinates, "--read-state", "--expected-input-event-id", first)
+                    with self.assertRaisesRegex(SystemExit, "not recorded in this session"):
+                        self.read(coordinates, "--read-state", "--expected-input-event-id", "unrecorded-input")
+
+    def test_hook_inputs_after_a_read_revision_keep_it_current_for_writes_that_name_the_earlier_input(self):
+        writers = dict(interpretation=(self.interpret, "intent-updated"),
+                       ownership=(self.bind, "acceptance-criteria-ownership-bound"))
+        for platform in self.PLATFORMS:
+            for name, (write, event) in writers.items():
+                with self.subTest(platform=platform, writer=name):
+                    coordinates, first, revision = self.revision_before_a_later_input(
+                        platform, name, registered_unit=name == "ownership")
+                    self.read(coordinates, "--read-state", "--expected-revision", str(revision))
+                    write(coordinates, first, expected_revision=revision)
+                    self.assertEqual(self.ledger.read_session_events(**coordinates)[-1]["event"], event)
+
+    def test_a_model_record_after_the_read_revision_makes_that_revision_stale(self):
+        for platform in self.PLATFORMS:
+            for name, record in dict(route=self.route, interpretation=self.interpret).items():
+                with self.subTest(platform=platform, later=name):
+                    coordinates, first, revision = self.revision_before_a_later_input(platform, name)
+                    record(coordinates, first)
+                    before = self.ledger.read_session_state(**coordinates), self.ledger.read_session_events(**coordinates)
+                    with self.assertRaisesRegex(ValueError, "revision"):
+                        self.interpret(coordinates, first, expected_revision=revision)
+                    with self.assertRaisesRegex(SystemExit, "State revision changed"):
+                        self.read(coordinates, "--read-state", "--expected-revision", str(revision))
+                    self.assertEqual((self.ledger.read_session_state(**coordinates),
+                                      self.ledger.read_session_events(**coordinates)), before)
+
+    def test_a_revision_above_the_ledger_revision_or_not_an_integer_is_rejected(self):
+        for platform in self.PLATFORMS:
+            with self.subTest(platform=platform):
+                coordinates, first, revision = self.revision_before_a_later_input(platform, "invalid-revision")
+                before = self.ledger.read_session_state(**coordinates)
+                above = before["ledger_revision"] + 1
+                for value in (above, float(revision), str(revision), True):
+                    with self.subTest(revision=value), self.assertRaisesRegex(ValueError, "revision"):
+                        self.interpret(coordinates, first, expected_revision=value)
+                with self.assertRaisesRegex(SystemExit, "State revision changed"):
+                    self.read(coordinates, "--read-state", "--expected-revision", str(above))
+                self.assertEqual(self.ledger.read_session_state(**coordinates), before)
+
+    def earlier_release_state(self, platform, history):
+        """Record a first input, its interpretation and a later input; then remove the two fields that this release adds.
+
+        In the separate history, the response model's interpretation follows the first input in its own event. In the
+        combined history, an earlier release recorded the first input and its interpretation in one input event.
+        Return the coordinates, the first input's ID and the revision of the response model's last record.
+        """
+        if history == "separate":
+            coordinates, first, revision = self.revision_before_a_later_input(platform, history)
+        else:
+            coordinates = self.session(platform, history)
+            first = self.hook_input(coordinates, "first request")
+            revision = self.give_input_event_a_delta(coordinates, first, {"current_goal": "Answer the first request"})
+            self.hook_input(coordinates, "second request")
+        self.change_stored_state(coordinates, remove=("answered_input_event_id", "non_input_revision"))
+        return coordinates, first, revision
+
+    def test_the_first_write_to_an_earlier_release_state_stores_the_revision_of_its_last_model_record_for_the_check(self):
+        histories = [(platform, "separate") for platform in self.PLATFORMS] + [("codex", "combined")]
+        for platform, history in histories:
+            with self.subTest(platform=platform, history=history):
+                coordinates, first, revision = self.earlier_release_state(platform, history)
+                # Without a stored value, the check takes the revision of the response model's last record from the events.
+                self.read(coordinates, "--read-state", "--expected-revision", str(revision))
+                with self.assertRaisesRegex(SystemExit, "State revision changed"):
+                    self.read(coordinates, "--read-state", "--expected-revision", str(revision - 1))
+                # The first write, a hook's input record, stores that revision.
+                self.hook_input(coordinates, "third request")
+                self.assertEqual(self.stored_state(coordinates)["non_input_revision"], revision)
+                # A later check uses the stored value, not the events.
+                self.change_stored_state(coordinates, non_input_revision=revision + 1)
+                with self.assertRaisesRegex(SystemExit, "State revision changed"):
+                    self.read(coordinates, "--read-state", "--expected-revision", str(revision))
+                self.interpret(coordinates, first, expected_revision=revision + 1)
+                state = self.stored_state(coordinates)
+                self.assertEqual(state["answered_input_event_id"], first)
+                self.assertEqual(state["non_input_revision"], state["ledger_revision"])
 
 
 if __name__ == "__main__":

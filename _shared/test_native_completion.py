@@ -9,6 +9,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
+from completion_check_validator import validate_completion_text
 import ledger_access
 import native_completion
 import test_response_route as fixtures
@@ -578,10 +579,13 @@ class NativeCompletionTests(unittest.TestCase):
                 self.assertEqual(result['input_event_id'], self.fixture.event)
                 self.assertEqual(result['body_digest'], 'sha256:' + hashlib.sha256(text.encode()).hexdigest())
 
-    def test_stale_route_cannot_be_replaced_by_caller_policy_fields(self):
+    def test_route_stays_current_after_a_new_input_and_cannot_be_replaced_by_caller_policy_fields(self):
         self.fixture.intake('New current input')
         result = native_completion.assess_native_completion(self.source)
-        self.assertEqual(result['completion_route']['route_binding'], 'stale')
+        # The route answers the input that the response model named; a later input does not make it stale.
+        self.assertEqual((result['response_route']['status'], result['completion_route']['route_binding']),
+                         ('ready', 'current'))
+        self.assertEqual(result['input_event_id'], self.fixture.event)
         self.assertIsNone(result['body_issue'])
         with self.assertRaises(TypeError):
             native_completion.assess_native_completion(self.source, claim_report={'valid': True})
@@ -591,11 +595,17 @@ class NativeCompletionTests(unittest.TestCase):
         self.assertIsNotNone(result['body_issue'])
         self.assertEqual(result['context_status'], 'unavailable')
 
-    def test_missing_route_precedes_successive_control_field_repairs(self):
+    def test_route_stays_current_after_a_new_input_so_control_field_repairs_are_reported(self):
         self.fixture.intake('Is the release ready?')
-        result = native_completion.assess_native_completion(self.source, text='[partial-check]\n- scope: partial')
-        self.assertTrue(result['body_issue'].startswith('route-unavailable:'))
-        self.assertIn('task-router', result['body_issue'])
+        text = '[partial-check]\n- scope: partial'
+        result = native_completion.assess_native_completion(self.source, text=text)
+        self.assertEqual((result['response_route']['status'], result['completion_route']['route_binding']),
+                         ('ready', 'current'))
+        self.assertEqual(result['input_event_id'], self.fixture.event)
+        # With a current route, the malformed block gets its control-field repair instead of a route registration request.
+        self.assertIsNotNone(result['body_issue'])
+        self.assertEqual((result['body_issue'], result['repair_target']),
+                         (validate_completion_text(text), 'completion_metadata'))
 
     def test_missing_route_keeps_canonical_input_binding_without_inventing_selection(self):
         coords = dict(self.fixture.coords, session_id='unrouted')
@@ -607,6 +617,14 @@ class NativeCompletionTests(unittest.TestCase):
         self.assertEqual(result['input_event_id'], event)
         self.assertIsNone(result['response_route'])
         self.assertEqual(result['completion_route']['route_binding'], 'missing')
+
+    def test_missing_route_precedes_successive_control_field_repairs(self):
+        coords = dict(self.fixture.coords, session_id='unrouted')
+        fixtures.ledger.record_turn(**coords, raw_input='Is the release ready?', recording_path='hook')
+        source = dict(self.source, GHOST_ALICE_SESSION_ID='unrouted')
+        result = native_completion.assess_native_completion(source, text='[partial-check]\n- scope: partial')
+        self.assertTrue(result['body_issue'].startswith('route-unavailable:'))
+        self.assertIn('task-router', result['body_issue'])
 
 class NativeProofBindingTests(unittest.TestCase):
     def test_cli_records_complete_partial_response_without_echoing_original(self):
@@ -756,13 +774,14 @@ class NativeProofBindingTests(unittest.TestCase):
                 self.assertIsNone(self.assess(body)['body_issue'])
                 self.assertIsNotNone(self.assess(body + '\nThe entire task is complete.')['body_issue'])
 
-    def test_response_binding_keeps_sources_owner_and_current_contract_strict(self):
+    def test_response_binding_reports_a_changed_source_before_and_after_a_new_input(self):
         body = self.proof + '\n\nThe footer correction is verified.'
         self.review_response(body)
         self.owner.observation.write_text('Changed original observation')
         self.assertIn('source-changed', self.assess(body)['body_issue'])
         self.owner.fixture.intake('A new input without a route')
-        self.assertIsNotNone(self.assess(body)['body_issue'])
+        # The route still answers the reviewed input, so the changed source remains the issue.
+        self.assertIn('source-changed', self.assess(body)['body_issue'])
 
     def test_final_rejects_unsupported_or_changed_claim_after_review(self):
         self.review('unsupported')
