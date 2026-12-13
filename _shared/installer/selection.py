@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import installed_payload
 from installed_payload import inventory_destination, read_inventory
-from installer import addons, locations, report, runner, source
+from installer import addons, locations, report, runner
 from installer.runner import InstallerExit
 
 if TYPE_CHECKING:
@@ -84,6 +84,19 @@ def installed_core_selection(record: dict, record_path: Path | None = None) -> d
     """The recorded Core leaf names per host, independent of current adapter availability."""
     return {host: sorted(set(paths.values()))
             for host, paths in sorted(installed_core_targets(record, record_path).items())}
+
+
+def skills_to_reinstall(recorded: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Exclude retired Core names from reinstallation. Keep the original choices for the lock check."""
+    from retired_assets import RETIRED_SKILLS
+
+    selected = {}
+    for host, names in recorded.items():
+        current = [name for name in names if name not in RETIRED_SKILLS]
+        if names and not current:
+            raise ValueError(report.message('only_obsolete_skills', platform=host))
+        selected[host] = current
+    return selected
 
 
 def requested_skills(ctx: 'Context', platform: str) -> list[str]:
@@ -189,15 +202,6 @@ def has_managed_installs(skills_root: Path, platform: str, *, excluding: tuple[P
             if remains is not False:
                 return remains
     return False
-
-
-def cleanup_deprecated_installed_skills(ctx: "Context", skills_root: Path) -> bool:
-    """Let the retirement owner classify candidates and resume unfinished work."""
-    result = runner.run_tool("_shared/retired_assets.py",
-                             "--skills-root", str(skills_root), "--source-root", source.input_record()['root'],
-                             "--ghost-root", str(locations.record_root()), "--platform", ctx.platform,
-                             "--commands-root", str(locations.claude_commands_dir()), no_bytecode=True)
-    return result.ok
 
 
 def collect_targets(ctx: "Context", skills: list[str]) -> Collected:

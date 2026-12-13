@@ -62,6 +62,38 @@ class RetirementTests(unittest.TestCase):
     def works(self):
         return list((self.ghost / 'deprecated-skill-backups').glob('*/work.json'))
 
+    def test_batch_keeps_private_files_and_moves_only_the_managed_skill(self):
+        private = self.skills / 'session-intent-guard'
+        private.mkdir()
+        (private / 'SKILL.md').write_bytes(b'private')
+        managed = self.asset()
+        details = []
+        unfinished = retired_assets.retire_obsolete_skills_and_command(
+            skills_root=self.skills, source_root=self.source, ghost_root=self.ghost,
+            platform='codex', commands_root=None, write_detail=details.append)
+        self.assertEqual(unfinished, [])
+        self.assertEqual({Path(json.loads(line)['path']).name for line in details}, set(retired_assets.RETIRED_SKILLS))
+        self.assertEqual((private / 'SKILL.md').read_bytes(), b'private')
+        self.assertFalse(managed.exists())
+        receipt, = self.works()
+        self.assertEqual((receipt.parent / managed.name / 'SKILL.md').read_text(encoding='utf-8'), 'original\n')
+        self.release.assert_called_once_with(root=self.ghost, platform='codex',
+                                             destination=managed, kind='skill', provider='core')
+
+    def test_missing_skill_folder_does_not_skip_the_claude_command(self):
+        commands = self.root / 'platform/commands'
+        commands.mkdir(parents=True)
+        command = commands / 'jailbreak-detector.md'
+        command.write_bytes(b'@jailbreak-detector/SKILL.md\n\n$ARGUMENTS\n')
+        details = []
+        unfinished = retired_assets.retire_obsolete_skills_and_command(
+            skills_root=self.root / 'missing', source_root=self.source, ghost_root=self.ghost,
+            platform='claude', commands_root=commands, write_detail=details.append)
+        self.assertEqual(unfinished, [])
+        self.assertFalse(command.exists())
+        self.release.assert_called_once_with(root=self.ghost, platform='claude',
+                                             destination=command, kind='command', provider='core')
+
     def test_all_retired_names_use_ownership_and_release_current_records(self):
         for name in ('harness-security-scan', 'session-intent-guard', 'jailbreak-detector'):
             with self.subTest(name=name):
@@ -83,6 +115,57 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual((asset / 'mine.txt').read_text(), 'private\n')
         self.assertEqual(self.retire(self.skills / 'session-intent-guard')['action'], 'absent')
         self.release.assert_not_called()
+
+    def test_absent_skill_releases_only_this_hosts_recorded_core_target(self):
+        path = self.skills / 'jailbreak-detector'
+        manifest = self.ghost / 'install-state/codex.json'
+        manifest.parent.mkdir(parents=True)
+        target = dict(target_name=path.name, dest_path=str(path))
+        for row in (dict(target, addon_id='external'), dict(target, target_name='other')):
+            manifest.write_text(json.dumps(dict(platform='codex', targets=[row])))
+            self.retire(path)
+            self.release.assert_not_called()
+        manifest.write_text(json.dumps(dict(platform='codex', targets=[target])))
+        self.retire(path)
+        self.release.assert_called_once_with(root=self.ghost, platform='codex', destination=path,
+                                             kind='skill', provider='core')
+        self.assertEqual(self.works(), [])
+
+    def test_access_denied_is_not_evidence_of_a_deleted_skill(self):
+        path = self.skills / 'jailbreak-detector'
+        manifest = self.ghost / 'install-state/codex.json'
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps(dict(platform='codex', targets=[
+            dict(target_name=path.name, dest_path=str(path))])))
+        original = Path.lstat
+
+        def deny_one(entry):
+            if entry == path:
+                raise PermissionError('cannot inspect skill')
+            return original(entry)
+
+        with mock.patch.object(Path, 'lstat', deny_one):
+            unfinished = retired_assets.retire_obsolete_skills_and_command(
+                skills_root=self.skills, source_root=self.source, ghost_root=self.ghost,
+                platform='codex', commands_root=None, write_detail=lambda line: None)
+        failure, = unfinished
+        self.assertEqual(failure['errors'], ['cannot inspect skill'])
+        self.assertEqual(failure['platform'], 'codex')
+        self.assertIsNone(failure['source_exists'])
+        self.release.assert_not_called()
+
+    def test_only_the_payload_names_a_missing_skill(self):
+        import installed_payload
+        path = self.skills / 'jailbreak-detector'
+        target = dict(name=path.name, kind='skill', provider='core', used_by=['codex'])
+        for row in (dict(target, used_by=['claude']), dict(target, provider='addon:example'),
+                    dict(target, kind='command'), dict(target, name='other'), target):
+            with mock.patch.object(installed_payload, 'read', return_value={'targets': {path.as_posix(): row}}):
+                self.retire(path)
+                if row != target:
+                    self.release.assert_not_called()
+        self.release.assert_called_once_with(root=self.ghost, platform='codex', destination=path,
+                                             kind='skill', provider='core')
 
     def test_old_checkout_link_requires_recorded_source_and_preserves_link_string(self):
         old = self.root / 'old-checkout/jailbreak-detector'

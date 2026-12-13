@@ -409,6 +409,17 @@ class SuccessfulSourceVersionsTests(SourceCase):
         self.assertNotIn(str(self.repo), str(cause.exception))
         self.assertNotIn(locations.package_command(folder / 'core', 'update'), str(cause.exception))
 
+    def test_saved_package_excludes_obsolete_names_for_the_requested_host(self):
+        package = self.root / 'saved/core'
+        package.mkdir(parents=True)
+        (package.parent / 'version.json').write_text(json.dumps(
+            dict(status='successful', selections={})), encoding='utf-8')
+        installed = {'codex': ['jailbreak-detector'], 'claude': ['task-router', 'session-intent-guard']}
+        with mock.patch.object(source, 'saved_package', return_value=True):
+            selected = source.reinstall_selection(package, core=({}, installed), platform='claude')
+        self.assertEqual(selected, {'claude': ['task-router']})
+        self.assertEqual(installed['claude'], ['task-router', 'session-intent-guard'])
+
     def test_a_saved_package_reinstalls_the_installed_choices_and_those_of_its_own_unfinished_installation(self):
         root = self.versions.parent
         own, installed = {'claude': ['alpha'], 'codex': ['alpha', 'beta']}, {'codex': ['beta', 'gamma']}
