@@ -2,19 +2,11 @@
 
 [🇺🇸 English](../README.md) | [🇰🇷 한국어](./README.md)
 
-Ghost-ALICE OS의 사용자용 문서는 영어와 한국어로 제공합니다. 저장소의 기본 안내는 영어이며, 한국어 문서는 `docs/ko/` 아래에서 영어 문서와 같은 디렉터리 구조로 관리합니다.
-
-쌍을 이루는 문서는 상단의 언어 전환 줄로 오가실 수 있습니다. 전환 줄 형식은 [언어 정책](concepts/language-policy.md)에서 정합니다.
-
 ## 빠른 설치
 
-복제한 Core 저장소에서 다음 명령을 실행하시면 인스톨러가 사용 가능한 에이전트 플랫폼을 자동으로 감지하여 Core를 설치합니다.
+[Windows용 PowerShell 7.6 이상 또는 Linux·macOS·WSL 터미널에서 사용할 명령을 복사하세요.](./getting-started/installation.md#빠른-설치) 어느 폴더에서든 한 줄로 설치하거나 갱신할 수 있습니다.
 
-```bash
-bash install.sh
-```
-
-저장소 복제, 운영체제별 명령과 명시적인 플랫폼 선택은 [설치 안내](./getting-started/installation.md)를 확인해 주세요. 애드온은 자체 저장소나 로컬 경로에서 설치합니다. [애드온 설치](./getting-started/installation.md#애드온-설치)를 확인해 주세요.
+[애드온 설치](./getting-started/installation.md#애드온-설치) · [앱 하나만 선택하기](./getting-started/installation.md#플랫폼-하나만-설치)
 
 ## 시작 안내
 
@@ -24,6 +16,8 @@ bash install.sh
 4. 인스톨러 아키텍처는 [reference/installer-architecture.md](./reference/installer-architecture.md)를 확인해 주세요.
 5. 공개 질문은 [SUPPORT.md](https://github.com/AidALL/ghost-alice/blob/main/SUPPORT.md)와 GitHub Issues를 이용해 주세요.
 6. 비공개 취약점 보고는 [SECURITY.md](https://github.com/AidALL/ghost-alice/blob/main/SECURITY.md)의 안내를 따라 주세요.
+
+[언어 정책](concepts/language-policy.md)에서 영어·한국어 문서의 위치와 언어 전환 링크 형식을 확인할 수 있습니다.
 
 ## 문서 목록
 

@@ -28,7 +28,11 @@
 | 사용자 홈 경로 | 공백과 ASCII가 아닌 문자를 포함한 HOME 픽스처 지원 유지 | `scripts.tests.test_installer_asset_inventory`, 인스톨러 통합 테스트 |
 | PSScriptAnalyzer 선택 사항 | PSScriptAnalyzer는 선택 사항입니다. 모듈이 없으면 파서·정적 테스트가 최소 게이트입니다 | 로컬 전체 검증 |
 | 공개 안내 일치 | Claude 명령 래퍼의 대상 경로는 `skill-catalog/skills.json`과 일치해야 합니다. README는 필수 제목과 명령을, index.html은 저장소 루트 기준 링크를 유지해야 합니다 | `scripts/validate_public_surfaces.py`, `scripts/run_installer_compat_tests.py --group public-surface-contract` |
-| Ghost-ALICE 새 복제 설치 정책 | 공개 설치는 `AidALL/ghost-alice`를 새로 복제한 뒤 설치합니다. 인스톨러는 설치된 Claude 권한에서 관리 대상인 오래된 체크아웃 경로의 허용 규칙과 더 이상 설치하지 않는 스킬의 `Skill(<name>)` 권한만 삭제합니다. | `_shared.test_install_hooks.TestInstallHook`, `_shared.test_installed_hook_cleanup` |
+| Ghost-ALICE 새 복제 설치 정책 | `AidALL/ghost-alice`를 새로 복제하고 설치 명령을 실행하면 원격 `refs/heads/main`에서 Core를 내려받습니다. 릴리스 압축을 푼 폴더나 태그를 체크아웃한 폴더에서 `--local-source`를 지정하면 해당 폴더의 파일을 설치합니다. 설치된 관리 명령의 `update`는 원격 `main`을 내려받습니다. | `scripts.tests.test_installer_version_handoff`, `_shared.test_installer_source` |
+| v0.5.1에서 업그레이드 | 로컬 `main` 체크아웃을 릴리스 커밋으로 fast-forward한 뒤 그 인스톨러를 실행하면 감지된 두 호스트의 Core를 갱신하고 설치한 커밋을 기록하며, 설치와 무관한 호스트 설정을 보존합니다. | `scripts.tests.test_installer_version_handoff.OfficialReleaseUpgradeTests` |
+| Windows 스킬 정션 갱신 및 재시도 | 인스톨러는 스킬 정션을 복사본으로 교체할 때 원본 파일과 다른 호스트가 아직 사용하는 정션을 보존합니다. v0.6.0에서 정션 정리가 실패했다면 현재 인스톨러는 사용이 끝난 정션의 정리를 다시 시도합니다. 사용자가 체크아웃에 보관한 작업 기록의 이동에 동의하면 이동한 원장에서 같은 입력 ID를 조회할 수 있습니다. | `scripts.tests.test_installer_version_handoff.DirectoryLinkUpgradeTests`, `_shared.test_install_transaction_publish.DirectoryLinkCleanupTests` |
+| 제공이 끝난 스킬 정리 | 사용자가 스킬 폴더를 이미 삭제했고 진행 중인 이동이 없으면 인스톨러가 해당 호스트의 설치 기록만 정리합니다. 백업 폴더로 옮긴 뒤 중단됐다면 인스톨러가 백업을 확인하고 정리를 이어갑니다. 백업이 달라졌다면 파일을 보존하고 종료 코드 1을 반환합니다. | `scripts.tests.test_installer_default_auto.RetiredSkillUpgradeTests` |
+| 설치된 Claude 권한 | 인스톨러는 관리 대상인 오래된 체크아웃 경로의 허용 규칙과 더 이상 설치하지 않는 스킬의 `Skill(<name>)` 권한만 삭제합니다. | `_shared.test_install_hooks.TestInstallHook`, `_shared.test_installed_hook_cleanup` |
 | 에이전트 표시 프로필 | 기본값, 허용 값, `--visibility` 옵션과 `--agent-visibility` 별칭은 [에이전트 표시 프로필](../getting-started/installation.md#에이전트-표시-프로필) 절에 있습니다. 네이티브 래퍼의 호환 별칭은 구현 테스트가 계속 검증합니다. 프로필은 생성된 훅 명령 계약을 변경하지 않습니다. | `_shared.test_runtime_config`, `_shared.test_hook_profile_gate`, `_shared.test_install_hooks`, `scripts.tests.test_install_status_contract` |
 | 에이전트 표시 런타임 명령 | 플랫폼별 명령은 [플랫폼별 슬래시 명령](../getting-started/installation.md#플랫폼별-슬래시-명령) 절에 있습니다. 문서는 `/visibility`를 Codex 명령으로 안내하면 안 됩니다 | `scripts.tests.test_install_status_contract` |
 
@@ -77,6 +81,7 @@ Core 코드의 Stop 스크립트는 [훅 호출](../../../architecture_ko.md#훅
 | Linux bash | `install.sh --platform codex --skip-source-health task-router` 픽스처 | `scripts.tests.test_install_preflight_quarantine` |
 | WSL | Linux bash와 동일하며 Windows 경로 경계 점검 포함 | 수동 또는 Windows CI |
 | Git Bash | `copy-fallback` 설치 방식, `~/.codex/hooks.json`을 통한 Codex 훅 설정, UTF-8 로케일과 Python UTF-8 모드 강제 | 런타임 감지와 Codex 훅 설정 테스트 |
+| Windows 갱신 명령 | 갱신 중에 `ghost-alice.cmd`가 교체돼도 실행 중인 명령은 PowerShell이 반환한 종료 코드를 호출자에게 전달합니다. 교체된 파일의 줄바꿈 형식이 달라도 PowerShell을 다시 실행하지 않습니다. | `scripts.tests.test_thin_shells.ThinInstallCmdTests` |
 | Windows 네이티브 Codex 훅 점검 | 네이티브 Windows Codex 인스톨러 명령 `.\install.cmd --platform codex`가 Codex 부트스트랩, `hooks.json`, 훅을 활성화한 `config.toml`을 작성하고, 실환경 점검이 훅 호출의 입력·출력을 관찰합니다 | `scripts.tests.test_install_status_contract`, `docs/ko/policies/live-smoke-regression.md` |
 | Windows 표시 설정 점검 | 네이티브 래퍼가 표시 설정 인수를 `_shared/install_hooks.py --visibility`까지 전달합니다. 호환용 표시 설정 별칭도 계속 허용하며, status는 훅 상태와 런타임 프로필을 따로 출력합니다 | `scripts.tests.test_install_status_contract`, Windows PowerShell/CMD 실환경 점검 |
 | Windows PowerShell 5.1 | 지원하지 않습니다. `install.ps1`은 UTF-8 BOM과 Windows PowerShell 5.1 문법(`PSUseCompatibleSyntax`, 대상 5.1)을 유지해 5.1에서도 첫 문장까지 실행됩니다. 그 문장이 `PowerShell 7.6 or newer is required`와 `winget install --id Microsoft.PowerShell --exact`를 출력하고 종료 코드 1로 끝냅니다 | `scripts.tests.test_thin_shells`, `scripts.tests.test_install_ps1_encoding`, `scripts.tests.test_powershell_static_analysis` |

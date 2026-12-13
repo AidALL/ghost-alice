@@ -2,18 +2,37 @@
 
 [🇺🇸 English](../../getting-started/installation.md) | [🇰🇷 한국어](./installation.md)
 
-이 문서는 Ghost-ALICE OS의 설치, 업데이트, 상태 점검과 복구 명령을 안내합니다. 운영체제별 기본 실행 명령에서도 같은 긴 옵션 이름을 사용합니다.
+## 빠른 설치
 
-- macOS, Linux, WSL, Git Bash: `bash install.sh ...`
-- Windows 명령 프롬프트 또는 PowerShell에서 체크아웃의 인스톨러 실행: `.\install.cmd ...`. 아래 `cmd` 예시는 명령 프롬프트용입니다.
+작업을 저장하세요. Windows에서는 시작 메뉴에서 **PowerShell 7**을, Linux와 macOS에서는 **터미널**을 여세요. WSL을 쓰면 Linux 배포판을 여세요.
 
-Windows에서는 `install.cmd`가 기본 래퍼를 통해 인스톨러를 실행합니다. Python 3.11 이상을 요구하고 콘솔을 UTF-8로 설정하며 `-NoProfile -ExecutionPolicy Bypass`를 사용합니다. PowerShell 실행 정책으로 인한 차단을 처리하되 사용자나 컴퓨터의 실행 정책은 변경하지 않습니다.
+[Git](https://git-scm.com/downloads)을 먼저 설치하세요. Windows에서는 [PowerShell 7.6 이상](https://learn.microsoft.com/ko-kr/powershell/scripting/install/installing-powershell-on-windows)도 필요합니다.
 
-Windows 인스톨러에는 PowerShell 7.6 이상이 필요합니다. Windows PowerShell 5.1은 지원하지 않습니다. 더 낮은 PowerShell에서는 인스톨러가 요구 사항을 출력하고 멈춥니다. `winget install --id Microsoft.PowerShell --exact`로 PowerShell을 설치한 뒤 `.\install.cmd`를 다시 실행해 주세요.
+어느 폴더에서든 내 운영체제의 명령을 복사해 붙여넣고 Enter를 누르세요.
+
+### Windows · PowerShell
+
+```text
+if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { & "$HOME/ghost-alice/install.cmd" } }
+```
+
+### Linux · macOS · WSL — 터미널
+
+```bash
+if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
+```
+
+인스톨러는 `main`에서 최신 파일을 받아 Claude Code와 Codex 중 설치된 앱에 Ghost-ALICE를 설치합니다. 이미 설치했다면 각 앱에서 선택한 Core 스킬 중 지금도 제공하는 스킬을 갱신합니다.
+
+앱 종료 질문이 나오면 목록을 확인하고 종료에 동의할 때만 `y`와 Enter를 누르세요. 설치가 끝나면 앱을 다시 여세요.
+
+[설치가 멈췄을 때](#설치가-멈췄을-때) · [앱 종료 질문과 답변](#설치-전-프로그램-종료)
 
 ## 목차
 
 - [빠른 설치](#빠른-설치)
+- [설치가 멈췄을 때](#설치가-멈췄을-때)
+- [저장소 폴더나 릴리스 압축 파일에서 설치하기](#저장소-폴더나-릴리스-압축-파일에서-설치하기)
 - [설치 전 프로그램 종료](#설치-전-프로그램-종료)
 - [애드온 설치](#애드온-설치)
 - [플랫폼 하나만 설치](#플랫폼-하나만-설치)
@@ -25,29 +44,31 @@ Windows 인스톨러에는 PowerShell 7.6 이상이 필요합니다. Windows Pow
 - [제거](#제거)
 - [문제 해결](#문제-해결)
 
-## 빠른 설치
+## 설치가 멈췄을 때
 
-macOS, Linux, WSL, Git Bash:
+Git이 `already exists`라고 표시하면 홈 폴더에 `ghost-alice` 폴더가 이미 있습니다. 위 명령이 폴더를 만든 뒤 첫 설치가 중단됐다면, 이전 설치가 끝난 것을 확인하고 아래에서 내 운영체제의 명령을 한 번 실행하세요. 누가 만든 폴더인지 모르면 그 안의 파일을 실행하거나 삭제하지 마세요.
 
-```bash
-git clone https://github.com/AidALL/ghost-alice.git ~/ghost-alice
-cd ~/ghost-alice
-bash install.sh
-```
+- Windows용 PowerShell 7에서 `& "$HOME/ghost-alice/install.cmd"`를 실행하세요.
+- Linux, macOS, WSL 터미널에서 `bash "$HOME/ghost-alice/install.sh"`를 실행하세요.
 
-Windows Command Prompt:
+이전에 앱이나 스킬을 따로 선택했다면 [업데이트 안내](#업데이트)를 참고하세요. 스킬을 백업한 뒤 설치가 멈췄다면 [오류별 복구 방법](./troubleshooting.md#스킬-백업-뒤-설치-중단)을 확인하세요.
 
-```cmd
-git clone https://github.com/AidALL/ghost-alice.git %USERPROFILE%\ghost-alice
-cd %USERPROFILE%\ghost-alice
-.\install.cmd
-```
+## 저장소 폴더나 릴리스 압축 파일에서 설치하기
 
-`bash install.sh`와 `.\install.cmd`는 원격 Git 브랜치 `refs/heads/main`에서 Core를 내려받고 그 릴리스를 시작합니다. 내려받은 릴리스는 감지한 에이전트 플랫폼에 자신을 설치합니다. 인스톨러는 체크아웃의 `origin`을 사용하고, 원격 저장소 설정이 없으면 Ghost-ALICE GitHub 저장소를 사용합니다. 개발 체크아웃에 있는 파일이나 보관본의 정확한 버전을 설치하려면 해당 폴더의 설치 명령에 `--local-source`를 붙입니다. 이후 `update`는 다시 원격 `main`을 받습니다. 아래 옵션으로 특정 플랫폼을 선택하거나 설치를 개별적으로 관리하실 수 있습니다.
+- macOS, Linux, WSL, Git Bash: `bash install.sh ...`
+- Windows 명령 프롬프트 또는 PowerShell에서 체크아웃의 인스톨러 실행: `.\install.cmd ...`. 아래 `cmd` 예시는 명령 프롬프트용입니다.
+
+Windows에서는 `install.cmd`가 기본 래퍼를 통해 인스톨러를 실행합니다. Python 3.11 이상을 요구하고 콘솔을 UTF-8로 설정하며 `-NoProfile -ExecutionPolicy Bypass`를 사용합니다. PowerShell 실행 정책으로 인한 차단을 처리하되 사용자나 컴퓨터의 실행 정책은 변경하지 않습니다.
+
+Windows 인스톨러에는 PowerShell 7.6 이상이 필요합니다. Windows PowerShell 5.1은 지원하지 않습니다. 더 낮은 PowerShell에서는 인스톨러가 요구 사항을 출력하고 멈춥니다. `winget install --id Microsoft.PowerShell --exact`로 PowerShell을 설치한 뒤 `.\install.cmd`를 다시 실행해 주세요.
+
+`bash install.sh`와 `.\install.cmd`는 원격 Git 브랜치 `refs/heads/main`에서 Core를 내려받고 감지한 에이전트 플랫폼에 설치할 인스톨러를 시작합니다. 인스톨러는 체크아웃의 `origin`을 사용하고, 원격 저장소 설정이 없으면 Ghost-ALICE GitHub 저장소를 사용합니다.
+
+v0.6.2를 그대로 설치하려면 [v0.6.2 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.2)에서 소스 압축 파일을 받아 풀거나 해당 Git 태그를 체크아웃해 주세요. 그 폴더에서 `bash install.sh --local-source`를, Windows에서는 `.\install.cmd --local-source`를 실행해 주세요. 개발 체크아웃이나 보관된 패키지에서도 같은 옵션으로 해당 폴더의 파일을 설치할 수 있습니다. 이후 `update`는 원격 `main`을 내려받습니다.
 
 설치가 성공하면 `~/.ghost-alice/bin/ghost-alice`(Windows: `%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd`)로 상태 확인·갱신·제거를 실행할 수 있습니다. 설치를 완료하지 못하면, 표시된 오류에 다른 명령이 안내되어 있을 때는 그 명령을 실행해 주세요. 안내된 명령이 없으면 표시된 원인을 해결한 뒤 같은 명령을 다시 실행해 주세요. 이 인스톨러가 배치한 Core 스킬과 런타임·관리 명령은 개발 clone의 실행 파일에 의존하지 않습니다. 인스톨러는 Python 3.11+·Git·Node.js가 없을 때 자동 설치를 시도하며, 첫 프로그램 설치 전에 패키지 관리자의 자동 동의 인자 의미를 안내합니다.
 
-구형 설치를 업그레이드할 때는 clone을 삭제하기 전에 설치된 각 호스트의 기존 Core 스킬을 모두 갱신해 주세요. 일부 스킬만 선택하면 인스톨러는 나머지를 변경하지 않습니다. 구형 Claude 스킬의 링크는 clone을 계속 가리킬 수 있고, 구형 스킬의 지시문도 clone의 정책 파일을 계속 참조할 수 있습니다. 새 인스톨러에 기존 스킬 이름을 모두 지정하거나, 아래의 고정 `update` 명령으로 기존 설치 선택을 유지하면서 갱신해 주세요. 기존 작업 기록도 그 폴더 안에 있다면 폴더를 이동하거나 삭제하기 전에 [기존 작업 기록 옮기기](#기존-작업-기록-옮기기)를 완료해 주세요.
+구형 설치를 업그레이드할 때는 clone을 삭제하기 전에 설치된 각 호스트의 기존 Core 스킬을 모두 갱신해 주세요. 일부 스킬만 선택하면 인스톨러는 나머지를 변경하지 않습니다. 구형 Claude 스킬의 링크는 clone을 계속 가리킬 수 있고, 구형 스킬의 지시문도 clone의 정책 파일을 계속 참조할 수 있습니다. 새 인스톨러에 기존 스킬 중 현재도 제공하는 스킬 이름을 지정하거나, [업데이트](#업데이트) 명령으로 해당 스킬을 갱신해 주세요. 기존 작업 기록도 그 폴더 안에 있다면 폴더를 이동하거나 삭제하기 전에 [기존 작업 기록 옮기기](#기존-작업-기록-옮기기)를 완료해 주세요.
 
 이전 인스톨러는 자신의 설치 요청으로 이 릴리스를 시작할 수 있습니다. 그러면 이 릴리스는 설치된 파일이나 설치 기록을 변경하기 전에 설치를 종료 코드 1로 중단하고, 실행할 명령으로 `~/.ghost-alice/versions/` 아래에 보관된 패키지의 `install.sh`(Windows: `install.cmd`)를 표시합니다. 터미널에서 그 명령을 실행해 주세요. 그 명령은 원격 `main`을 내려받아 현재 설치된 Core 선택을 다시 설치하고, 기록된 설치 원본을 유지합니다. 설치된 Core 스킬이 없으면 중단된 명령이 저장한 선택을 설치합니다. 중단된 명령에 호스트나 스킬을 지정했으면 같은 `--platform` 옵션과 스킬 이름을 덧붙여 주세요. 이전 인스톨러는 이 안내 뒤에 자신의 실패 문구를 출력합니다. 업데이트가 이 안내를 표시하지 않고 완료되면 다른 명령을 실행하지 않아도 됩니다. Git이 아직 체크아웃의 `hooks` 폴더에 있는 훅을 실행하면 pull 뒤에 설치되지 않으므로, `bash install.sh` 또는 `.\install.cmd`를 한 번 실행해 주세요.
 
@@ -120,7 +141,13 @@ Doctor는 Core 정보 항목 `native-intake-waits`, `native-intake-failures`, `h
 
 ## 업데이트
 
+Windows에서 인스톨러가 옛 스킬 정션을 삭제하다가 `Cannot call rmtree on a symbolic link` 오류로 멈췄다면, 처음 설치에 사용한 `main` 체크아웃에서 `git pull --ff-only`를 실행해 주세요. Git이 오류 없이 끝나면 기존에 사용한 호스트와 스킬 옵션을 붙여 `.\install.cmd`를 실행해 주세요. 인스톨러가 이전 설치 작업의 트랜잭션 기록을 읽고 정션 정리를 다시 시도합니다. 재시도할 때까지 롤백 폴더와 원본 체크아웃을 그대로 두세요.
+
+설치본에 `ghost-alice` 관리 명령이 없으면 릴리스 원격 저장소의 `main`을 추적하는 로컬 `main` 체크아웃에서 `git pull --ff-only`를 실행해 주세요. pull이 성공하면 `bash install.sh`를, Windows에서는 `.\install.cmd`를 실행해 주세요. 인스톨러가 원격 `main`에서 Core를 받아 설치하고 관리 명령을 만듭니다. 호스트나 스킬을 개별 선택해 설치했다면 인스톨러에 해당 호스트나 스킬을 지정해 주세요.
+
 설치한 Ghost-ALICE만 갱신하려면 어느 폴더에서든 아래 명령을 실행해 주세요. 설치된 관리 명령은 설치 기록에 적힌 원격 저장소에서 `main`을 내려받습니다. 그 릴리스의 인스톨러는 각 호스트에 이미 설치된 Core 스킬을 갱신합니다. 로컬 저장소가 없어도 실행할 수 있으며, 기존 애드온과 로컬 저장소 파일은 그대로 둡니다.
+
+인스톨러는 갱신이나 보관본 재설치를 위해 이전 설치 목록을 읽을 때 `jailbreak-detector`처럼 제공이 끝난 Core 스킬을 설치 대상에서 뺍니다. 한 호스트에 제공이 끝난 스킬만 있으면 인스톨러는 설치를 변경하기 전에 해당 호스트를 표시하고 멈춥니다. `--platform`으로 그 호스트를 지정하고 현재 제공하는 스킬 중 설치할 이름을 적어 주세요. 이전 설치가 스킬을 옮긴 뒤 멈췄다면 [스킬 백업 뒤 설치 중단](./troubleshooting.md#스킬-백업-뒤-설치-중단)을 참고해 주세요.
 
 ```bash
 ~/.ghost-alice/bin/ghost-alice update

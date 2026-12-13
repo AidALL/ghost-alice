@@ -17,9 +17,9 @@ class InstallCmdWrapperTest(unittest.TestCase):
     def test_cmd_wrapper_delegates_to_install_ps1_without_native_hook_logic(self) -> None:
         install_cmd = INSTALL_CMD.read_text(encoding="utf-8")
 
-        self.assertIn('set "PS1=%~dpn0.ps1"', install_cmd)
-        self.assertIn('pwsh.exe -NoProfile -ExecutionPolicy Bypass -File "%PS1%" %*', install_cmd)
-        self.assertIn('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PS1%" %*', install_cmd)
+        self.assertIn('set "PS=pwsh.exe"', install_cmd)
+        self.assertIn('where pwsh.exe >nul 2>nul || set "PS=powershell.exe"', install_cmd)
+        self.assertIn('%PS% -NoProfile -ExecutionPolicy Bypass -File "%~dpn0.ps1" %* & call exit /b %%ERRORLEVEL%%', install_cmd)
         self.assertNotIn("Set-ExecutionPolicy", install_cmd)
         self.assertNotIn("install_hooks.py", install_cmd)
         self.assertNotIn("Node.js fallback", install_cmd)
@@ -31,7 +31,7 @@ class InstallCmdWrapperTest(unittest.TestCase):
         self.assertIn("chcp 65001", install_cmd)
         self.assertIn('set "PYTHONUTF8=1"', install_cmd)
         self.assertIn('set "PYTHONIOENCODING=utf-8"', install_cmd)
-        self.assertIn("-File \"%PS1%\" %*", install_cmd)
+        self.assertIn('-File "%~dpn0.ps1" %*', install_cmd)
 
     def test_detailed_guide_documents_windows_native_wrapper_for_python_contract(self) -> None:
         guide = INSTALLATION_DOC.read_text(encoding="utf-8")

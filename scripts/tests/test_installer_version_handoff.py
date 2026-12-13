@@ -4,20 +4,155 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / '_shared'))
-from installer_testing import checkout_copy, inject_installer_python, installer_env, run_pty
+from installer_testing import checkout_copy, inject_installer_python, installer_env, run_pty, select_windows_installer_python
+import content_digest
 import install_transaction
 import installed_payload
 from installer.selection import ALL_SKILLS, installed_core_selection, leaf_names
 
 # The installer of this commit starts a newer package from its own process for a plain install and the hook.
 EARLIER_COMMIT = (Path(__file__).parent / '_fixtures/earlier-installer-commit.txt').read_text().strip()
+
+
+class DirectoryLinkUpgradeTests(unittest.TestCase):
+    """Upgrade the reporter's installer against a local main and inspect both ends of its skill link."""
+
+    def setUp(self):
+        candidate_source = checkout_copy(self)
+        fixture = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.home, self.repo, self.remote = fixture / 'home', fixture / 'checkout', fixture / 'release'
+        (self.home / '.claude').mkdir(parents=True)
+        self.repo.mkdir()
+        self.env = installer_env(self.home)
+        self.env.update(GIT_ALLOW_PROTOCOL='file', GHOST_ALICE_INSTALL_LOCALE='en')
+        self.entry = ['cmd.exe', '/d', '/c', 'install.cmd'] if os.name == 'nt' else ['bash', './install.sh']
+        if os.name == 'nt':
+            # CI runners can create symlinks. Reproduce error 1314 so the old installer itself creates a junction.
+            select_windows_installer_python(self, self.env, '''
+import ctypes
+if os.environ.get('DENY_DIRECTORY_SYMLINK') == '1':
+    native_symlink = os.symlink
+    def symlink(src, dst, target_is_directory=False, **kwargs):
+        if target_is_directory:
+            raise ctypes.WinError(1314)
+        return native_symlink(src, dst, target_is_directory, **kwargs)
+    os.symlink = symlink
+''')
+        # Use the candidate's Git objects only. Git creates both indexes and writes all worktree
+        # bytes in the same isolated environment that the installer will use to clone its release.
+        self.command('git', 'clone', '--quiet', '--branch', 'main', str(candidate_source), str(self.remote))
+        self.command('git', 'clone', '--quiet', '--no-checkout', str(self.remote), str(self.repo))
+        old = (ROOT / 'scripts/tests/_fixtures/junction-installer-commit.txt').read_text().strip()
+        self.git(self.repo, 'fetch', '--no-tags', '--depth=1', str(ROOT), old)
+        self.git(self.repo, 'switch', '--detach', old)
+        self.ledger = self.repo / '.tmp/session-intent'
+        self.ledger.mkdir(parents=True, exist_ok=True)
+        self.ledger_cli = [sys.executable, 'session-intent-analyzer/scripts/session_intent_ledger.py',
+                           '--platform', 'claude', '--session-id', 'issue-177-upgrade']
+        self.command(*self.ledger_cli, '--root', str(self.ledger), '--input', 'previous work')
+        self.input_id = json.loads(self.command(*self.ledger_cli, '--root', str(self.ledger),
+                                                '--read-intent'))['input_event_id']
+        self.assertTrue(self.input_id)
+        self.command(*self.entry, '--platform', 'claude', 'task-router',
+                     DENY_DIRECTORY_SYMLINK='1', GHOST_ALICE_SESSION_INTENT_ROOT=str(self.ledger))
+        self.skill = self.home / '.claude/skills/task-router'
+        if os.name == 'nt':
+            self.assertEqual(self.skill.lstat().st_reparse_tag, stat.IO_REPARSE_TAG_MOUNT_POINT)
+        else:
+            self.assertTrue(self.skill.is_symlink())
+        self.source_skill = self.skill.resolve(strict=True)
+        self.ghost = self.home / '.ghost-alice'
+        self.candidate = self.git(self.remote, 'rev-parse', 'main')
+
+    def command(self, *args, code=0, **env):
+        result = subprocess.run(args, cwd=self.repo, env={**self.env, **env}, stdin=subprocess.DEVNULL,
+                                capture_output=True, encoding='utf-8', errors='replace', timeout=180)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result.stdout.strip()
+
+    def git(self, root, *args):
+        return self.command('git', '-C', str(root), *args)
+
+    def upgrade_and_check(self):
+        self.git(self.repo, 'switch', 'main')
+        source_file = self.source_skill / 'SKILL.md'
+        before = source_file.read_bytes()
+        question = 'Move your existing work records to the new location? [Y/n]'
+        if os.name == 'nt':
+            from winpty import PtyProcess
+            process = PtyProcess.spawn(self.entry, cwd=str(self.repo), env=self.env, dimensions=(60, 240))
+            output = ''
+            answered = False
+            try:
+                process.fileobj.settimeout(180)
+                while True:
+                    try:
+                        output += process.read()
+                    except EOFError:
+                        break
+                    except TimeoutError:
+                        self.fail(f'Windows installer stopped producing terminal output:\n{output}')
+                    if not answered and question in output:
+                        process.write('y\r')
+                        answered = True
+            finally:
+                process.close(force=True)
+            self.assertEqual(process.exitstatus, 0, output)
+            self.assertTrue(answered, output)
+        else:
+            code, output = run_pty(self.entry, cwd=self.repo, env=self.env, responses=[(question, 'y\n')])
+            self.assertEqual(code, 0, output)
+        self.assertFalse(self.ledger.exists(), output)
+        moved = json.loads(self.command(*self.ledger_cli, '--root', str(self.ghost / 'session-intent'), '--read-intent'))
+        self.assertEqual(moved['input_event_id'], self.input_id)
+        self.command(*self.entry)
+        self.assertEqual(installed_payload.read(self.ghost)['source']['commit'], self.candidate)
+        self.assertEqual((self.skill / 'SKILL.md').read_bytes(), (self.remote / 'task-router/SKILL.md').read_bytes())
+        self.assertFalse(os.path.samefile(self.skill, self.source_skill))
+        self.assertEqual(source_file.read_bytes(), before)
+        self.assertFalse(list((self.ghost / 'rollbacks').glob('*/rollback-task-router-*')))
+
+    def test_plain_install_replaces_the_legacy_link_and_moves_work_records(self):
+        self.upgrade_and_check()
+
+    def test_retry_after_v0_6_0_left_a_completed_transaction(self):
+        release = '737ec399d65e11eb10cfd315d3f60ba3d1eb7237'
+        for root in (self.repo, self.remote):
+            self.git(root, 'fetch', '--no-tags', '--depth=1', str(ROOT), release)
+        self.git(self.repo, 'switch', '--detach', release)
+        self.git(self.remote, 'reset', '--hard', release)
+        if os.name != 'nt':
+            # POSIX symlinks normally clean up successfully. Stop v0.6.0 at the equivalent removal.
+            inject_installer_python(self.env, '''
+if os.environ.get('FAIL_OLD_LINK_REMOVAL'):
+    unlink = Path.unlink
+    def fail_old_link(path, *args, **kwargs):
+        if path.name.startswith('rollback-task-router-') and path.is_symlink():
+            raise PermissionError('fixture: cannot remove old skill link')
+        return unlink(path, *args, **kwargs)
+    Path.unlink = fail_old_link
+''')
+        self.command(*self.entry, code=1, FAIL_OLD_LINK_REMOVAL='1')
+        self.assertFalse(os.path.samefile(self.skill, self.source_skill))
+        saved = list((self.ghost / 'rollbacks').glob('*/rollback-task-router-*'))
+        self.assertTrue(saved)
+        for path in saved:
+            if os.name == 'nt':
+                self.assertEqual(path.lstat().st_reparse_tag, stat.IO_REPARSE_TAG_MOUNT_POINT)
+            else:
+                self.assertTrue(path.is_symlink())
+            self.assertEqual(json.loads((path.parent / 'journal.json').read_bytes())['phase'], 'done')
+        self.git(self.remote, 'reset', '--hard', self.candidate)
+        self.upgrade_and_check()
 
 
 @unittest.skipUnless(os.name == 'posix' and shutil.which('bash'), 'requires the POSIX installer')
@@ -306,6 +441,69 @@ class OlderReleaseTests(HandoffCase):
         before = self.installation()
         stopped(['update'])
         self.assert_unchanged(before)
+
+
+class OfficialReleaseUpgradeTests(HandoffCase):
+    """In a shallow clone, fetch the fixture with `git fetch --depth=1 origin tag v0.5.1`."""
+
+    @unittest.skipUnless(shutil.which('node'), 'the full release installation requires Node.js')
+    def test_plain_install_after_pulling_main_from_v0_5_1(self):
+        # Publish the candidate working tree as the next commit even when CI has a shallow checkout.
+        self.env['GIT_ALLOW_PROTOCOL'] = 'file'
+        tag = 'v0.5.1'
+        self.assertEqual(self.git('tag', '--list', tag, root=ROOT), tag,
+                         f'Fetch the official upgrade fixture with: git fetch --depth=1 origin tag {tag}')
+        self.git('fetch', '--no-tags', '--depth=1', str(ROOT), 'tag', tag, root=self.remote)
+        previous = self.git('rev-parse', f'{tag}^{{commit}}', root=self.remote)
+        self.assertEqual(previous, '400621d7a8e3559120efba537dbb8afb247cb8c4')
+        candidate = self.git('commit-tree', 'main^{tree}', '-p', previous, '-m', 'Release candidate', root=self.remote)
+        self.git('reset', '--hard', previous, root=self.remote)
+        self.git('remote', 'set-url', 'origin', str(self.remote))
+        self.git('fetch', '--depth=1', 'origin', '+refs/heads/main:refs/remotes/origin/main')
+        self.git('switch', '-C', 'main', '--track', 'origin/main')
+        self.assertEqual(self.git('rev-parse', 'HEAD'), previous)
+
+        (self.home / '.codex').mkdir()
+        claude_settings = self.home / '.claude/settings.json'
+        codex_config = self.home / '.codex/config.toml'
+        claude_settings.write_text('{"permissions":{"deny":["Bash(example)"]}}')
+        codex_config.write_text('model = "user-selected-model"\n')
+        self.shell(self.entry)
+        skill = Path('task-router/SKILL.md')
+        hosts = (self.home / '.claude/skills', self.home / '.agents/skills')
+        previous_skill = (self.repo / skill).read_bytes()
+        for folder in hosts:
+            self.assertEqual((folder / skill).read_bytes(), previous_skill)
+        backups = list((self.ghost / 'install-rollbacks').glob('rollback-_shared-*'))
+        self.assertEqual(len(backups), 1, backups)
+        backup = backups[0]
+        self.assertFalse((backup / content_digest.MARKER_FILENAME).exists())
+        self.assertEqual((backup / 'encoding_guard.py').read_bytes(),
+                         (self.repo / '_shared/encoding_guard.py').read_bytes())
+        original = content_digest.state(backup, include_generated=True)
+
+        self.git('reset', '--hard', candidate, root=self.remote)
+        self.git('pull', '--ff-only')
+        self.assertEqual(self.git('rev-parse', 'HEAD'), candidate)
+        self.shell(self.entry)
+        self.assertEqual(content_digest.state(backup, include_generated=True), original)
+        record = installed_payload.read(self.ghost)
+        self.assertEqual(record['source']['commit'], candidate)
+        self.assertEqual(installed_core_selection(record), {host: leaf_names(ALL_SKILLS) for host in ('claude', 'codex')})
+        candidate_skill = (self.repo / skill).read_bytes()
+        self.assertNotEqual(candidate_skill, previous_skill)
+        for folder in hosts:
+            self.assertEqual((folder / skill).read_bytes(), candidate_skill)
+        claude = json.loads(claude_settings.read_text())
+        codex = json.loads((self.home / '.codex/hooks.json').read_text())
+        for settings in (claude, codex):
+            self.assertIn('[hook-runner:session-receipt]', json.dumps(settings['hooks']['SessionStart']))
+        self.assertIn('Bash(example)', claude['permissions']['deny'])
+        config = tomllib.loads(codex_config.read_text())
+        self.assertEqual(config['model'], 'user-selected-model')
+        self.assertTrue(config['features']['hooks'])
+        self.shell([*self.command, 'update'])
+        self.assertEqual(content_digest.state(backup, include_generated=True), original)
 
 
 class EarlierInstallerTests(HandoffCase):

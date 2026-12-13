@@ -111,6 +111,34 @@ def _display_language() -> str:
 
 # Each pair is English, Korean. Callers supply observed facts and choose the message.
 _MESSAGES = {
+    'retirement_incomplete': (
+        'Ghost-ALICE could not finish removing {path} from the {platform} installation ({reason}).',
+        'Ghost-ALICE가 {platform}에서 {path} 제거를 완료하지 못했습니다({reason}).',
+    ),
+    'retirement-content-changed': (
+        'The file contents differ from those recorded before the move. Compare both paths before retrying.',
+        '파일 내용이 이동 전에 기록한 내용과 다릅니다. 다시 실행하기 전에 두 경로를 대조해 주세요.'),
+    'retirement-path-collision': (
+        'Both the original and backup paths contain files. The installer kept both copies.',
+        '원래 경로와 백업 경로에 모두 파일이 있어 인스톨러가 양쪽 파일을 보존했습니다.'),
+    'retirement-entry-changed': (
+        'The file or folder no longer matches the identity recorded before the move.',
+        '파일이나 폴더의 식별 정보가 이동 전에 기록한 값과 다릅니다.'),
+    'retirement-original-recreated': (
+        'A file or folder has reappeared at the original path after the move.',
+        '이동을 마친 뒤 원래 경로에 파일이나 폴더가 다시 생겼습니다.'),
+    'retirement-copy-absent': (
+        'The installer found neither the original nor its backup.',
+        '인스톨러가 원본과 백업을 모두 찾지 못했습니다.'),
+    'shared-retired-asset-still-discoverable': (
+        'Another host still uses this path. The installer kept the shared files.',
+        '다른 호스트가 이 경로를 사용하고 있어 인스톨러가 공유 파일을 보존했습니다.'),
+    'only_obsolete_skills': (
+        'This release no longer provides any Core skills recorded for {platform}. '
+        'Choose which current skills to install for this host.',
+        '이 버전은 {platform}에 설치한 Core 스킬을 더 이상 제공하지 않습니다. '
+        '이 호스트에 새로 설치할 스킬을 지정해 주세요.',
+    ),
     "install_complete": ("Ghost-ALICE installation is complete.", "Ghost-ALICE 설치를 완료했습니다."),
     "update_complete": ("Ghost-ALICE update is complete.", "Ghost-ALICE 업데이트를 완료했습니다."),
     "invalid_skill_hosts": (
@@ -432,6 +460,19 @@ def message(key: str, **fields: object) -> str:
     if fields.get('cause'):
         output += ('\n진단 상세: ' if _state.language == 'ko' else '\nDiagnostic details: ') + str(fields['cause'])
     return output
+
+
+def retirement_failure(item: dict) -> str:
+    """Show the original path and failure even when the parent displays only error lines."""
+    reason = item['reason']
+    errors = item.get('errors') or []
+    cause = errors[0] if errors else None
+    if not cause and reason in _MESSAGES:
+        cause = message(reason)
+    text = message('retirement_incomplete', platform=item['platform'], path=item['path'], reason=reason, cause=cause)
+    if item.get('backup_path'):
+        text += '\n' + message('removal_backup_path', path=item['backup_path'])
+    return text
 
 
 @dataclass

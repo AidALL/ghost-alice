@@ -2,18 +2,37 @@
 
 [🇺🇸 English](./installation.md) | [🇰🇷 한국어](../ko/getting-started/installation.md)
 
-This guide is the command reference for installing, updating, checking, and repairing Ghost-ALICE OS. Public guidance uses OS-native entrypoints with the same long flag surface.
+## Quick Install
 
-- macOS, Linux, WSL, or Git Bash: `bash install.sh ...`
-- From a checkout in Windows Command Prompt or PowerShell: `.\install.cmd ...`. The `cmd` examples below use Command Prompt.
+Save your work. Open **PowerShell 7** from Start on Windows or **Terminal** on Linux or macOS. For WSL, open your Linux distribution.
 
-On Windows, `install.cmd` keeps the native wrapper path, Python 3.11+ installer contract, UTF-8 console setup, and `-NoProfile -ExecutionPolicy Bypass`. This handles PowerShell execution policy blocks and does not change the user or machine execution policy.
+Install [Git](https://git-scm.com/downloads) first. Windows also requires [PowerShell 7.6 or later](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows).
 
-The Windows installer needs PowerShell 7.6 or newer. Windows PowerShell 5.1 is not supported: under an older PowerShell the installer prints the requirement and stops. Install PowerShell with `winget install --id Microsoft.PowerShell --exact`, then rerun `.\install.cmd`.
+Copy the command for your system, paste it and press Enter. You can start in any folder.
+
+### Windows · PowerShell
+
+```text
+if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { & "$HOME/ghost-alice/install.cmd" } }
+```
+
+### Linux · macOS · WSL — Terminal
+
+```bash
+if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
+```
+
+The installer downloads the latest files from `main` and installs Ghost-ALICE for Claude Code and Codex if it finds them. On later runs, it updates the Core skills you selected for each app, skipping discontinued skills.
+
+If the installer asks to close apps, check the list and type `y` followed by Enter only if you agree. Reopen the apps when installation finishes.
+
+[If installation stops](#if-installation-stops) · [How to answer the prompt to close apps](#close-programs-before-installation)
 
 ## Contents
 
 - [Quick Install](#quick-install)
+- [If installation stops](#if-installation-stops)
+- [Install from a repository folder or release archive](#install-from-a-repository-folder-or-release-archive)
 - [Close Programs Before Installation](#close-programs-before-installation)
 - [Install Addons](#install-addons)
 - [Install One Platform](#install-one-platform)
@@ -25,29 +44,31 @@ The Windows installer needs PowerShell 7.6 or newer. Windows PowerShell 5.1 is n
 - [Uninstall](#uninstall)
 - [Troubleshooting](#troubleshooting)
 
-## Quick Install
+## If installation stops
 
-macOS, Linux, WSL, or Git Bash:
+If Git reports `already exists`, your home folder already contains a `ghost-alice` folder. If the quick command above created it and the first installation stopped, wait for the previous installer to exit and run the command for your system below. If you do not recognize the folder, leave it in place and do not run its files.
 
-```bash
-git clone https://github.com/AidALL/ghost-alice.git ~/ghost-alice
-cd ~/ghost-alice
-bash install.sh
-```
+- In PowerShell 7 on Windows, run `& "$HOME/ghost-alice/install.cmd"`.
+- In Terminal on Linux, macOS or WSL, run `bash "$HOME/ghost-alice/install.sh"`.
 
-Windows Command Prompt:
+If you previously selected specific apps or skills, see [Update](#update). If installation stopped after backing up a skill, follow the [recovery steps for that error](./troubleshooting.md#installation-stopped-after-a-skill-backup).
 
-```cmd
-git clone https://github.com/AidALL/ghost-alice.git %USERPROFILE%\ghost-alice
-cd %USERPROFILE%\ghost-alice
-.\install.cmd
-```
+## Install from a repository folder or release archive
 
-`bash install.sh` and `.\install.cmd` fetch Core from the remote Git branch `refs/heads/main` and start the downloaded release, which installs itself for the detected agent platforms. The installer uses this checkout’s `origin`, or the Ghost-ALICE GitHub repository when no remote is configured. To install the working files in a development checkout or restore the exact files in a saved package, run its installer with `--local-source`. A later `update` fetches remote `main`. The options below select a specific platform or manage each installation separately.
+- macOS, Linux, WSL, or Git Bash: `bash install.sh ...`
+- From a checkout in Windows Command Prompt or PowerShell: `.\install.cmd ...`. The `cmd` examples below use Command Prompt.
+
+On Windows, `install.cmd` keeps the native wrapper path, Python 3.11+ installer contract, UTF-8 console setup, and `-NoProfile -ExecutionPolicy Bypass`. This handles PowerShell execution policy blocks and does not change the user or machine execution policy.
+
+The Windows installer needs PowerShell 7.6 or newer. Windows PowerShell 5.1 is not supported: under an older PowerShell the installer prints the requirement and stops. Install PowerShell with `winget install --id Microsoft.PowerShell --exact`, then rerun `.\install.cmd`.
+
+`bash install.sh` and `.\install.cmd` fetch Core from the remote Git branch `refs/heads/main` and start the downloaded installer for the detected agent platforms. The installer uses this checkout’s `origin`, or the Ghost-ALICE GitHub repository when no remote is configured.
+
+To install v0.6.2 exactly, extract a source archive from the [v0.6.2 release](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.2) or check out its Git tag. From that folder, run `bash install.sh --local-source` or, on Windows, `.\install.cmd --local-source`. The same option installs the local files from a development checkout or saved package. A later `update` fetches remote `main`.
 
 After a successful installation, use `~/.ghost-alice/bin/ghost-alice` (Windows: `%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd`) for status, update and removal. When an installation does not finish, run the command that a reported error names; when no error names a command, resolve the reported cause and run the same command again. The Core skills this installer places, runtime and management commands execute without the development clone. The installer attempts automatic acquisition of missing Python 3.11+, Git and Node.js and explains package-manager automatic-consent flags before acquiring the first program.
 
-When upgrading an older installation, update every existing Core skill on each installed host before deleting the clone. Selecting only some skills leaves the others unchanged; older Claude skill links can still point into the clone, and older skill instructions can still refer to its policy files. Supply the existing skill names to the new installer, or use the fixed `update` command below, which retains those installed selections. If existing work records remain inside that folder, complete [moving existing work records](#move-existing-work-records) before moving or deleting the folder.
+When upgrading an older installation, update every existing Core skill on each installed host before deleting the clone. Selecting only some skills leaves the others unchanged; older Claude skill links can still point into the clone, and older skill instructions can still refer to its policy files. Supply the names of the existing skills that the release still provides, or use [Update](#update) to keep those selections. If existing work records remain inside that folder, complete [moving existing work records](#move-existing-work-records) before moving or deleting the folder.
 
 An earlier installer can start this release with its own install request. The release then stops with exit code 1 before it changes an installed file or the install record, and its message names the command to run: the `install.sh` (Windows: `install.cmd`) of the package saved under `~/.ghost-alice/versions/`. Run that command from a terminal. It downloads remote `main`, installs the installed Core selection and keeps the recorded install source; without an installed Core skill, it installs the selection that the stopped command saved. If the stopped command named a host or skills, add the same `--platform` option and skill names. The earlier installer prints its own failure line after this message. An update that finishes without this message needs no further command. If Git still runs the hook in a checkout's `hooks` folder, a pull installs nothing; run `bash install.sh` or `.\install.cmd` once.
 
@@ -120,7 +141,13 @@ Doctor also prints informational Core lines: `native-intake-waits`, `native-inta
 
 ## Update
 
+If a Windows upgrade stopped with `Cannot call rmtree on a symbolic link` while removing an old skill junction, run `git pull --ff-only` in the original `main` checkout. After the pull succeeds, run `.\install.cmd` with the same host and skill options you used before. The installer reads the saved transaction and retries cleanup. Keep the rollback folder and the source checkout in place for that retry.
+
+If your installation has no `ghost-alice` management command, open its local `main` checkout that tracks the release remote’s `main` and run `git pull --ff-only`. After the pull succeeds, run `bash install.sh` or, on Windows, `.\install.cmd`. This installs Core from remote `main` and creates the management command. If you selected individual hosts or skills, pass those selections to the installer.
+
 To update your installed copy, run the command below from any directory. The installed command fetches `main` from the remote in the install record. That release's installer updates the Core skills already installed for each host. It works without a local clone and leaves existing addons and checkout files in place.
+
+The installer excludes discontinued Core skills such as `jailbreak-detector` when it reads a previous selection for an update or a saved-package reinstall. If a host has only discontinued skills, the installer stops before changing the installation and names that host. Choose which available skills to install for it with `--platform` and the skill names. If the previous installation stopped after moving a skill, see [Installation stopped after a skill backup](./troubleshooting.md#installation-stopped-after-a-skill-backup).
 
 ```bash
 ~/.ghost-alice/bin/ghost-alice update

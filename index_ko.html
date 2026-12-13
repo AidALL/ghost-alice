@@ -184,16 +184,10 @@
       cursor: pointer;
       transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
     }
-    .btn.primary {
-      border-color: var(--accent);
-      background: var(--accent);
-      color: #ffffff;
-    }
     .hero {
-      --hero-lockup-width: clamp(18rem, 34vw, 26.25rem);
+      --hero-lockup-width: clamp(15rem, 21vw, 18rem);
       --hero-action-width: min(100%, 36rem);
-      --quick-panel-width: clamp(19rem, 38vw, 32.5rem);
-      padding: 72px 0 28px;
+      padding: 40px 0 28px;
     }
     .hero-grid {
       display: grid;
@@ -251,50 +245,7 @@
       gap: 10px;
       margin-top: 26px;
     }
-    .quick-panel {
-      inline-size: min(100%, var(--quick-panel-width));
-      min-width: 0;
-      background: var(--code);
-      border: 1px solid var(--code-line);
-      border-radius: var(--radius);
-      box-shadow: var(--shadow);
-      overflow: hidden;
-    }
-    .hero-visual {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .panel-head {
-      display: flex;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 14px 16px;
-      border-bottom: 1px solid var(--code-line);
-      color: #d4ded8;
-      font-size: 13px;
-      font-weight: 720;
-    }
-    .copy-btn {
-      border: 1px solid #3f4c47;
-      border-radius: 6px;
-      background: #1b2420;
-      color: #e8eee9;
-      cursor: pointer;
-      font-size: 12px;
-      min-width: 58px;
-      min-height: 28px;
-    }
-    pre {
-      margin: 0;
-      padding: 18px;
-      overflow: auto;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-      color: #eef7f0;
-      font-size: 14px;
-      line-height: 1.7;
-    }
+    .hero-visual { display: flex; justify-content: center; }
     code { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace; }
     section { padding: 56px 0; }
     .section-head {
@@ -343,13 +294,6 @@
     }
     .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     .eyebrow a { color: inherit; }
-    .panel-note {
-      margin: 0;
-      padding: 0 18px 16px;
-      color: #c9d4ce;
-      font-size: 13px;
-    }
-    .panel-note a { color: #7ee0d2; }
     .section-text {
       max-width: 46rem;
       margin: 0 0 18px;
@@ -371,17 +315,13 @@
     }
     @media (max-width: 900px) {
       .hero-grid { grid-template-columns: 1fr; }
-      .hero-visual { justify-content: center; }
+      .hero-visual { grid-row: 1; }
+      .hero { padding-top: 24px; }
       .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .nav { width: 100%; order: 3; flex-wrap: wrap; gap: 8px 14px; font-size: 13px; }
+      .topbar-inner { gap: 10px; flex-wrap: wrap; padding-block: 10px; }
     }
     @media (max-width: 680px) {
-      .hero {
-        --hero-lockup-width: clamp(16rem, 86vw, 26.25rem);
-        --quick-panel-width: clamp(16rem, 92vw, 32.5rem);
-      }
-      .nav { display: flex; width: 100%; order: 3; justify-content: flex-start; flex-wrap: wrap; gap: 10px 16px; font-size: 13px; }
-      .topbar-inner { gap: 12px; flex-wrap: wrap; padding-block: 12px; }
-      .hero { padding-top: 48px; }
       h2 { font-size: 32px; }
       .lead { font-size: 17px; }
       .actions {
@@ -391,16 +331,6 @@
       .btn {
         min-width: 0;
         padding: 0 10px;
-      }
-      .hero-visual { width: 100%; justify-content: center; }
-      pre {
-        overflow-x: hidden;
-        word-break: break-all;
-        font-size: 13px;
-      }
-      pre code {
-        overflow-wrap: anywhere;
-        word-break: break-all;
       }
       .grid { grid-template-columns: 1fr; }
       .section-text { font-size: 17px; }
@@ -415,13 +345,15 @@
     }
     section[id] { scroll-margin-top: 112px; }
   </style>
+  <link rel="stylesheet" href="./docs/assets/quick-install.css">
+  <script defer src="./docs/assets/quick-install.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">본문으로 이동</a>
   <header class="topbar"><div class="wrap topbar-inner">
     <a class="brand" href="./index_ko.html"><img src="icon.png" alt="" aria-hidden="true"><span>Ghost-ALICE OS</span></a>
     <nav class="nav" aria-label="주요 메뉴">
-      <a href="#why">만든 이유</a><a href="#features">기능</a><a href="#how-it-works">작동 방식</a><a href="#routes">문서</a><a href="https://github.com/AidALL/ghost-alice/wiki/홈">위키</a>
+      <a href="#get-started">설치</a><a href="#why">만든 이유</a><a href="#features">기능</a><a href="#how-it-works">작동 방식</a><a href="#routes">문서</a><a href="https://github.com/AidALL/ghost-alice/wiki/홈">위키</a>
     </nav>
     <div class="topbar-actions">
       <a class="btn language-link" href="./index.html" lang="en" hreflang="en">English</a>
@@ -435,16 +367,21 @@
   <main id="main" tabindex="-1">
     <section class="hero" id="get-started" aria-labelledby="hero-heading"><div class="wrap hero-grid">
       <div class="hero-copy">
-        <div class="eyebrow">에이전트 거버넌스 계층 · <a href="https://github.com/AidALL/ghost-alice/releases">Core 0.5.1</a></div>
+        <div class="eyebrow">에이전트 거버넌스 계층 · <a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.6.2">Core 0.6.2</a></div>
         <h1 class="sr-only" id="hero-heading">Ghost-ALICE OS</h1>
         <div class="hero-logo-lockup"><img src="imgs/Ghost-ALICE_logo.png" alt="Ghost-ALICE OS"></div>
-        <p class="lead">Claude Code와 Codex를 위한 거버넌스 계층입니다. 응답 모델에게 인간 사용자의 목적을 지키고 주장마다 원본 근거와 대조하라고 지시하며, Claude Code나 Codex가 알린 도구 호출과 그 호출이 사용한 파일이나 명령을 인간 사용자가 확인할 수 있게 기록합니다.</p>
-        <div class="actions"><a class="btn primary" href="./docs/ko/getting-started/installation.html">시작하기</a><a class="btn" href="https://github.com/AidALL/ghost-alice">GitHub에서 보기</a></div>
+        <p class="lead">Claude Code와 Codex가 내 요청을 어떻게 이해했고 어떤 명령을 실행했는지, 어떤 파일을 사용했는지 Ghost-ALICE로 확인하세요.</p>
+        <div class="actions"><a class="btn" href="./docs/ko/getting-started/installation.html">설치 안내</a><a class="btn" href="https://github.com/AidALL/ghost-alice">GitHub에서 보기</a></div>
       </div>
       <div class="hero-visual"><div class="quick-panel">
-        <div class="panel-head"><span>빠른 시작 · Core</span><button class="copy-btn" type="button" data-copy="git clone https://github.com/AidALL/ghost-alice.git ~/ghost-alice &amp;&amp; cd ~/ghost-alice &amp;&amp; bash install.sh">복사</button></div>
-        <pre><code>git clone https://github.com/AidALL/ghost-alice.git ~/ghost-alice &amp;&amp; cd ~/ghost-alice &amp;&amp; bash install.sh</code></pre>
-        <p class="panel-note">이 명령을 macOS, Linux, WSL 또는 Git Bash에서 실행하세요. 인스톨러는 이 컴퓨터에서 찾은 Claude Code와 Codex에 각각 Core를 설치합니다. <a href="./docs/ko/getting-started/installation.html">Windows용 설치와 그 밖의 설치 방법</a> · <a href="./docs/ko/getting-started/installation.html#업데이트">기존 설치 갱신</a></p>
+        <h2>한 줄로 설치·업데이트</h2>
+        <p>작업을 저장하고 PowerShell이나 터미널을 따로 여세요. 내 운영체제의 명령을 복사해 붙여넣고 Enter를 누르세요.</p>
+        <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
+        <details><summary>명령 보기</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
+        <h3><span>Linux · macOS · WSL <small>터미널</small></span></h3>
+        <details><summary>명령 보기</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
+        <p class="install-help">앱 종료에 동의할 때만 <code>y</code>와 Enter를 누르세요.<br><a href="https://git-scm.com/downloads">Git 필수</a> · <a href="https://learn.microsoft.com/ko-kr/powershell/scripting/install/installing-powershell-on-windows">Windows는 PowerShell 7.6 이상 필수</a></p>
+        <p class="install-links"><a href="./docs/ko/getting-started/installation.html#설치가-멈췄을-때">설치가 멈췄을 때</a> · <a href="./docs/ko/getting-started/installation.html#업데이트">업데이트 안내</a></p>
       </div></div>
     </div></section>
     <section class="support-section" id="why" aria-labelledby="why-heading"><div class="wrap">
@@ -510,19 +447,6 @@
     applyThemeChoice(readThemeChoice());
     themeButtons.forEach((button) => {
       button.addEventListener("click", () => applyThemeChoice(button.dataset.themeChoice));
-    });
-
-    document.querySelectorAll("[data-copy]").forEach((button) => {
-      button.addEventListener("click", async () => {
-        const text = button.getAttribute("data-copy");
-        try {
-          await navigator.clipboard.writeText(text);
-          button.textContent = "복사됨";
-          window.setTimeout(() => { button.textContent = "복사"; }, 1400);
-        } catch {
-          button.textContent = "복사";
-        }
-      });
     });
   </script>
 </body>

@@ -2,33 +2,49 @@
 
 [🇺🇸 English](./README.md) | [🇰🇷 한국어](./README_ko.md)
 
-![Ghost-ALICE OS 로고](imgs/Ghost-ALICE_logo.png)
+Ghost-ALICE는 Claude Code와 Codex가 어떤 명령을 실행했고 어떤 파일을 사용했는지 확인할 수 있게 해 줍니다.
 
-Ghost-ALICE OS는 AI 에이전트의 작업을 관리하는 거버넌스 계층입니다. 지원하는 에이전트 실행 환경에서 응답 모델의 입력 해석, 작업 범위, 검증 근거, 실행 상태를 확인할 수 있도록 관리합니다.
+## 빠른 시작
 
-기존 에이전트 실행 환경 위에서 동작하며, 에이전트가 완료를 선언하기 전에 작업 과정과 근거를 검토할 수 있도록 돕습니다. 프롬프트 모음이나 챗봇 연결 도구, 독립 실행형 에이전트 런타임을 제공하는 저장소는 아닙니다.
+작업을 저장하고 PowerShell이나 터미널을 별도로 여세요. 내 운영체제의 명령을 복사해 붙여넣고 Enter를 누르세요. 어느 폴더에서 시작해도 됩니다.
 
-## 버전 0.5.1
+[Git](https://git-scm.com/downloads)을 먼저 설치하세요. Windows에서는 [PowerShell 7.6 이상](https://learn.microsoft.com/ko-kr/powershell/scripting/install/installing-powershell-on-windows)도 필요합니다.
 
-[웹사이트](https://aidall.github.io/ghost-alice/index_ko.html) · [아키텍처](./architecture_ko.md)
+### Windows · PowerShell
 
-Core 0.5.1은 현재 response-route와 완료 계약을 사용합니다. Apache-2.0으로 제공됩니다.
+```text
+if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { & "$HOME/ghost-alice/install.cmd" } }
+```
+
+### Linux · macOS · WSL — 터미널
+
+```bash
+if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
+```
+
+인스톨러는 `main`에서 최신 파일을 받아 Claude Code와 Codex 중 설치된 앱에 Ghost-ALICE를 설치합니다. 이미 설치했다면 각 앱에서 선택한 Core 스킬 중 지금도 제공하는 스킬을 갱신합니다.
+
+앱 종료 질문이 나오면 목록을 확인하고 종료에 동의할 때만 `y`와 Enter를 누르세요. 설치가 끝나면 앱을 다시 여세요.
+
+[설치가 멈췄을 때](./docs/ko/getting-started/installation.md#설치가-멈췄을-때) · [운영체제별 설치 안내](./docs/ko/getting-started/installation.md)
+
+## 버전 0.6.2
+
+[v0.6.2 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.2) · [웹사이트](https://aidall.github.io/ghost-alice/index_ko.html) · [아키텍처](./architecture_ko.md)
+
+v0.6.2를 그대로 설치하려면 릴리스 압축을 푼 폴더나 `v0.6.2` 태그를 체크아웃한 폴더에서 `bash install.sh --local-source`(Windows에서는 `.\install.cmd --local-source`)를 실행해 주세요. 운영체제별 명령은 [설치 안내](./docs/ko/getting-started/installation.md), 설치본과 로컬 저장소를 갱신하는 방법은 [업데이트](./docs/ko/getting-started/installation.md#업데이트)를 참고해 주세요.
+
+Core는 SQLite에 세션 기록을 저장합니다. 설치 후에는 어느 디렉터리에서든 관리 명령으로 호스트별로 선택한 Core 스킬을 갱신할 수 있습니다.
 
 ## 거버넌스를 따르는 작업의 진행 방식
+
+<img src="imgs/Ghost-ALICE_logo.png" alt="Ghost-ALICE OS 로고" width="160">
+
+Ghost-ALICE는 사용자가 무엇을 요청했다고 응답 모델이 해석했는지, 어디까지 작업할 계획인지, 답변의 근거를 어떻게 확인했는지 기록합니다.
 
 응답 모델은 인간 사용자의 목적과 제약을 유지하며 인간 사용자의 지시가 허가한 작업을 수행하고, 반대 근거가 필수 결과나 의존 관계에 영향을 주는지 판단합니다. 영향이 있으면 영향받은 작업을 수정하고, 근거가 뒷받침하는 결과와 미해결 요구는 보존합니다.
 
 단독 흐름은 [Core 아키텍처](./architecture_ko.md), 상세 계약은 [세션 게이트 매트릭스](./docs/ko/policies/session-gate-matrix.md)를 참고해 주세요.
-
-## 빠른 시작
-
-복제한 Ghost-ALICE 저장소 폴더에서 Core를 설치해 주세요. 인스톨러가 사용 가능한 에이전트 플랫폼을 자동으로 감지합니다:
-
-```bash
-bash install.sh
-```
-
-저장소 복제와 운영체제별 설치 명령은 [설치 안내](./docs/ko/getting-started/installation.md)를 확인해 주세요. 설치한 Core를 갱신하거나 로컬 `main`도 함께 갱신하려면 [업데이트](./docs/ko/getting-started/installation.md#업데이트)를 참고해 주세요.
 
 ## 애드온
 

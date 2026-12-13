@@ -18,7 +18,7 @@ README = REPO_ROOT / "README.md"
 ADDON_FIXTURE = REPO_ROOT / "_shared" / "tests" / "fixtures" / "dummy-addon"
 if str(REPO_ROOT / "_shared") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "_shared"))
-from installer_testing import checkout_copy, installer_env, run_pty as _run_pty  # noqa: E402
+from installer_testing import checkout_copy, installer_env, run_pty as _run_pty, select_windows_installer_python  # noqa: E402
 
 
 def _find_test_bash() -> str | None:
@@ -71,6 +71,146 @@ def _printable_live_progress_lines(output: str) -> list[str]:
     return lines
 
 
+class RetiredSkillUpgradeTests(unittest.TestCase):
+    def setUp(self):
+        self.repo = checkout_copy(self)
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.ghost = self.home / '.ghost-alice'
+        self.old = self.home / '.agents/skills/jailbreak-detector'
+        self.inventory = self.ghost / 'install-state/codex.json'
+        self.env = installer_env(self.home)
+        self.env.update(GIT_ALLOW_PROTOCOL='file', GHOST_ALICE_INSTALL_LOCALE='en')
+        if os.name == 'nt':
+            select_windows_installer_python(self, self.env)
+        self.entry = ['cmd.exe', '/d', '/c', 'install.cmd'] if os.name == 'nt' else ['bash', './install.sh']
+        for name in ('.codex', '.claude'):
+            (self.home / name).mkdir(exist_ok=True)
+
+    def invoke(self, args, expected=0):
+        result = subprocess.run(args, cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL,
+                                capture_output=True, encoding='utf-8', errors='replace', timeout=180)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, expected, output)
+        return output
+
+    def seed_old_skill(self):
+        import install_lock
+        import installed_payload
+        from installer_assets import write_ownership_marker
+
+        self.old.mkdir(parents=True)
+        (self.old / 'SKILL.md').write_bytes(b'old skill\n')
+        write_ownership_marker(self.old, platform='codex', asset_id=self.old.name,
+                               source_repo=str(self.repo), source_commit='5de7e59', install_mode='copy')
+        target = dict(name=self.old.name, kind='skill', mode='copy', used_by=['codex'],
+                      provider='core', baseline='recorded', source=str(self.repo / self.old.name))
+        with install_lock.command_lock(self.ghost / 'install.lock', owner='fixture'):
+            installed_payload.update(self.ghost, {'targets': {self.old.as_posix(): target}})
+        self.inventory.parent.mkdir(exist_ok=True)
+        data = (json.loads(self.inventory.read_text(encoding='utf-8')) if self.inventory.exists()
+                else dict(platform='codex', targets=[]))
+        data['targets'].append(dict(target_name=self.old.name, dest_path=self.old.as_posix(),
+                                    source_path=(self.repo / self.old.name).as_posix(), install_mode='copy'))
+        self.inventory.write_text(json.dumps(data), encoding='utf-8')
+
+    def interrupt_after_move(self):
+        import install_lock
+        import installed_payload
+
+        child = 'import subprocess, sys\nsys.exit(subprocess.call(sys.argv[1:]))'
+        with install_lock.command_lock(self.ghost / 'install.lock', owner='fixture'):
+            output = self.invoke([sys.executable, '-c', child, sys.executable, '-B',
+                                  '_shared/retired_assets.py', '--platform', 'codex',
+                                  '--skills-root', str(self.old.parent), '--source-root', str(self.repo),
+                                  '--ghost-root', str(self.ghost)], expected=1)
+        self.assertIn('or its child process', output)
+        receipt, = (self.ghost / 'deprecated-skill-backups').glob('*/work.json')
+        work = json.loads(receipt.read_text(encoding='utf-8'))
+        self.assertEqual(work['phase'], 'records-started')
+        self.assertFalse(self.old.exists())
+        self.assertEqual(Path(work['backup_path'], 'SKILL.md').read_bytes(), b'old skill\n')
+        self.assertIn(self.old.as_posix(), installed_payload.read(self.ghost)['targets'])
+        return receipt
+
+    def assert_upgraded(self):
+        import installed_payload
+
+        record = installed_payload.read(self.ghost)
+        self.assertNotIn(self.old.as_posix(), record['targets'])
+        inventory = json.loads(self.inventory.read_text(encoding='utf-8'))
+        self.assertNotIn(self.old, [Path(row['dest_path']) for row in inventory['targets']])
+        self.assertFalse(self.old.exists())
+        self.assertFalse(list((self.ghost / 'deprecated-skill-backups').glob('*/work.json')))
+        self.assertFalse((self.ghost / 'install.lock').exists())
+        package = Path(record['installer']['active_root'])
+        skill = package / 'task-router/SKILL.md'
+        # Git may check out main with different line endings. Both hosts must copy the package bytes exactly.
+        self.assertEqual(skill.read_text(encoding='utf-8'), (self.repo / 'task-router/SKILL.md').read_text(encoding='utf-8'))
+        for host, folder in [('claude', '.claude'), ('codex', '.agents')]:
+            current = self.home / folder / 'skills/task-router'
+            self.assertEqual(record['targets'][current.as_posix()]['used_by'], [host])
+            self.assertEqual((current / 'SKILL.md').read_bytes(), skill.read_bytes())
+        version = package.parent / 'version.json'
+        self.assertEqual(json.loads(version.read_text(encoding='utf-8'))['status'], 'successful')
+
+    def test_automatic_install_releases_a_recorded_obsolete_skill(self):
+        self.seed_old_skill()
+        self.invoke([*self.entry, '--local-source', 'task-router'])
+        self.assert_upgraded()
+
+    def test_automatic_install_resumes_after_the_move(self):
+        self.seed_old_skill()
+        self.interrupt_after_move()
+        self.invoke([*self.entry, 'task-router'])
+        self.assert_upgraded()
+
+    def update(self):
+        manager = self.ghost / 'bin/ghost-alice'
+        update = (['cmd.exe', '/d', '/c', str(manager.with_suffix('.cmd'))]
+                  if os.name == 'nt' else ['bash', str(manager)])
+        self.invoke([*update, 'update'])
+
+    def test_update_clears_records_when_the_user_already_deleted_the_old_folder(self):
+        self.invoke([*self.entry, '--local-source', 'task-router'])
+        self.seed_old_skill()
+        shutil.rmtree(self.old)
+        shutil.rmtree(self.old.with_name('task-router'))
+        self.update()
+        self.assert_upgraded()
+
+    def test_update_uses_the_remaining_skills_and_resumes_after_the_move(self):
+        import installed_payload
+
+        self.invoke([*self.entry, '--local-source', 'task-router'])
+        self.seed_old_skill()
+        self.interrupt_after_move()
+        self.update()
+        self.assert_upgraded()
+        rows = installed_payload.read(self.ghost)['targets'].values()
+        self.assertEqual(sorted(row['name'] for row in rows if row['kind'] == 'skill'),
+                         ['task-router', 'task-router'])
+
+    def test_changed_backup_stops_install_and_names_the_asset(self):
+        import installed_payload
+
+        self.seed_old_skill()
+        receipt = self.interrupt_after_move()
+        original = receipt.read_bytes()
+        backup = Path(json.loads(original)['backup_path'], 'SKILL.md')
+        backup.write_bytes(b'changed after interruption\n')
+        output = self.invoke([*self.entry, '--local-source', 'task-router'], expected=1)
+        self.assertEqual(receipt.read_bytes(), original)
+        self.assertEqual(backup.read_bytes(), b'changed after interruption\n')
+        self.assertIn(self.old.as_posix(), installed_payload.read(self.ghost)['targets'])
+        self.assertIn(str(backup.parent), output)
+        self.assertTrue(any('codex' in line and str(self.old) in line and 'retirement-content-changed' in line
+                            for line in output.splitlines()), output)
+        logs = set((self.ghost / 'install').glob('*.log'))
+        output = self.invoke([*self.entry, '--platform', 'codex', '--local-source', 'task-router'], expected=1)
+        new_log, = set((self.ghost / 'install').glob('*.log')) - logs
+        self.assertIn(str(new_log), output)
+
+
 class InstallerDefaultAutoTest(unittest.TestCase):
     def test_auto_install_messages_explain_distinct_platform_targets(self) -> None:
         auto_py = (REPO_ROOT / "_shared" / "installer" / "auto.py").read_text(encoding="utf-8")
@@ -84,8 +224,7 @@ class InstallerDefaultAutoTest(unittest.TestCase):
         install_sh = INSTALL_SH.read_text(encoding="utf-8")
         install_ps1 = INSTALL_PS1.read_text(encoding="utf-8-sig")
 
-        first_command = readme.split("```bash\n", 1)[1].split("```", 1)[0].strip()
-        self.assertEqual(first_command, "bash install.sh")
+        self.assertIn('bash "$HOME/ghost-alice/install.sh"', readme)
         self.assertIn("./docs/getting-started/installation.md", readme)
         self.assertNotIn("```powershell\n.\\install.ps1\n```", readme)
         self.assertNotIn("bash install.sh --auto", readme)
