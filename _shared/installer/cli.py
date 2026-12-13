@@ -764,7 +764,7 @@ def confirm_host_shutdown(platforms, *, interactive: bool) -> bool:
                          for pid in pids)
 
     def requestable(observed):
-        return {(host, pid, seen.macos_apps.get(pid)) for host, seen in observed.items()
+        return {(host, pid, seen.macos_apps.get(pid), seen.windows_force.get(pid)) for host, seen in observed.items()
                 if seen.state == 'running' for pid in seen.pids if pid not in seen.manual_pids}
 
     def unsafe_ancestor(observed):
@@ -778,8 +778,11 @@ def confirm_host_shutdown(platforms, *, interactive: bool) -> bool:
         blocked = {host: seen for host, seen in observed.items() if seen.state != 'absent'}
         if not blocked:
             return True
-        proposed = requestable(blocked) - approved
-        retry = not proposed or any(seen.state != 'running' for seen in blocked.values())
+        active = requestable(blocked)
+        proposed = active - approved
+        # A supervisor that could not be closed can keep producing new backends.
+        waiting_for_owner = any(pid in blocked[host].windows_owners for host, pid, _, _ in active & approved)
+        retry = waiting_for_owner or not proposed or any(seen.state != 'running' for seen in blocked.values())
         show_status = (not interactive or retry or
                        any(seen.ancestor_pids for seen in blocked.values()) or
                        len(proposed) != sum(len(seen.pids) for seen in blocked.values()))
@@ -794,9 +797,15 @@ def confirm_host_shutdown(platforms, *, interactive: bool) -> bool:
         if not interactive:
             report.error(report.message('shutdown_terminal_required'))
             return False
-        proposed_rows = '\n'.join(running_text(host, blocked[host], (pid,)) for host, pid, _ in sorted(proposed))
+        proposed_rows = '\n'.join(running_text(host, blocked[host], (pid,)) for host, pid, _, _ in sorted(proposed))
+        force_pids = sorted(pid for _, pid, _, start in proposed if start is not None)
+        owners = tuple(pid for seen in blocked.values() for pid in seen.windows_owners if pid in force_pids)
+        prompt = report.message('shutdown_question')
+        if force_pids:
+            key = 'shutdown_desktop_question' if owners else 'shutdown_force_question'
+            prompt = report.message(key, pids=', '.join(map(str, force_pids)))
         question = report.message('shutdown_retry') if retry else '\n'.join([
-            report.message('shutdown_targets'), proposed_rows, report.message('shutdown_question')])
+            report.message('shutdown_targets'), proposed_rows, prompt])
         preparation_failure_text = None if show_status else proposed_rows
         while True:
             try:
@@ -812,15 +821,25 @@ def confirm_host_shutdown(platforms, *, interactive: bool) -> bool:
                 break
         if retry:
             continue
-        approved.update(proposed)
         current = hosts.observe_writers(platforms)
         if unsafe_ancestor(current):
             return False
         targets = proposed & requestable(current)
-        pids = sorted({pid for _, pid, _ in targets})
-        apps = {pid: bundle for _, pid, bundle in targets if bundle}
-        for pid, cause in hosts.request_writer_termination(pids, macos_apps=apps).items():
-            report.warn(report.message('shutdown_request_failed', pid=pid, cause=cause))
+        if not targets:
+            continue
+        pids = sorted({pid for _, pid, _, _ in targets})
+        apps = {pid: bundle for _, pid, bundle, _ in targets if bundle}
+        force = {pid: start for _, pid, _, start in targets if start is not None}
+        current_owners = {pid: children for seen in current.values() for pid, children in seen.windows_owners.items()}
+        if any(pid not in owners or pid not in force for pid in current_owners):
+            continue  # A newly observed supervisor requires a fresh question.
+        failures = hosts.request_writer_termination(pids, macos_apps=apps, windows_force=force,
+                                                    windows_owners=current_owners)
+        deferred = {child for pid in failures for child in current_owners.get(pid, ())}
+        approved.update(target for target in targets if target[1] not in deferred)
+        for pid, cause in failures.items():
+            key = 'shutdown_force_failed' if pid in force else 'shutdown_request_failed'
+            report.warn(report.message(key, pid=pid, cause=cause))
         deadline = time.monotonic() + 5
         while any(seen.state != 'absent' for seen in hosts.observe_writers(platforms).values()):
             if time.monotonic() >= deadline:

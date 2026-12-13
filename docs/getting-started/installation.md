@@ -74,17 +74,23 @@ An earlier installer can start this release with its own install request. The re
 
 ## Close Programs Before Installation
 
-Run installation and update commands from a terminal and save your work in the related hosts first. Before changing installed files, the installer checks the selected platforms, every host with an installed Core selection, and hosts involved in unfinished installations. If related host programs or record-writing CLIs are running, it displays their observed program names and process IDs (PIDs) and asks whether to request their normal exit. Answer after the question appears; input entered before each question is discarded. The installer continues only after its process observation confirms their absence.
+Run installation and update commands from a terminal and save your work in the related hosts first. Before changing installed files, the installer checks the selected platforms, every host with an installed Core selection, and hosts involved in unfinished installations. If related host programs or record-writing CLIs are running, it displays their observed program names and process IDs (PIDs) and asks for permission to close them. Answer after the question appears; input entered before each question is discarded. The installer continues only after its process observation confirms their absence.
 
 On macOS the list shows the desktop app once for its bundled helpers. The Codex app can appear as `ChatGPT`. If you agree, the installer asks that running app to quit. A separately running CLI is listed with its own PID.
 
 | Answer | Installer action |
 | --- | --- |
-| `y` or `yes` | Request normal exit for the displayed PIDs that are still observed, then check whether the programs have exited. |
+| `y` or `yes` | Close the listed programs that are still running, using the method shown in the prompt. The installer checks that they have exited. |
 | Enter, `n`, `no` or end of input (EOF) | Cancel installation with exit code 1 before changing installed files. |
 | Other input | Ask again. |
 
-A normal-exit request does not establish that a program exited. If a program remains running or a request fails, close it yourself, then press Enter to recheck or `n` to cancel. Enter rechecks the waiting programs without repeating their exit request; a newly observed PID requires a new displayed question and affirmative answer. On Windows, close windowless CLIs and programs without a supported normal-exit method yourself. If closing a related program could terminate the installer or its terminal, the installer stops and asks you to rerun from an independent terminal. If process observation fails, resolve the reported error before rechecking; an unknown state does not establish absence. The installer does not force termination. Noninteractive runs and automatic post-merge installations neither ask nor request exit: they proceed only when related programs are confirmed absent, and otherwise stop with exit code 1. The post-merge hook reports that installation result without failing the Git merge.
+On Windows, the prompt lists the windowless `codex.exe` and `claude.exe` backends that the installer will force stop. Save your work before answering `y`. The installer checks the start time and window state again before stopping a backend. It requests a normal exit for other programs with a window. Close any remaining windowless programs yourself, including record-writing commands.
+
+The Codex desktop app can restart its backends. When the installer identifies the app and its supervising processes in the same Windows package, it lists their `ChatGPT.exe` processes alongside the backends. Answering `y` disconnects active sessions. The installer asks the app to close, then force stops the listed app processes that remain before stopping their backends. If you want to keep the app open, answer `n` to cancel installation. If the installer cannot verify or close the app, quit it yourself and press Enter to recheck.
+
+If a program remains running or a request fails, close it yourself, then press Enter to recheck or `n` to cancel. Enter only checks the waiting programs again. A new process requires a new question and affirmative answer, even when Windows reuses the PID of a previous background process. If closing a related program could terminate the installer or its terminal, the installer stops and asks you to rerun from an independent terminal. If process observation fails, resolve the reported error before rechecking.
+
+Noninteractive runs and automatic post-merge installations proceed only when the installer confirms that the related programs have exited. Otherwise they stop with exit code 1 without prompting or closing any programs. The post-merge hook reports the installation result without failing the Git merge.
 
 The release that is installed asks the exit question: the downloaded release or, with `--local-source`, the installer you started. The started command passes its terminal to the downloaded release. The saved package and the per-host installation processes recheck absence before their changes without asking again or requesting exit. These checks protect installed-file changes; Python preparation and downloads may already have occurred. After installation succeeds, [moving existing work records](#move-existing-work-records) has its own question and checks.
 

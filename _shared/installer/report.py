@@ -241,6 +241,18 @@ _MESSAGES = {
     "shutdown_question": (
         "Save your work. May the installer close the programs listed above before installation? [y/N]",
         "진행 중인 작업을 저장해 주세요. 설치 전에 인스톨러가 위 프로그램을 종료할까요? [y/N]"),
+    "shutdown_force_question": (
+        "The installer will force stop the background processes with PID {pids}. Unsaved work may be lost.\n"
+        "Close the listed programs and continue installation? [y/N]",
+        "인스톨러가 백그라운드 프로세스(PID {pids})를 강제 종료합니다. 저장하지 않은 작업은 사라질 수 있습니다.\n"
+        "위 프로그램을 종료하고 설치를 계속할까요? [y/N]"),
+    "shutdown_desktop_question": (
+        "The Codex desktop app (ChatGPT.exe) restarts its backends. Save your work before continuing.\n"
+        "The installer will close the app and force stop any remaining listed processes with PID {pids}.\n"
+        "Active sessions will disconnect. Close the listed programs and continue installation? [y/N]",
+        "Codex 데스크톱 앱(ChatGPT.exe)이 백엔드를 다시 실행합니다. 먼저 작업을 저장해 주세요.\n"
+        "인스톨러가 앱을 닫고, PID {pids} 중 남아 있는 프로세스를 강제 종료합니다.\n"
+        "진행 중인 대화가 끊깁니다. 위 프로그램을 종료하고 설치를 계속할까요? [y/N]"),
     "shutdown_targets": (
         "Programs for this termination request:", "이번 종료 요청 대상:"),
     "shutdown_ancestor": (
@@ -264,6 +276,9 @@ _MESSAGES = {
     "shutdown_request_failed": (
         "The installer could not request normal termination of PID {pid}.",
         "인스톨러가 PID {pid}의 정상 종료를 요청하지 못했습니다."),
+    "shutdown_force_failed": (
+        "The installer could not force stop PID {pid}.",
+        "인스톨러가 PID {pid}를 강제 종료하지 못했습니다."),
     "move_intro": (
         "Ghost-ALICE currently stores your work records inside the folder used for installation.",
         "현재 Ghost-ALICE는 설치에 사용한 폴더 안에 작업 기록을 저장하고 있습니다."),

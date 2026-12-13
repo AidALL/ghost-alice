@@ -88,7 +88,7 @@ def popen(argv: Sequence[str], *, env: Mapping[str, str] | None = None, stdout=N
 
 
 def run_command(argv: Sequence[str], *, capture: bool = False, env: Mapping[str, str] | None = None,
-                cwd: Path | None = None, inherit_stdin: bool = False) -> ToolResult:
+                cwd: Path | None = None, inherit_stdin: bool = False, encoding: str | None = None) -> ToolResult:
     """Run any command (git, brew, apt-get ...) with the same sink rules as `run_tool`."""
     merged = dict(os.environ)
     if env:
@@ -96,7 +96,7 @@ def run_command(argv: Sequence[str], *, capture: bool = False, env: Mapping[str,
     kwargs: dict = dict(cwd=cwd, env=merged, stdin=None if inherit_stdin else subprocess.DEVNULL)
     sink = report.sink()
     if capture:
-        kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding=encoding)
     elif sink is not None:
         sink.flush()
         kwargs.update(stdout=sink, stderr=subprocess.STDOUT)

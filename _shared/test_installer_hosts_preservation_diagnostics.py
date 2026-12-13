@@ -65,13 +65,18 @@ class HostCase(unittest.TestCase):
 
 
 class WriterObservationTests(unittest.TestCase):
+    def setUp(self):
+        if not hasattr(os, 'getuid'):
+            # The simulated ps inventories below run on Windows CI too.
+            self.enterContext(mock.patch.object(os, 'getuid', create=True, return_value=1000))
+
     def test_macos_codex_bundle_owns_its_helpers_but_not_an_independent_cli(self):
         with tempfile.TemporaryDirectory() as directory:
             contents = Path(directory) / 'A renamed app.app' / 'Contents'
             contents.mkdir(parents=True)
             (contents / 'Info.plist').write_bytes(plistlib.dumps({
                 'CFBundleIdentifier': 'com.openai.codex', 'CFBundleExecutable': 'ChatGPT'}))
-            app = contents / 'MacOS' / 'ChatGPT'
+            app = (contents / 'MacOS' / 'ChatGPT').as_posix()
             other = Path(directory) / 'ChatGPT.app' / 'Contents'
             other.mkdir(parents=True)
             (other / 'Info.plist').write_bytes(plistlib.dumps({
@@ -115,7 +120,8 @@ class WriterObservationTests(unittest.TestCase):
         rows = [{'ProcessId': 10, 'ParentProcessId': 1, 'Name': 'Codex.exe',
                  'ExecutablePath': r'C:\Program Files\Codex\Codex.exe', 'CommandLine': 'Codex.exe', 'MainWindowHandle': 123},
                 {'ProcessId': 11, 'ParentProcessId': 1, 'Name': 'python.exe', 'ExecutablePath': r'C:\Python\python.exe',
-                 'CommandLine': 'python.exe "C:\\work files\\session_intent_ledger.py" --platform claude', 'MainWindowHandle': 0}]
+                 'CommandLine': 'python.exe "C:\\work files\\session_intent_ledger.py" --platform claude',
+                 'MainWindowHandle': 0, 'StartTime': 1234}]
         with mock.patch.object(hosts.runner, 'run_command', return_value=ToolResult(0, json.dumps(rows))):
             seen = hosts.observe_writers(['claude', 'codex'], platform='win32')
         self.assertEqual((seen['codex'].state, seen['codex'].pids), ('running', (10,)))
@@ -130,8 +136,45 @@ class WriterObservationTests(unittest.TestCase):
         self.assertEqual((seen.state, seen.manual_pids), ('running', (10,)))
         self.assertIn('Main-window lookup unavailable: Access denied', seen.detail)
 
+    def test_windows_only_confirmed_windowless_backends_are_force_candidates(self):
+        rows = [dict(ProcessId=pid, ParentProcessId=1, Name=name, ExecutablePath='C:\\Tools\\' + name,
+                     MainWindowHandle=handle, StartTime=start)
+                for pid, name, handle, start in [(10, 'Codex.exe', 42, 100), (11, 'codex.exe', 0, 101),
+                                                 (12, 'CLAUDE.EXE', 0, 102), (13, 'codex.exe', 0, None),
+                                                 (14, 'codex.exe', None, 104), (15, 'codex helper.exe', 0, 105),
+                                                 (16, 'unrelated.exe', 0, 106), (17, 'codex.exe', 0, 107)]]
+        rows[-1]['WindowLookupError'] = 'Access denied'
+        rows.append(dict(ProcessId=18, ParentProcessId=1, Name='codex.exe', MainWindowHandle=0, StartTime=108))
+        with mock.patch.object(hosts.runner, 'run_command', return_value=ToolResult(0, json.dumps(rows))):
+            seen = hosts.observe_writers(['claude', 'codex'], platform='win32')
+        self.assertEqual(seen['codex'].windows_force, {11: 101})
+        self.assertEqual(seen['claude'].windows_force, {12: 102})
+        self.assertEqual(seen['codex'].manual_pids, (13, 14, 15, 17, 18))
+        self.assertIn('Access denied', seen['codex'].detail)
+        self.assertNotIn(16, seen['codex'].pids)
+
+    def test_windows_only_a_verified_codex_package_owner_can_be_stopped(self):
+        app = r'C:\Program Files\WindowsApps\OpenAI.Codex_26.1209.5187.0_x64__2p2nqsd0c76g0\app'
+        for directory, start, owners, manual in [
+                (app, 100, (10,), ()), (app, 300, (), (11,)), (app, None, (), (11,)),
+                (r'C:\Other\app', 100, (), ()), (app.replace('OpenAI.Codex_', 'OpenAI.Other_'), 100, (), ())]:
+            rows = [dict(ProcessId=10, ParentProcessId=1, ExecutablePath=directory + r'\ChatGPT.exe',
+                         MainWindowHandle=42, StartTime=start),
+                    dict(ProcessId=11, ParentProcessId=10, ExecutablePath=directory + r'\resources\codex.exe',
+                         MainWindowHandle=0, StartTime=200),
+                    dict(ProcessId=12, ParentProcessId=10, Name='shell.exe', MainWindowHandle=0)]
+            with self.subTest(directory=directory, start=start), \
+                    mock.patch.object(hosts.os, 'getpid', return_value=12), \
+                    mock.patch.object(hosts.runner, 'run_command', return_value=ToolResult(0, json.dumps(rows))):
+                seen = hosts.observe_writers(['codex'], platform='win32')['codex']
+            self.assertEqual(tuple(seen.windows_owners), owners)
+            self.assertEqual(seen.ancestor_pids, owners)
+            self.assertEqual(seen.manual_pids, manual)
+            self.assertEqual(set(seen.windows_force), set(seen.pids) - set(manual))
+
     def test_node_host_launcher_and_bound_hook_runner_survive_without_native_host_parent(self):
-        command = 'python3 /runtime/_shared/hook_profile_gate.py run session-intent claude eA=='
+        script = Path('/runtime/_shared/hook_profile_gate.py').absolute().as_posix()
+        command = f'python3 {script} run session-intent claude eA=='
         rows = '10 1 /usr/bin/node\n11 1 /usr/bin/python3\n'
         argv = {10: ['node', '/usr/local/bin/codex'], 11: command.split()}
         with mock.patch.object(hosts.runner, 'run_command', return_value=ToolResult(0, rows)), \
@@ -217,6 +260,32 @@ class WriterObservationTests(unittest.TestCase):
 
 
 class WriterTerminationTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'win32', 'real Windows process lifetime')
+    def test_windows_force_only_the_observed_windowless_process_instance(self):
+        with tempfile.TemporaryDirectory(prefix='ghost 백엔드 ') as directory:
+            backend = Path(directory) / 'codex.exe'
+            shutil.copyfile(Path(os.environ['SystemRoot']) / 'System32' / 'cmd.exe', backend)
+            process = subprocess.Popen([str(backend), '/d', '/q', '/k'], stdin=subprocess.PIPE,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       creationflags=subprocess.CREATE_NO_WINDOW)
+            try:
+                seen = hosts.observe_writers(['codex'])['codex']
+                self.assertIn(process.pid, seen.pids, seen.detail)
+                self.assertEqual(Path(dict(seen.programs)[process.pid]), backend)
+                self.assertNotIn(process.pid, seen.manual_pids)
+                started = seen.windows_force[process.pid]
+                errors = hosts.request_writer_termination([process.pid], windows_force={process.pid: started - 1})
+                self.assertIn(process.pid, errors)
+                self.assertIsNone(process.poll())
+                self.assertEqual(hosts.request_writer_termination([process.pid], windows_force={process.pid: started}), {})
+                self.assertIsNotNone(process.wait(timeout=5))
+                self.assertNotIn(process.pid, hosts.observe_writers(['codex'])['codex'].pids)
+            finally:
+                process.stdin.close()
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=5)
+
     @unittest.skipUnless(sys.platform in ('darwin', 'linux'), 'local POSIX process termination evidence')
     def test_normal_request_allows_own_ledger_cli_to_save_and_exit(self):
         with tempfile.TemporaryDirectory(prefix='ghost writer ') as directory:
@@ -267,6 +336,7 @@ class WriterTerminationTests(unittest.TestCase):
                          [11, 12, 13, 14, 15])
         for command in commands:
             self.assertIn('.CloseMainWindow()', command[-1])
+            self.assertNotIn('.Kill()', command[-1])
             self.assertNotIn('Stop-Process', command[-1])
             self.assertNotIn('taskkill', command[-1])
 
@@ -278,6 +348,9 @@ class WriterTerminationTests(unittest.TestCase):
                         hosts.request_writer_termination([11, invalid], platform=platform)
             with self.assertRaisesRegex(ValueError, 'unavailable'):
                 hosts.request_writer_termination([11], platform='unsupported')
+            for force in ({12: 100}, {11: True}, {11: 0}, {11: '123'}, {11: -1}):
+                with self.subTest(force=force), self.assertRaises(ValueError):
+                    hosts.request_writer_termination([11], windows_force=force, platform='win32')
             kill.assert_not_called()
             run.assert_not_called()
 
