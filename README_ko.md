@@ -28,7 +28,7 @@ Core는 SQLite에 세션 기록을 저장합니다. 설치 후에는 어느 디�
 bash install.sh
 ```
 
-v0.6.2을 그대로 설치하려면 릴리스 압축을 푼 폴더나 `v0.6.2` 태그를 체크아웃한 폴더에서 `bash install.sh --local-source`(Windows에서는 `.\install.cmd --local-source`)를 실행해 주세요. 운영체제별 명령은 [설치 안내](./docs/ko/getting-started/installation.md), 설치본과 로컬 저장소를 갱신하는 방법은 [업데이트](./docs/ko/getting-started/installation.md#업데이트)를 참고해 주세요.
+v0.6.2를 그대로 설치하려면 릴리스 압축을 푼 폴더나 `v0.6.2` 태그를 체크아웃한 폴더에서 `bash install.sh --local-source`(Windows에서는 `.\install.cmd --local-source`)를 실행해 주세요. 운영체제별 명령은 [설치 안내](./docs/ko/getting-started/installation.md), 설치본과 로컬 저장소를 갱신하는 방법은 [업데이트](./docs/ko/getting-started/installation.md#업데이트)를 참고해 주세요.
 
 ## 애드온
 
