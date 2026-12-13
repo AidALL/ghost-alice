@@ -318,11 +318,9 @@ class ThinInstallCmdTests(unittest.TestCase):
         # Without pwsh.exe the wrapper still runs install.ps1 under powershell.exe (Windows PowerShell 5.1);
         # the install.ps1 guard then prints the 7.6 requirement and exits 1, and the wrapper returns that code.
         text = INSTALL_CMD.read_text(encoding="utf-8")
-        pwsh_line = 'pwsh.exe -NoProfile -ExecutionPolicy Bypass -File "%PS1%" %*'
-        fallback_line = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PS1%" %*'
-        self.assertLess(text.index("where pwsh.exe"), text.index(pwsh_line))
-        self.assertLess(text.index(pwsh_line), text.index(fallback_line))
-        self.assertEqual(text.count("exit /b %ERRORLEVEL%"), 2)
+        self.assertLess(text.index("where pwsh.exe"), text.index("-File"))
+        self.assertIn("powershell.exe", text)
+        self.assertEqual(text.count("-File"), 1)
         for token in ("7.6", "PowerShell 7", "winget", "_shared/installer", "python"):
             self.assertNotIn(token, text, msg=token)
         self.assertIn(REQUIREMENT, INSTALL_PS1.read_text(encoding="utf-8-sig"))
@@ -345,6 +343,9 @@ class ThinInstallCmdTests(unittest.TestCase):
                 (root / "install.ps1").write_text(
                     "[Console]::WriteLine(($args -join '|')); "
                     "[Console]::WriteLine(\"$env:PYTHONUTF8|$env:PYTHONIOENCODING\"); "
+                    # An update may replace the running batch file. Reading another line would return 91.
+                    "if ($env:FIXTURE_CHILD_EXIT -eq '37') { "
+                    "Set-Content -Encoding Ascii install.cmd ((' ' * 512) + 'exit /b 91') }; "
                     "exit [int]$env:FIXTURE_CHILD_EXIT\n", encoding="utf-8-sig",
                 )
                 env = installer_env(root)
@@ -361,6 +362,27 @@ class ThinInstallCmdTests(unittest.TestCase):
                         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
                         self.assertIn("first value|second", result.stdout)
                         self.assertIn("1|utf-8", result.stdout)
+
+    @unittest.skipUnless(os.name == "nt", "native CMD is required")
+    def test_installed_cmd_returns_from_the_first_update_across_line_endings(self):
+        # v0.6.0 and v0.6.1 shipped the same launcher. Its next read uses the old byte offset.
+        previous = subprocess.check_output(["git", "show", "v0.6.0:install.cmd"], cwd=REPO_ROOT)
+        with tempfile.TemporaryDirectory(prefix="cmd update ") as temp:
+            root = Path(temp)
+            launcher = root / "ghost-alice.cmd"
+            (root / "ghost-alice.ps1").write_text(
+                "Copy-Item next.cmd ghost-alice.cmd -Force; exit 0\n", encoding="utf-8-sig",
+            )
+            for old, new in ((b"\r\n", b"\n"), (b"\n", b"\r\n")):
+                with self.subTest(old=old, new=new):
+                    launcher.write_bytes(previous.replace(b"\n", old))
+                    replacement = INSTALL_CMD.read_text(encoding="utf-8").encode().replace(b"\n", new)
+                    (root / "next.cmd").write_bytes(replacement)
+                    result = subprocess.run(["cmd.exe", "/d", "/c", launcher.name, "update"],
+                                            cwd=root, env=installer_env(root), capture_output=True, text=True)
+                    self.assertEqual(launcher.read_bytes(), replacement)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(result.stderr, "")
 
 
 if __name__ == "__main__":

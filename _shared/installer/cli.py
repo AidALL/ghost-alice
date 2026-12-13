@@ -561,6 +561,8 @@ def run_install(ctx: Context) -> int:
     if unfinished:
         for item in unfinished:
             report.error(report.retirement_failure(item))
+        if report.report_enabled():
+            _details_log()
         raise InstallerExit(1)
     if not report.run_logged(preservation.encoding_guard, ctx, collected):
         report.error(f"encoding guard failed; invalid-utf8 or semantic asset details: {report.state().log_file}")

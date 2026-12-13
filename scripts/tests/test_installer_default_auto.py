@@ -205,6 +205,10 @@ class RetiredSkillUpgradeTests(unittest.TestCase):
         self.assertIn(str(backup.parent), output)
         self.assertTrue(any('codex' in line and str(self.old) in line and 'retirement-content-changed' in line
                             for line in output.splitlines()), output)
+        logs = set((self.ghost / 'install').glob('*.log'))
+        output = self.invoke([*self.entry, '--platform', 'codex', '--local-source', 'task-router'], expected=1)
+        new_log, = set((self.ghost / 'install').glob('*.log')) - logs
+        self.assertIn(str(new_log), output)
 
 
 class InstallerDefaultAutoTest(unittest.TestCase):
