@@ -22,6 +22,28 @@ spec.loader.exec_module(ledger)
 
 
 class SQLiteAuthorityTests(unittest.TestCase):
+    def test_moved_marker_must_retain_every_original_delivery_key(self):
+        access = ledger._shared_module('ledger_access')
+        source, current = self.root / 'source', self.root / 'current'
+        owner = ('codex', 's')
+        access.write_degrade_marker(source, *owner, entry=access.unrecorded_input('same'))
+        access.write_degrade_marker(current, *owner, entry=access.unrecorded_input('same'))
+        with self.assertRaisesRegex(ValueError, 'companion'):
+            ledger.verify_moved_source(source, current)
+        access.merge_degrade_marker(source, current, *owner)
+        ledger.verify_moved_source(source, current)
+        path = access.degrade_marker_path(current, *owner)
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, 'companion'):
+            ledger.verify_moved_source(source, current)
+        path.write_bytes(b'{}')
+        with self.assertRaises(ValueError):
+            ledger.verify_moved_source(source, current)
+        access.merge_degrade_marker(source, current, *owner)
+        access.degrade_marker_path(source, *owner).write_bytes(b'{')
+        with self.assertRaises(ValueError):
+            ledger.verify_moved_source(source, current)
+
     def moved_source_fixture(self, name):
         source, current = (self.root / name / part for part in ('A', 'B'))
         ledger.record_turn(root=source, platform='codex', session_id='native', raw_input='original input')

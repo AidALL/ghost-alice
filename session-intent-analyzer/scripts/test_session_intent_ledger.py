@@ -627,7 +627,7 @@ for name in ('first-installation', 'second-installation'):
             "intake_status", "latest_input_char_count", "latest_input_digest",
             "latest_input_event_id", "ledger_revision", "native_input_cursors", "native_input_notified_causes",
             "native_input_waiting", "non_goals", "non_input_revision", "open_questions", "pending_native_inputs",
-            "platform", "response_route", "schema_version", "session_id", "updated_at",
+            "platform", "response_route", "schema_version", "session_id", "unrecorded_native_inputs", "updated_at",
             "work_units",
         })
         self.assertEqual(set(self.ledger.consumer_snapshot(state)), {

@@ -1390,6 +1390,16 @@ class IntakeDegradeDoctorTest(NodeRuntimeRunPathCase):
         hook._write_degrade_marker(self.ledger_root, platform, {"session_id": session}, "ledger-write-failed")
         return self.ledger_root / platform / session / "ledger-degraded.json"
 
+    def test_doctor_reads_the_shared_marker_name_and_reports_interrupted_recording(self):
+        import ledger_access
+        with mock.patch.object(ledger_access, 'DEGRADE_MARKER_FILE', 'failure.json'), mock.patch.object(
+                ledger_access, 'DEGRADE_MARKER_SCHEMA', 'test-schema'):
+            ledger_access.write_degrade_marker(self.ledger_root, 'codex', 'stopped',
+                                               entry=ledger_access.unrecorded_input('interrupted'))
+            lines = install_doctor._intake_hook_degraded_lines(self.ghost_alice_root, 'codex')
+        self.assertEqual(lines[0], 'intake-hook-degraded: 1')
+        self.assertIn('codex/stopped: input-recording-unfinished at ', lines[1])
+
     def test_actual_degrade_marker_can_coexist_with_stored_input_and_does_not_change_status(self):
         import session_intent_analyzer_hook as hook
         coords = dict(root=self.ledger_root, platform="codex", session_id="marked")

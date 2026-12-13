@@ -43,6 +43,41 @@ class TransactionTests(unittest.TestCase):
     def write(self, **kwargs):
         return self.ledger.record_turn(**self.identity, **kwargs)
 
+    def test_unrecorded_state_accepts_earlier_sessions_and_rejects_incomplete_entries(self):
+        read = self.ledger._unrecorded_native_inputs
+        self.assertEqual(read({}), [])
+        for value in (None, {}, [None], [{'input_event_id': None}]):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                read({'unrecorded_native_inputs': value})
+
+    def test_open_deliveries_use_one_session_lookup_and_exclude_recorded_input_ids(self):
+        access = self.ledger._shared_module('ledger_access')
+        self.write(raw_input='already recorded')
+        recorded = self.state()['latest_input_event_id']
+        entries = [access.unrecorded_input('same', input_event_id=value) for value in (None, recorded, 'missing')]
+        with self.ledger.storage_transaction(self.root) as db, patch.object(
+                self.ledger, '_input_events', wraps=self.ledger._input_events) as lookup:
+            self.assertEqual(self.ledger._open_unrecorded_inputs(db, 'codex', 'session-a', entries),
+                             [entries[0], entries[2]])
+            lookup.assert_called_once_with(db, 'codex', session_id='session-a', event_ids={recorded, 'missing'})
+            self.assertEqual(self.ledger._open_unrecorded_inputs(db, 'codex', 'other', entries), entries)
+
+    def test_recovered_entries_commit_once_with_the_input_and_roll_back_with_it(self):
+        access = self.ledger._shared_module('ledger_access')
+        first = access.unrecorded_input('one')
+        second = access.unrecorded_input('two', input_event_id='other')
+        observation = self.ledger.build_input_observation(platform='codex', session_id='session-a', raw_input='new')
+        current = access.unrecorded_input('new', input_event_id=observation['input_event_id'])
+        self.write(raw_input='new', observation=observation, unrecorded_inputs=[first, current, first])
+        self.assertEqual(self.state()['unrecorded_native_inputs'], [first])
+        with self.assertRaisesRegex(RuntimeError, 'abort'), self.ledger.storage_transaction(self.root) as db:
+            self.write(raw_input='abort', transaction=db, unrecorded_inputs=[second])
+            raise RuntimeError('abort')
+        self.assertEqual(self.state()['unrecorded_native_inputs'], [first])
+        self.assertEqual(len(self.events()), 1)
+        self.write(raw_input='next', unrecorded_inputs=[second, current, first])
+        self.assertEqual(self.state()['unrecorded_native_inputs'], [first, second])
+
     @unittest.skipIf(os.name == "nt", "POSIX file modes")
     def test_a_state_write_keeps_the_mode_of_the_file_it_replaces(self):
         path = self.root / "state.json"

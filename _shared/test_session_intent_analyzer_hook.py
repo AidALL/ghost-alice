@@ -959,7 +959,7 @@ class LedgerDependencyDegradeTests(unittest.TestCase):
                 "--root", str(self.root),
                 "--context", "prompt_submit",
             ],
-            input=json.dumps({"session_id": "s-degrade", "prompt": "hello"}),
+            input=json.dumps({"session_id": "s-degrade", "prompt": "hello", "turn_id": "broken-turn"}),
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             env=env, check=False,
         )
@@ -999,6 +999,10 @@ class LedgerDependencyDegradeTests(unittest.TestCase):
         self.assertTrue(self._marker().is_file())
         marker = json.loads(self._marker().read_text(encoding="utf-8"))
         self.assertEqual(marker["reason"], "ledger-broken")
+        entry, = marker['unrecorded_inputs']
+        self.assertIsNone(entry['input_event_id'])
+        self.assertEqual(entry['turn_id'], 'broken-turn')
+        self.assertEqual(entry['input_digest'], ledger_api.text_digest('hello'))
 
     def test_absent_ledger_writes_no_marker(self) -> None:
         # ABSENT is the documented baseline degrade; it must stay marker-free so intentionally ledger-less setups are not routed fail-closed.
@@ -1034,6 +1038,147 @@ class DegradeMarkerWriteTests(unittest.TestCase):
         import session_intent_analyzer_hook
 
         self.hook = session_intent_analyzer_hook
+        self.access = self.hook.ledger_access
+        self.ledger = self.hook._LEDGER
+        self.session = 's-marker'
+        self.owner = (self.root, 'codex', self.session)
+        self.marker = self.access.degrade_marker_path(*self.owner)
+
+    def submit(self, prompt, platform='codex'):
+        payload = dict(session_id=self.session, prompt=prompt, turn_id='turn-' + prompt)
+        with patch.object(self.hook, 'read_payload', return_value=payload), patch('sys.stdout', new=io.StringIO()) as out:
+            code = self.hook.main(['--platform', platform, '--root', str(self.root), '--context', 'prompt_submit',
+                                   '--format', 'json'])
+        self.assertEqual(code, 0)
+        return json.loads(out.getvalue())
+
+    def state(self, platform='codex'):
+        return self.ledger.read_session_state(root=self.root, platform=platform, session_id=self.session)
+
+    def test_interruption_before_recording_leaves_the_original_delivery(self):
+        with patch.object(self.hook, 'record_turn', side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.submit('interrupted')
+        marker = json.loads(self.marker.read_text(encoding='utf-8'))
+        self.assertEqual(marker['reason'], 'input-recording-unfinished')
+        entry, = marker['unrecorded_inputs']
+        self.assertEqual(entry['turn_id'], 'turn-interrupted')
+        self.assertTrue(entry['input_event_id'])
+
+    def test_failure_then_recovery_and_reimport_preserve_one_delivery_in_state(self):
+        with patch.object(self.hook, 'record_turn', side_effect=sqlite3.OperationalError('database is locked')):
+            self.assertTrue(self.submit('failed')['continue'])
+        marker = json.loads(self.marker.read_text(encoding='utf-8'))
+        self.assertEqual(marker['reason'], 'ledger-write-failed')
+        entry, = marker['unrecorded_inputs']
+        self.assertEqual(entry['turn_id'], 'turn-failed')
+        source = self.root / 'copy'
+        self.access.merge_degrade_marker(self.root, source, 'codex', self.session)
+        self.submit('next')
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.state()['unrecorded_native_inputs'], [entry])
+        self.access.merge_degrade_marker(source, *self.owner)
+        self.submit('last')
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.state()['unrecorded_native_inputs'], [entry])
+
+    def test_two_failed_claude_deliveries_leave_two_keys_and_recovery_stages_only_the_new_input(self):
+        owner = (self.root, 'claude', self.session)
+        with patch.object(self.hook, 'stage_native_input', side_effect=sqlite3.OperationalError('database is locked')):
+            for _ in range(2):
+                self.assertNotIn('ghostAliceInputIdLine', self.submit('same', 'claude'))
+        entries = self.access.unrecorded_inputs(*owner)
+        self.assertEqual(len({self.access.unrecorded_input_key(item) for item in entries}), 2)
+        for item in entries:
+            self.assertEqual(item['input_digest'], self.ledger.text_digest('same'))
+            self.assertIsNone(item['turn_id'])
+        self.submit('same', 'claude')
+        self.assertFalse(self.access.degrade_marker_path(*owner).exists())
+        self.assertEqual(self.state('claude')['unrecorded_native_inputs'], [])
+        self.assertEqual(len(self.state('claude')['pending_native_inputs']), 1)
+
+    def test_an_entry_that_arrives_during_record_turn_survives_cleanup(self):
+        later = self.access.unrecorded_input('later')
+        record_turn = self.hook.record_turn
+
+        def overlap(**kwargs):
+            self.access.write_degrade_marker(*self.owner, entry=later)
+            return record_turn(**kwargs)
+
+        with patch.object(self.hook, 'record_turn', side_effect=overlap):
+            self.submit('first')
+        self.assertEqual(self.access.unrecorded_inputs(*self.owner), [later])
+        self.assertEqual(self.state()['unrecorded_native_inputs'], [])
+
+    def test_an_earlier_hook_finishing_after_a_later_hook_reuses_its_key_and_only_failure_stays_open(self):
+        record_turn = self.hook.record_turn
+        copied = []
+
+        def finish_second_first(**kwargs):
+            with patch.object(self.hook, 'record_turn', record_turn):
+                self.submit('second')
+            copied.append(self.state()['unrecorded_native_inputs'][-1])
+            if kwargs['raw_input'] == 'fail':
+                raise sqlite3.OperationalError('database is locked')
+            return record_turn(**kwargs)
+
+        with patch.object(self.hook, 'record_turn', side_effect=finish_second_first):
+            self.submit('success')
+            self.submit('fail')
+        self.assertEqual([item['turn_id'] for item in copied], ['turn-success', 'turn-fail'])
+        entries = self.state()['unrecorded_native_inputs']
+        self.assertEqual(entries, copied)
+        self.assertEqual(self.access.unrecorded_inputs(*self.owner), [copied[1]])
+        with self.ledger.storage_transaction(self.root) as db:
+            self.assertEqual(self.ledger._open_unrecorded_inputs(db, 'codex', self.session, entries), [copied[1]])
+
+    def test_receipt_failure_keeps_the_recorded_id_and_next_hook_excludes_it(self):
+        with patch.object(self.hook, 'input_receipt', side_effect=ValueError):
+            self.submit('recorded')
+        entry, = self.access.unrecorded_inputs(*self.owner)
+        self.assertEqual(entry['input_event_id'], self.state()['latest_input_event_id'])
+        self.submit('next')
+        self.assertEqual(self.state()['unrecorded_native_inputs'], [])
+        self.assertFalse(self.marker.exists())
+
+    def test_unavailable_marker_lock_cannot_turn_a_committed_input_into_a_failure(self):
+        self.marker.with_name(self.marker.name + '.lock').mkdir(parents=True)
+        output = self.submit('stored')
+        self.assertEqual(self.state()['latest_input_digest'], self.ledger.text_digest('stored'))
+        self.assertEqual(output['ghostAliceSurface'], 'routine')
+        self.assertIn(RECEIPT_START, output['hookSpecificOutput']['additionalContext'])
+
+    def test_invalid_marker_identifiers_do_not_block_recovery_of_valid_deliveries(self):
+        valid = self.access.unrecorded_input('old')
+        self.access.write_degrade_marker(*self.owner, entry=valid)
+        data = json.loads(self.marker.read_text(encoding='utf-8'))
+        data['unrecorded_inputs'].extend([dict(valid, transport_observation_id=[]), dict(valid, input_event_id={})])
+        self.marker.write_text(json.dumps(data), encoding='utf-8')
+        for prompt in ('first', 'second'):
+            self.assertEqual(self.submit(prompt)['ghostAliceSurface'], 'routine')
+        self.assertEqual(self.state()['unrecorded_native_inputs'], [valid])
+        self.assertFalse(self.marker.exists())
+
+    def test_missing_codex_adapter_still_leaves_the_prompt_digest_and_reason(self):
+        with patch.dict(sys.modules, {'codex_transcript_adapter': None}):
+            self.assertTrue(self.submit('missing')['continue'])
+        data = json.loads(self.marker.read_text(encoding='utf-8'))
+        self.assertEqual(data['reason'], 'ledger-write-failed')
+        entry, = data['unrecorded_inputs']
+        self.assertEqual(entry['input_digest'], self.ledger.text_digest('missing'))
+        self.assertIsNone(entry['turn_id'])
+
+    def test_unavailable_entry_builder_still_leaves_the_failure_reason(self):
+        with patch.object(self.access, 'unrecorded_input', side_effect=ImportError):
+            self.assertTrue(self.submit('missing')['continue'])
+        data = json.loads(self.marker.read_text(encoding='utf-8'))
+        self.assertEqual(data['reason'], 'ledger-write-failed')
+        self.assertEqual(data['unrecorded_inputs'], [])
+
+    def test_a_failed_marker_write_does_not_block_intake(self):
+        with patch.object(self.access, 'write_degrade_marker', side_effect=OSError) as write:
+            self.assertEqual(self.submit('stored')['ghostAliceSurface'], 'routine')
+        write.assert_called_once()
+        self.assertEqual(self.state()['latest_input_digest'], self.ledger.text_digest('stored'))
 
     def test_the_marker_goes_through_atomic_write_and_its_write_error_is_not_raised(self) -> None:
         import atomic_write
@@ -1046,6 +1191,7 @@ class DegradeMarkerWriteTests(unittest.TestCase):
             self.hook._write_degrade_marker(self.root, "codex", payload, "ledger-write-failed")
         self.assertEqual(marker.read_bytes(), before)
         self.assertEqual(json.loads(before)["reason"], "ledger-broken")
+        self.assertEqual(json.loads(before)["unrecorded_inputs"], [])
 
 
 def _load_fresh(name: str):

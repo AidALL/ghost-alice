@@ -243,6 +243,7 @@ def default_state(platform: str, session_id: str) -> dict[str, Any]:
         "canonical_input_event_id": "",
         "current_context_input_event_id": "",
         "pending_native_inputs": [],
+        "unrecorded_native_inputs": [],
         "native_input_cursors": {},
         "native_input_waiting": {},
         "native_input_notified_causes": [],
@@ -1069,7 +1070,7 @@ def verify_moved_source(source: Path, current: Path) -> dict:
     """Verify retained source data and return its physical baseline for installer cleanup.
 
     This check neither retires nor deletes a root. Unknown tables and original companion files retain
-    exact contents; current Core projections and discovery pointers may advance while history remains.
+    exact contents except for discovery pointers and failure markers. A merged marker retains each source delivery.
     The final source comparison authenticates the captured baseline; callers must not recapture it.
     """
     source, current = (Path(path).expanduser().absolute() for path in (source, current))
@@ -1092,6 +1093,16 @@ def verify_moved_source(source: Path, current: Path) -> dict:
                     raise ValueError(f'Moved ledger does not retain source companion: {relative}')
             elif retained.get(relative) != value:
                 parts = Path(relative).parts
+                if len(parts) == 3 and value[0] == 'file' and retained.get(relative, (None,))[0] == 'file':
+                    access = _shared_module('ledger_access')
+                    platform, session_id, name = parts
+                    if name == access.DEGRADE_MARKER_FILE:
+                        original_keys, retained_keys = (
+                            {access.unrecorded_input_key(entry) for entry in
+                             access.unrecorded_inputs(root, platform, session_id, strict=True)}
+                            for root in (source, current))
+                        if original_keys <= retained_keys:
+                            continue
                 if (len(parts) == 2 and Path(relative) == current_session_pointer_path(Path(), parts[0])
                         and value[0] == 'file' and retained.get(relative, (None,))[0] == 'file'):
                     selected = read_current_session_pointer(source, parts[0])
@@ -1646,6 +1657,36 @@ def _commit_turn(connection, state, observation, *, has_input, intent_delta, rec
     return state
 
 
+def _unrecorded_native_inputs(state):
+    """Read delivery records from the session state. Earlier releases had no such field."""
+    entries = state.get('unrecorded_native_inputs', [])
+    access = _shared_module('ledger_access')
+    if not isinstance(entries, list) or not all(access.is_unrecorded_input(item) for item in entries):
+        raise ValueError('unrecorded native input state is invalid')
+    return entries
+
+
+def _open_unrecorded_inputs(connection, platform, session_id, entries):
+    """An overlapping hook may have recorded its input since another hook copied its delivery."""
+    event_ids = {item['input_event_id'] for item in entries if item['input_event_id'] is not None}
+    events = _input_events(connection, platform, session_id=session_id, event_ids=event_ids)
+    recorded = {event['event_id'] for _, _, event in events}
+    return [item for item in entries if item['input_event_id'] is None or item['input_event_id'] not in recorded]
+
+
+def _stage_unrecorded_inputs(connection, state, unrecorded_inputs, input_event_id):
+    """Append each unresolved delivery once, except for the input this transaction is about to record."""
+    entries = _unrecorded_native_inputs(state)
+    key = _shared_module('ledger_access').unrecorded_input_key
+    known = {key(item) for item in entries}
+    for item in _open_unrecorded_inputs(connection, state['platform'], state['session_id'], unrecorded_inputs):
+        delivery = key(item)
+        if delivery not in known and item['input_event_id'] != input_event_id:
+            entries.append(item)
+            known.add(delivery)
+    state['unrecorded_native_inputs'] = entries
+
+
 def record_turn(
     *,
     root: Path | None = None,
@@ -1661,6 +1702,7 @@ def record_turn(
     raw_user_input=_UNSET,
     source=_UNSET,
     link_key: str | None = None,
+    unrecorded_inputs=(),
 ) -> dict[str, Path]:
     root = default_root() if root is None else root
     if raw_user_input is not _UNSET:
@@ -1696,6 +1738,8 @@ def record_turn(
         state = _load_state_for_update(connection, paths, platform, session_id)
         _check_expected(connection, state, expected_input_event_id, expected_revision,
                         new_input=raw_input is not None and not intent_delta)
+        if unrecorded_inputs:
+            _stage_unrecorded_inputs(connection, state, unrecorded_inputs, observation['input_event_id'])
         # The write names the input it answers. The first input of a session, sent with a delta, names itself.
         named_input = expected_input_event_id
         if named_input is None and raw_input is not None and intent_delta:
