@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Ghost-ALICE OS: Claude Code와 Codex를 위한 거버넌스 계층</title>
-  <meta name="description" content="Ghost-ALICE OS는 Claude Code와 Codex를 위한 거버넌스 계층입니다. 응답 모델에게 인간 사용자의 목적을 지키고 주장마다 원본 근거와 대조하라고 지시하며, Claude Code나 Codex가 알린 도구 호출과 그 호출이 사용한 파일이나 명령을 인간 사용자가 확인할 수 있게 기록합니다.">
+  <title>Ghost-ALICE OS — AI 작업 기록과 검토</title>
+  <meta name="description" content="Ghost-ALICE는 AI가 답하기 전에 결과를 요청과 대조해 빠뜨린 부분을 보완하도록 돕는다. 사용한 파일의 경로와 실행한 명령은 사용자의 컴퓨터에 기록한다.">
   <link rel="alternate" hreflang="en" href="https://aidall.github.io/ghost-alice/">
   <link rel="alternate" hreflang="ko" href="https://aidall.github.io/ghost-alice/index_ko.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ghost-ALICE OS">
   <meta property="og:title" content="Ghost-ALICE OS">
-  <meta property="og:description" content="Ghost-ALICE OS는 Claude Code와 Codex를 위한 거버넌스 계층입니다. 응답 모델에게 인간 사용자의 목적을 지키고 주장마다 원본 근거와 대조하라고 지시하며, Claude Code나 Codex가 알린 도구 호출과 그 호출이 사용한 파일이나 명령을 인간 사용자가 확인할 수 있게 기록합니다.">
+  <meta property="og:description" content="Ghost-ALICE는 AI가 답하기 전에 결과를 요청과 대조해 빠뜨린 부분을 보완하도록 돕는다. 사용한 파일의 경로와 실행한 명령은 사용자의 컴퓨터에 기록한다.">
   <meta property="og:url" content="https://aidall.github.io/ghost-alice/index_ko.html">
   <meta property="og:image" content="https://aidall.github.io/ghost-alice/imgs/Ghost-ALICE_logo.png">
   <meta property="og:image:alt" content="Ghost-ALICE OS 로고">
@@ -27,397 +27,129 @@
       }
     })();
   </script>
-  <style>
-    :root,
-    html[data-theme="light"] {
-      color-scheme: light;
-      --bg: #f7f8f4;
-      --surface: #ffffff;
-      --surface-2: #eef2ed;
-      --ink: #18201b;
-      --muted: #59645e;
-      --subtle: #7d867f;
-      --line: #d8ded6;
-      --accent: #0f766e;
-      --accent-2: #b45309;
-      --accent-3: #334155;
-      --code: #101614;
-      --code-line: #27332f;
-      --topbar-bg: rgba(247, 248, 244, 0.92);
-      --support-bg: #edf1f2;
-      --theme-active: #ffffff;
-      --radius: 8px;
-      --shadow: 0 18px 50px rgba(24, 32, 27, 0.08);
-    }
-
-    @media (prefers-color-scheme: dark) {
-      :root:not([data-theme="light"]) {
-        color-scheme: dark;
-        --bg: #0d1117;
-        --surface: #151b22;
-        --surface-2: #202832;
-        --ink: #eef5f1;
-        --muted: #aeb9b4;
-        --subtle: #7f8a86;
-        --line: #29343f;
-        --accent: #2dd4bf;
-        --accent-2: #a78bfa;
-        --accent-3: #cbd5e1;
-        --code: #080d12;
-        --code-line: #1c2732;
-        --topbar-bg: rgba(13, 17, 23, 0.9);
-        --support-bg: #121a20;
-        --theme-active: #24313c;
-        --shadow: 0 18px 54px rgba(0, 0, 0, 0.28);
-      }
-    }
-
-    html[data-theme="dark"] {
-      color-scheme: dark;
-      --bg: #0d1117;
-      --surface: #151b22;
-      --surface-2: #202832;
-      --ink: #eef5f1;
-      --muted: #aeb9b4;
-      --subtle: #7f8a86;
-      --line: #29343f;
-      --accent: #2dd4bf;
-      --accent-2: #a78bfa;
-      --accent-3: #cbd5e1;
-      --code: #080d12;
-      --code-line: #1c2732;
-      --topbar-bg: rgba(13, 17, 23, 0.9);
-      --support-bg: #121a20;
-      --theme-active: #24313c;
-      --shadow: 0 18px 54px rgba(0, 0, 0, 0.28);
-    }
-
-    * { box-sizing: border-box; }
-    html { background: var(--bg); }
-    body {
-      margin: 0;
-      background: var(--bg);
-      color: var(--ink);
-      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      line-height: 1.55;
-      transition: background-color 160ms ease, color 160ms ease;
-    }
-    html[lang="ko"] body { word-break: keep-all; }
-    a { color: inherit; }
-    .wrap { width: min(1120px, calc(100% - 40px)); margin: 0 auto; }
-    .topbar {
-      position: sticky;
-      top: 0;
-      z-index: 20;
-      background: var(--topbar-bg);
-      border-bottom: 1px solid var(--line);
-      backdrop-filter: blur(14px);
-    }
-    .topbar-inner {
-      min-height: 64px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 20px;
-    }
-    .brand {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      text-decoration: none;
-      font-weight: 760;
-    }
-    .brand img { width: 30px; height: 30px; }
-    .nav {
-      display: flex;
-      align-items: center;
-      gap: 16px;
-      color: var(--muted);
-      font-size: 14px;
-    }
-    .nav a { text-decoration: none; }
-    .topbar-actions {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      min-width: 0;
-    }
-    .theme-toggle {
-      display: inline-flex;
-      align-items: center;
-      gap: 2px;
-      padding: 3px;
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      background: var(--surface-2);
-    }
-    .theme-option {
-      min-height: 30px;
-      padding: 0 9px;
-      border: 0;
-      border-radius: 6px;
-      background: transparent;
-      color: var(--muted);
-      cursor: pointer;
-      font: inherit;
-      font-size: 12px;
-      font-weight: 720;
-    }
-    .theme-option[aria-pressed="true"] {
-      background: var(--theme-active);
-      color: var(--ink);
-      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
-    }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      min-height: 40px;
-      padding: 0 14px;
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      background: var(--surface);
-      color: var(--ink);
-      text-decoration: none;
-      font-size: 14px;
-      font-weight: 680;
-      cursor: pointer;
-      transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
-    }
-    .hero {
-      --hero-lockup-width: clamp(15rem, 21vw, 18rem);
-      --hero-action-width: min(100%, 36rem);
-      padding: 40px 0 28px;
-    }
-    .hero-grid {
-      display: grid;
-      grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
-      gap: 36px;
-      align-items: center;
-    }
-    .hero-grid > * { min-width: 0; }
-    .eyebrow {
-      color: var(--accent);
-      font-size: 13px;
-      font-weight: 760;
-      text-transform: uppercase;
-    }
-    .hero-copy {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      text-align: center;
-    }
-    .sr-only {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      padding: 0;
-      margin: -1px;
-      overflow: hidden;
-      clip: rect(0, 0, 0, 0);
-      white-space: nowrap;
-      border: 0;
-    }
-    .hero-logo-lockup {
-      inline-size: min(100%, var(--hero-lockup-width));
-      margin: 14px auto 22px;
-      border-radius: var(--radius);
-      background: #050b1a;
-      box-shadow: var(--shadow);
-      overflow: hidden;
-    }
-    .hero-logo-lockup img {
-      width: 100%;
-      height: auto;
-      display: block;
-    }
-    .lead {
-      max-inline-size: min(100%, 36rem);
-      color: var(--muted);
-      font-size: 18px;
-    }
-    .actions {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: center;
-      inline-size: var(--hero-action-width);
-      gap: 10px;
-      margin-top: 26px;
-    }
-    .hero-visual { display: flex; justify-content: center; }
-    code { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace; }
-    section { padding: 56px 0; }
-    .section-head {
-      display: flex;
-      justify-content: space-between;
-      gap: 20px;
-      align-items: end;
-      margin-bottom: 22px;
-    }
-    h2 {
-      margin: 0;
-      font-size: 40px;
-      line-height: 1.08;
-      letter-spacing: 0;
-    }
-    .section-note {
-      max-width: 520px;
-      color: var(--muted);
-      margin: 0;
-    }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 14px;
-    }
-    .card {
-      min-height: 150px;
-      padding: 18px;
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      background: var(--surface);
-    }
-    .card h3 {
-      margin: 0 0 8px;
-      font-size: 18px;
-    }
-    .card p {
-      margin: 0 0 14px;
-      color: var(--muted);
-      font-size: 14px;
-    }
-    .card a {
-      color: var(--accent);
-      font-weight: 720;
-      text-decoration: none;
-    }
-    .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-    .eyebrow a { color: inherit; }
-    .section-text {
-      max-width: 46rem;
-      margin: 0 0 18px;
-      color: var(--muted);
-      font-size: 18px;
-    }
-    .section-text a { color: var(--accent); font-weight: 720; }
-    .actions.start { justify-content: flex-start; inline-size: auto; }
-
-    a:focus-visible, button:focus-visible { outline: 3px solid var(--accent-2); outline-offset: 4px; }
-    .skip-link { position: absolute; top: -80px; left: 12px; padding: 12px; background: var(--surface); z-index: 30; }
-    .skip-link:focus { top: 8px; }
-    .support-section { background: var(--support-bg); }
-    footer {
-      padding: 28px 0;
-      border-top: 1px solid var(--line);
-      color: var(--subtle);
-      font-size: 13px;
-    }
-    @media (max-width: 900px) {
-      .hero-grid { grid-template-columns: 1fr; }
-      .hero-visual { grid-row: 1; }
-      .hero { padding-top: 24px; }
-      .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .nav { width: 100%; order: 3; flex-wrap: wrap; gap: 8px 14px; font-size: 13px; }
-      .topbar-inner { gap: 10px; flex-wrap: wrap; padding-block: 10px; }
-    }
-    @media (max-width: 680px) {
-      h2 { font-size: 32px; }
-      .lead { font-size: 17px; }
-      .actions {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-      .btn {
-        min-width: 0;
-        padding: 0 10px;
-      }
-      .grid { grid-template-columns: 1fr; }
-      .section-text { font-size: 17px; }
-      .section-head { display: block; }
-      .section-note { margin-top: 10px; }
-    }
-    @media (max-width: 560px) {
-      .wrap { width: min(1120px, calc(100% - 28px)); }
-      .brand span { max-width: 150px; }
-      .theme-option { padding: 0 7px; }
-      h2 { font-size: 28px; }
-    }
-    section[id] { scroll-margin-top: 112px; }
-  </style>
+  <link rel="icon" href="./icon.png">
   <link rel="stylesheet" href="./docs/assets/quick-install.css">
+  <link rel="stylesheet" href="./docs/assets/home.css">
   <script defer src="./docs/assets/quick-install.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">본문으로 이동</a>
-  <header class="topbar"><div class="wrap topbar-inner">
-    <a class="brand" href="./index_ko.html"><img src="icon.png" alt="" aria-hidden="true"><span>Ghost-ALICE OS</span></a>
-    <nav class="nav" aria-label="주요 메뉴">
-      <a href="#get-started">설치</a><a href="#why">만든 이유</a><a href="#features">기능</a><a href="#how-it-works">작동 방식</a><a href="#routes">문서</a><a href="https://github.com/AidALL/ghost-alice/wiki/홈">위키</a>
+  <header class="topbar"><div class="wrap">
+    <a class="brand" href="./index_ko.html"><img src="icon.png" alt="" width="33" height="33">Ghost-ALICE OS</a>
+    <nav aria-label="주요 메뉴">
+      <a href="#get-started">설치</a>
+      <a href="#features">기능</a>
+      <a href="#how-it-works">작동 방식</a>
+      <a href="#routes">문서</a>
+      <a href="https://github.com/AidALL/ghost-alice">GitHub <span aria-hidden="true">↗</span></a>
     </nav>
-    <div class="topbar-actions">
-      <a class="btn language-link" href="./index.html" lang="en" hreflang="en">English</a>
-      <div class="theme-toggle" role="group" aria-label="테마">
-        <button class="theme-option" type="button" data-theme-choice="system" aria-pressed="true">자동</button>
-        <button class="theme-option" type="button" data-theme-choice="light" aria-pressed="false">밝게</button>
-        <button class="theme-option" type="button" data-theme-choice="dark" aria-pressed="false">어둡게</button>
+    <div class="tools">
+      <a class="language" href="./index.html" lang="en" hreflang="en">English</a>
+      <div class="themes" role="group" aria-label="테마">
+        <button class="theme-option" type="button" data-theme-choice="system" title="자동" aria-label="자동" aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v13H3z M8 21h8 M12 17v4"/></svg></button>
+        <button class="theme-option" type="button" data-theme-choice="light" title="밝게" aria-label="밝게" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1.5 1.5 M17.5 17.5L19 19 M5 19l1.5-1.5 M17.5 6.5L19 5 M17 12a5 5 0 1 1-10 0a5 5 0 1 1 10 0"/></svg></button>
+        <button class="theme-option" type="button" data-theme-choice="dark" title="어둡게" aria-label="어둡게" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 14A9.5 9.5 0 0 1 10 3a9 9 0 1 0 11 11Z"/></svg></button>
       </div>
     </div>
   </div></header>
   <main id="main" tabindex="-1">
-    <section class="hero" id="get-started" aria-labelledby="hero-heading"><div class="wrap hero-grid">
-      <div class="hero-copy">
-        <div class="eyebrow">에이전트 거버넌스 계층 · <a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.6.3">Core 0.6.3</a></div>
-        <h1 class="sr-only" id="hero-heading">Ghost-ALICE OS</h1>
-        <div class="hero-logo-lockup"><img src="imgs/Ghost-ALICE_logo.png" alt="Ghost-ALICE OS"></div>
-        <p class="lead">Claude Code와 Codex가 내 요청을 어떻게 이해했고 어떤 명령을 실행했는지, 어떤 파일을 사용했는지 Ghost-ALICE로 확인하세요.</p>
-        <div class="actions"><a class="btn" href="./docs/ko/getting-started/installation.html">설치 안내</a><a class="btn" href="https://github.com/AidALL/ghost-alice">GitHub에서 보기</a></div>
+    <section class="hero" id="why" aria-labelledby="hero-heading">
+      <div class="wrap hero-grid">
+        <div class="hero-logo-lockup"><img src="imgs/Ghost-ALICE_logo.png" alt="Ghost-ALICE OS" width="1254" height="1254" fetchpriority="high"></div>
+        <div class="intro">
+          <h1 id="hero-heading">AI가 답하기 전에<br><em>요청과 결과를 대조한다</em></h1>
+          <p class="lead">Ghost-ALICE를 설치하면 AI가 요청을 어떻게 이해했는지 먼저 설명한다. 빠뜨린 부분은 보완하고, 확인하지 못한 내용은 따로 밝힌다. 사용한 파일의 경로와 실행한 명령은 내 컴퓨터에 기록된다.</p>
+          <a class="jump" href="#get-started">설치·업데이트 <span aria-hidden="true">↓</span></a>
+          <div class="support">
+            <div id="support-label">현재 지원 <a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.6.3">Core 0.6.3</a></div>
+            <table aria-labelledby="support-label">
+              <tr><th scope="row">생성 백엔드</th><th scope="col">Claude</th><th scope="col">GPT</th></tr>
+              <tr><th scope="row">설치 대상 앱</th><td>Claude Code</td><td>Codex</td></tr>
+            </table>
+          </div>
+        </div>
+        <fieldset class="examples">
+          <legend>작업 예시</legend>
+          <input name="case" id="report" type="radio" aria-controls="report-example" checked>
+          <label for="report">보고서 검토</label>
+          <input name="case" id="code" type="radio" aria-controls="code-example">
+          <label for="code">코드 수정</label>
+          <div class="sample" id="report-example">
+            <p class="request">“원본은 그대로 두고 매출 합계만 검산해 줘.”</p>
+            <dl>
+              <div><dt>작업 범위</dt><dd>원본 두 파일을 읽고 매출 합계만 비교</dd></div>
+              <div><dt>금액 대조</dt><dd><code>보고서.pdf</code> 1,200만 원 · <code>매출표.xlsx</code> 1,250만 원</dd></div>
+              <div><dt>검증 결과</dt><dd><strong>보고서가 50만 원 적음</strong> · 원본 두 파일 모두 변경 없음</dd></div>
+            </dl>
+          </div>
+          <div class="sample" id="code-example">
+            <p class="request">“화면은 그대로 두고 로그인 오류만 고쳐 줘.”</p>
+            <dl>
+              <div><dt>작업 범위</dt><dd>로그인 처리만 수정하고 화면 코드는 유지</dd></div>
+              <div><dt>실행 기록</dt><dd><code>auth.js</code> 수정 후 <code>npm test</code> 실행</dd></div>
+              <div><dt>검증 결과</dt><dd>로그인 테스트 3개 통과 <strong>화면 동작은 미확인</strong></dd></div>
+            </dl>
+          </div>
+        </fieldset>
       </div>
-      <div class="hero-visual"><div class="quick-panel">
-        <h2>한 줄로 설치·업데이트</h2>
-        <p>작업을 저장하고 PowerShell이나 터미널을 따로 여세요. 내 운영체제의 명령을 복사해 붙여넣고 Enter를 누르세요.</p>
-        <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
-        <details><summary>명령 보기</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
-        <h3><span>Linux · macOS · WSL <small>터미널</small></span></h3>
-        <details><summary>명령 보기</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
-        <p class="install-help">앱 종료에 동의할 때만 <code>y</code>와 Enter를 누르세요.<br><a href="https://git-scm.com/downloads">Git 필수</a> · <a href="https://learn.microsoft.com/ko-kr/powershell/scripting/install/installing-powershell-on-windows">Windows는 PowerShell 7.6 이상 필수</a></p>
-        <p class="install-links"><a href="./docs/ko/getting-started/installation.html#설치가-멈췄을-때">설치가 멈췄을 때</a> · <a href="./docs/ko/getting-started/installation.html#업데이트">업데이트 안내</a></p>
-      </div></div>
-    </div></section>
-    <section class="support-section" id="why" aria-labelledby="why-heading"><div class="wrap">
-      <div class="section-head"><h2 id="why-heading">상한이 아니라 하한</h2></div>
-      <p class="section-text">응답 모델이 흔히 저지르는 실수가 있습니다. 긴 세션의 앞부분에서 정한 제약을 잊고, 결과를 확인하기 전에 성공했다고 보고하고, 요청 범위 밖의 작업까지 실행합니다. 사용자는 응답 모델이 무엇을 조회하고 변경했는지 쉽게 알 수 없습니다. Ghost-ALICE의 설계 목표는 응답 모델의 작업 품질이 받아들일 수 있는 하한 아래로 떨어지지 않게 하는 것입니다. 가장 숙련된 사용자가 이미 도달한 상한을 더 올리는 것은 그 목표가 아닙니다. <a href="https://github.com/AidALL/ghost-alice/wiki/설계-원칙">설계 원칙 읽기</a></p>
-    </div></section>
-    <section id="features" aria-labelledby="features-heading"><div class="wrap">
-      <div class="section-head"><h2 id="features-heading">Ghost-ALICE가 응답 모델에게 지시하는 일</h2></div>
-      <div class="grid grid-4">
-<div class="card"><h3>인간 사용자의 입력을 어떻게 해석했는지 기록합니다</h3><p>도구가 필요한 작업에서 응답 모델은 목적, 제약 또는 완료 조건을 새로 해석하거나 다르게 해석하면 다음 도구 호출 전에 그 내용을 원장에 기록하고 사용자에게 보여 줍니다. 로컬 파일이나 Git 상태를 읽고 찾은 사실만 답할 때는 이 기록을 생략합니다. 인간 사용자의 입력에 합리적인 해석이 여럿이고 해석에 따라 다음 행동이 달라지면, 응답 모델은 그 행동 전에 인간 사용자에게 묻습니다.</p><a href="https://github.com/AidALL/ghost-alice/wiki/설계-원칙#대조와-피드백">설계 원칙</a></div>
-<div class="card"><h3>주장을 근거와 대조합니다</h3><p>응답 모델은 주장마다 원본 근거와 대조하고, 답변 전체를 인간 사용자의 목적과 대조합니다. 완료 조건을 뒷받침하는 근거가 없으면 완료를 주장하지 않고, 그 완료 조건을 실패나 미해결로 보고합니다.</p><a href="https://github.com/AidALL/ghost-alice/wiki/검증과-증거">검증과 증거</a></div>
-<div class="card"><h3>구현 전에 작업 범위 선언을 작성합니다</h3><p>응답 모델은 구현을 시작하기 전에 인간 사용자의 지시가 허가한 작업 안에서 작업 범위 선언을 작성합니다. 응답 모델은 조회하거나 변경하도록 허용한 대상과 다음에 실행하도록 허용한 행동을 선언하고, 금지하는 경로·계층·행동, 완료 조건, 중지 조건을 기록합니다. 금지 항목은 인간 사용자의 금지, 프로젝트 지침의 금지 또는 응답 모델이 스스로 정한 더 좁은 한도에서 나올 수 있으며, 작업 범위 선언의 필드는 각 금지 항목의 출처를 표시하지 않습니다. 응답 모델은 도구를 호출하기 전에 그 호출을 작업 범위 선언과 대조합니다.</p><a href="https://github.com/AidALL/ghost-alice/blob/main/boundary-contract/SKILL.md">작업 범위 선언</a></div>
-<div class="card"><h3>호출 의도와 핵심 변경을 보입니다</h3><p>아직 내리지 않은 결정을 위해 정보를 조회하는 도구 호출이면, 응답 모델은 호출 전에 그 의도와 이유를 밝힙니다. 답변에는 핵심 변경과 그 내용을 보입니다. 응답 모델과 별개로 io-trace 훅은 Claude Code나 Codex가 알린 도구 호출마다 감사 기록을 작성합니다.</p><a href="https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#io-trace-transparency-rule">io-trace 규칙</a></div>
+    </section>
+    <section id="get-started" aria-labelledby="install-heading">
+      <div class="wrap install">
+        <div class="instruction">
+          <h2 id="install-heading">설치 및 업데이트</h2>
+          <p>처음 쓰는 앱은 한 번 실행해 초기 설정을 마친다. 작업을 저장한 뒤 새 PowerShell 창이나 터미널에 운영체제에 맞는 명령을 복사해 붙여넣고 Enter를 누른다.</p>
+        </div>
+        <div class="platform">
+          <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
+          <details><summary>명령 보기</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
+        </div>
+        <div class="platform">
+          <h3><span>Linux · macOS · WSL <small>터미널</small></span></h3>
+          <details><summary>명령 보기</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
+        </div>
+        <div class="notes">
+          <p>표시된 앱을 닫아도 될 때만 <code>y</code>와 Enter를 누른다. 설치 후 앱을 다시 연다. <a href="https://git-scm.com/downloads">Git 필수</a> · <a href="https://learn.microsoft.com/ko-kr/powershell/scripting/install/installing-powershell-on-windows">Windows는 PowerShell 7.6 이상 필수</a></p>
+          <p><a href="./docs/ko/getting-started/installation.html#설치가-멈췄을-때">설치가 멈췄을 때</a> · <a href="./docs/ko/getting-started/installation.html#업데이트">업데이트 안내</a></p>
+        </div>
       </div>
-    </div></section>
-    <section id="how-it-works" aria-labelledby="how-heading"><div class="wrap">
-      <div class="section-head"><h2 id="how-heading">작동 방식</h2></div>
-      <p class="section-text">Ghost-ALICE Core는 공용 계약, 스킬, Core 코드(훅, 의도 원장, 문맥 게이트웨이)로 이루어집니다. 어댑터는 Core를 호스트 하나(Claude Code 또는 Codex)의 형식으로 번역하고, 인스톨러는 그 결과를 그 호스트에 설치합니다. 응답 모델은 Core의 지시에 따라 인간 사용자의 지시가 허가한 작업을 실행하고 그 결과의 의미를 판단합니다. Core 코드는 응답 모델이 제출한 기록(입력 해석, 작업 선택 기록, 응답 검토)을 의도 원장에 저장하고, 각 기록과 그 출처의 연결을 인증합니다. Ghost-ALICE의 설계는 응답 모델이 인간 사용자의 지시와 설치된 공용 계약을 따른다고 전제합니다. Ghost-ALICE는 지시하고 기록하며, Core 코드는 도구 호출이나 답변을 막지 않습니다.</p>
-      <div class="actions start"><a class="btn" href="./architecture_ko.html">Core 아키텍처 읽기</a><a class="btn" href="https://github.com/AidALL/ghost-alice/wiki/설계-원칙#구조의-경계">구조의 경계</a></div>
-    </div></section>
-    <section id="addons" aria-labelledby="addons-heading"><div class="wrap"><div class="section-head"><h2 id="addons-heading">애드온</h2><p class="section-note">애드온은 <code>bash install.sh --addon-source &lt;저장소-또는-경로&gt;</code>로 그 애드온의 저장소나 로컬 경로에서 설치합니다. 인스톨러는 애드온의 스킬과 관찰 훅을 호스트에 등록하고, 훅 실행기는 그 훅이 호스트를 막지 못하게 합니다. 애드온의 설치는 어떤 작업도 허가하지 않습니다. 공용 계약에 따라 응답 모델은 인간 사용자의 지시가 허가한 작업에서만 애드온의 스킬을 호출합니다. 애드온이 추가하는 기능은 그 애드온의 문서가 설명합니다.</p></div>
-<div class="actions start"><a class="btn" href="./docs/ko/reference/addons.html">애드온 설치 원본</a><a class="btn" href="https://github.com/AidALL/ghost-alice/wiki/애드온-작성">애드온 작성</a></div>
-</div></section>
-    <section id="routes" aria-labelledby="docs-heading"><div class="wrap">
-      <div class="section-head"><h2 id="docs-heading">문서</h2><p class="section-note">설계를 이해하려면 <a href="https://github.com/AidALL/ghost-alice/wiki/홈">위키</a>를 순서대로 읽으세요. 설치하고 운영하려면 <a href="./docs/ko/README.html#시작-안내">문서 안내 페이지의 시작 안내</a>부터 읽으세요. 영어판과 한국어판은 같은 동작을 설명합니다.</p></div>
-      <div class="grid">
-<div class="card"><h3><a href="./docs/ko/getting-started/installation.html">설치와 업데이트</a></h3><p>Ghost-ALICE를 설치, 업데이트, 점검, 복구하는 방법과 설치할 호스트를 고르는 방법을 안내합니다.</p></div>
-<div class="card"><h3><a href="./docs/ko/getting-started/troubleshooting.html">문제 해결</a></h3><p>설치 원본의 막힌 업데이트를 복구하는 방법, 호스트가 훅을 신뢰하고 다시 불러오게 하는 방법, 병합 대기 경고가 나오면 백업된 변경을 검토하는 방법, 입력 경고와 진단 명령(<code>--doctor</code>)의 목록을 해석하는 방법을 안내합니다.</p></div>
-<div class="card"><h3><a href="./docs/ko/getting-started/uninstall.html">제거</a></h3><p>사용자 파일은 유지하고, 인스톨러가 설치하거나 변경했다고 기록한 항목만 제거하거나 복원하는 방법을 안내합니다.</p></div>
-<div class="card"><h3><a href="./docs/ko/policies/session-gate-matrix.html">세션 계약</a></h3><p>응답 모델이 따르는 절차(작업 선택, 의도 원장 기록, 판단 범위, 도구 호출 체크포인트, 응답 검토)마다 그 절차가 시작되는 조건과, 그 절차를 정한 스킬이나 공용 계약의 규칙을 설명합니다.</p></div>
-<div class="card"><h3><a href="./docs/ko/policies/installer-platform-compatibility-matrix.html">플랫폼 호환성</a></h3><p>인스톨러가 호스트와 셸마다 지켜야 하는 동작과, 그 동작을 확인하는 시험이나 검증을 설명합니다.</p></div>
-<div class="card"><h3><a href="./docs/ko/reference/skills.html">스킬 카탈로그</a></h3><p>설치할 수 있는 스킬의 목록 파일(<code>skill-catalog/skills.json</code>)과 그 목록을 갱신하는 방법을 안내합니다.</p></div>
+    </section>
+    <section class="wrap block" id="features" aria-labelledby="features-heading">
+      <h2 id="features-heading">AI가 작업을 검토하는 과정</h2>
+      <ol class="steps">
+        <li><h3>요청 해석과 작업 범위</h3><p>AI는 작업의 목적과 범위를 먼저 밝힌다. 요청을 어떻게 해석하느냐에 따라 할 일이 달라지면 사용자에게 묻는다.</p><a href="https://github.com/AidALL/ghost-alice/wiki/설계-원칙">설계 원칙 <span aria-hidden="true">↗</span></a></li>
+        <li><h3>파일과 명령 사용 내역</h3><p>Ghost-ALICE는 앱이 알려 준 도구 사용 내역에서 파일 경로와 실행 명령을 기록한다.</p><a href="https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#io-trace-transparency-rule">도구 호출 기록 방식 <span aria-hidden="true">↗</span></a></li>
+        <li><h3>결과 확인과 수정</h3><p>AI는 원본 자료나 테스트 결과를 근거로 요청한 조건을 하나씩 확인한다. 빠뜨린 부분이 있으면 허용된 범위에서 수정하고 다시 확인한다.</p><a href="https://github.com/AidALL/ghost-alice/wiki/검증과-증거">검증과 증거 <span aria-hidden="true">↗</span></a></li>
+      </ol>
+    </section>
+    <section class="wrap block" id="how-it-works" aria-labelledby="how-heading">
+      <h2 id="how-heading">작동 방식</h2>
+      <div class="explanation">
+        <p>첫 설치 때 인스톨러는 설정 폴더가 있는 지원 앱을 찾아 작업 지침과 스킬, 훅을 설치한다. AI는 지침에 따라 작업하고, 훅은 앱이 알린 도구 호출을 기록한다. Core는 세션 기록을 로컬 데이터베이스에 저장한다.</p>
+        <p>Ghost-ALICE는 작업을 검토할 수 있도록 기록을 남긴다. 명령 실행이나 AI의 답변을 강제로 막지는 않는다.</p>
+        <a href="./architecture_ko.html">Core 아키텍처</a> · <a href="https://github.com/AidALL/ghost-alice/blob/main/boundary-contract/SKILL.md">작업 범위 선언</a> · <a href="https://github.com/AidALL/ghost-alice/wiki/설계-원칙#구조의-경계">구조의 경계</a>
       </div>
-    </div></section>
+    </section>
+    <section class="wrap block" id="routes" aria-labelledby="docs-heading">
+      <div><h2 id="docs-heading">문서</h2>
+        <a href="./docs/ko/README.html#시작-안내">전체 가이드</a> · <a href="https://github.com/AidALL/ghost-alice/wiki/홈">위키</a>
+      </div>
+      <div class="links">
+        <a href="./docs/ko/getting-started/installation.html">설치와 업데이트 <span aria-hidden="true">→</span></a>
+        <a href="./docs/ko/getting-started/troubleshooting.html">문제 해결 <span aria-hidden="true">→</span></a>
+        <a href="./docs/ko/getting-started/uninstall.html">제거 <span aria-hidden="true">→</span></a>
+        <a href="./docs/ko/policies/installer-platform-compatibility-matrix.html">플랫폼 호환성 <span aria-hidden="true">→</span></a>
+        <a href="./docs/ko/policies/session-gate-matrix.html">세션 규칙 <span aria-hidden="true">→</span></a>
+        <a href="./docs/ko/reference/skills.html">스킬 목록 <span aria-hidden="true">→</span></a>
+      </div>
+    </section>
+    <section class="wrap block" id="addons" aria-labelledby="addons-heading">
+      <h2 id="addons-heading">애드온</h2>
+      <div class="explanation"><p>애드온 저장소나 로컬 폴더에서 스킬과 훅을 추가할 수 있다. 애드온을 설치해도 AI에 새 작업 권한이 생기지 않는다.</p>
+        <a href="./docs/ko/reference/addons.html">애드온 설치</a> · <a href="https://github.com/AidALL/ghost-alice/wiki/애드온-작성">애드온 작성</a>
+      </div>
+    </section>
   </main>
-  <footer><div class="wrap"><a href="https://github.com/AidALL/ghost-alice/blob/main/LICENSE">Apache-2.0 라이선스</a>로 배포합니다.</div></footer>
+  <footer><div class="wrap"><a href="https://github.com/AidALL/ghost-alice">Ghost-ALICE OS ↗</a><a href="https://github.com/AidALL/ghost-alice/blob/main/LICENSE">Apache-2.0</a></div></footer>
   <script>
     const themeButtons = Array.from(document.querySelectorAll("[data-theme-choice]"));
     const validThemes = new Set(["system", "light", "dark"]);

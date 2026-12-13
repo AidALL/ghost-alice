@@ -33,7 +33,7 @@ main.wrap .install-heading + details { margin-bottom: 16px; }
 }
 .install-copy:hover { background: #b7f5e7; }
 .install-copy:focus-visible,
-.quick-panel summary:focus-visible { outline: 3px solid #efb85f; outline-offset: 3px; }
+.install-heading + details summary:focus-visible { outline: 3px solid #efb85f; outline-offset: 3px; }
 .install-copy::before {
   content: "";
   width: 10px;
@@ -50,70 +50,20 @@ main.wrap .install-heading + details { margin-bottom: 16px; }
   line-height: 1.4;
   font-weight: 500;
 }
-.quick-panel {
-  inline-size: min(100%, 32.5rem);
-  min-width: 0;
-  padding: clamp(18px, 3vw, 28px);
-  background: var(--code);
-  border: 1px solid var(--code-line);
-  border-radius: 14px;
-  color: #eef7f0;
-  box-shadow: var(--shadow);
-}
-.quick-panel h2 { font-size: 26px; line-height: 1.2; }
-.quick-panel p { margin: 10px 0 18px; font-size: 15px; color: #d4ded8; }
-.quick-panel h3 {
-  margin: 0;
-  padding-top: 16px;
-  border-top: 1px solid #394841;
-  font-size: 18px;
-  line-height: 1.35;
-}
-.quick-panel small {
-  display: block;
-  color: #c9d4ce;
-  font-size: 14px;
-  font-weight: 500;
-}
-.quick-panel details { margin: 4px 0 12px; }
-.quick-panel summary { width: fit-content; padding: 5px 0; cursor: pointer; }
-.quick-panel details summary, .quick-panel a { color: #8ae8d6; font-size: 14px; }
-.quick-panel pre, .install-snippet {
+.platform pre, .install-snippet {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
   user-select: all;
 }
-.quick-panel pre {
-  margin: 0;
-  padding: 12px;
-  background: #1b2825;
-  color: #eef7f0;
-  border-radius: 6px;
-  font-size: 13px;
-  line-height: 1.6;
-}
-.quick-panel .install-help {
-  border-top: 1px solid #394841;
-  padding-top: 16px;
-  margin-bottom: 0;
-  font-size: 14px;
-}
-.quick-panel .install-links { margin-bottom: 0; }
 .copy-status:empty { display: none; }
 @media (max-width: 520px) {
-  .quick-panel h3 { font-size: 16px; }
   .install-copy { font-size: 13px; padding-inline: 10px; }
   main.wrap { padding-top: 10px; }
   main.wrap h2 { margin-top: 18px; }
   main.wrap .install-heading { font-size: 16px; }
   main.wrap th, main.wrap td { padding: 7px; }
-  .quick-panel h2 { font-size: 22px; }
 }
 @media (max-width: 370px) {
-  .quick-panel { padding: 14px; }
-  .quick-panel h3 { font-size: 15px; }
-  .quick-panel p { font-size: 14px; margin-bottom: 12px; }
-  .quick-panel h2 { font-size: 20px; }
   .install-heading { column-gap: 6px; }
 }
