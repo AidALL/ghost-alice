@@ -1,13 +1,11 @@
 """Native transcript boundaries shared by intake and completion consumers.
 
 Dependencies: Python standard library. Core code classifies rows by the host's
-delivery and origin markers, which do not prove a human sender. Unresolved
-transport never becomes the current input that Core code recorded.
+delivery and origin markers, which do not prove a human sender.
 """
 from __future__ import annotations
 
 import copy
-import hashlib
 import glob
 import json
 import os
@@ -15,8 +13,8 @@ from pathlib import Path
 
 import install_destination
 from hook_definitions import SUPPORTED_PLATFORMS
-from source_reference import matches_input, reference_source_prefix, SourceReferenceError, text_digest
-from text_lines import committed_byte_lines, committed_length, committed_lines, committed_records
+from source_reference import matches_input, text_digest
+from text_lines import committed_length, committed_lines, committed_records
 
 # Host entrypoints whose SDK-started turns Core reads as non-human context.
 SDK_ENTRYPOINTS = frozenset({'sdk-cli', 'claude-desktop'})
@@ -25,8 +23,6 @@ SDK_ENTRYPOINTS = frozenset({'sdk-cli', 'claude-desktop'})
 # other key or prompt shape keeps the row unknown instead of removing a human
 # input's authority.
 APP_EVENT_KEYS = frozenset({'type', 'commandMode', 'prompt', 'source_uuid', 'timestamp', 'delivery_id'})
-# Actors a located row can resolve to; None means the markers are unknown.
-RESOLVED_ACTORS = ('human', 'sdk', 'context', 'notification')
 
 
 def codex_home(source):
@@ -381,6 +377,7 @@ def native_tool_activity(platform, session_id, hook_payload, *, input_observatio
 # Bytes before a stored position that a later read compares with the file, so a replaced
 # or cut file is noticed without its device and inode.
 CURSOR_TAIL_BYTES = 4096
+BOUNDARY_BLOCK_BYTES = 65536
 
 
 def cursor_key(path):
@@ -436,23 +433,38 @@ def read_appended(path, select, *, strict=False):
 
 
 def capture_append_boundary(path_value):
-    """Capture an immutable prefix, not a timing guess about the pending row."""
+    """Record the last complete line's end and the bytes immediately before it."""
     if not isinstance(path_value, str) or not Path(path_value).is_absolute():
         return None
-    path = Path(path_value).resolve()
     try:
-        with path.open('rb') as stream:
-            identity = os.fstat(stream.fileno())
-            content = stream.read()
+        path = cursor_key(path_value)
+        with Path(path).open('rb') as stream:
+            end = os.fstat(stream.fileno()).st_size
+            while end:
+                start = max(0, end - BOUNDARY_BLOCK_BYTES)
+                stream.seek(start)
+                block = stream.read(end - start)
+                if len(block) != end - start:
+                    return None
+                length = committed_length(block)
+                if not length:
+                    end = start
+                    continue
+                # The last LF can be near the start of this block. Read only the missing tail bytes.
+                tail = block[max(0, length - CURSOR_TAIL_BYTES):length]
+                missing = min(start, CURSOR_TAIL_BYTES - len(tail))
+                if missing:
+                    stream.seek(start - missing)
+                    earlier = stream.read(missing)
+                    if len(earlier) != missing:
+                        return None
+                    tail = earlier + tail
+                return dict(path=path, offset=start + length, **cursor_tail(tail))
     except FileNotFoundError:
-        return dict(path=str(path), device=None, inode=None, offset=0,
-                    prefix_digest=hashlib.sha256(b'').hexdigest())
-    except OSError:
+        pass
+    except (OSError, ValueError):
         return None
-    # An incomplete final line was not committed; inspect it after its newline arrives.
-    offset = committed_length(content)
-    return dict(path=str(path), device=identity.st_dev, inode=identity.st_ino, offset=offset,
-                prefix_digest=hashlib.sha256(content[:offset]).hexdigest())
+    return dict(path=path, offset=0, **cursor_tail(b''))
 
 
 def native_input_actor(entry):
@@ -490,26 +502,6 @@ def native_input_actor(entry):
     if attachment is not None and isinstance(attachment.get('prompt'), str) and set(attachment) <= APP_EVENT_KEYS:
         return 'context'
     return None
-
-
-def input_shape(entry):
-    """Host markers of an input row for failure records; the message text never enters it."""
-    def marker(value):
-        if value is None or isinstance(value, bool):
-            return value
-        return value[:64] if isinstance(value, str) else type(value).__name__
-    if not isinstance(entry, dict):
-        return json.dumps(dict(type='invalid'))
-    attachment = entry.get('attachment') if entry.get('type') == 'attachment' else None
-    origin = (attachment if isinstance(attachment, dict) else entry).get('origin')
-    shape = dict(type=marker(entry.get('type')), entrypoint=marker(entry.get('entrypoint')),
-                 userType=marker(entry.get('userType')), promptSource=marker(entry.get('promptSource')),
-                 turnOrigin=marker(entry.get('turnOrigin')), isMeta=bool(entry.get('isMeta')),
-                 origin=marker(origin.get('kind')) if isinstance(origin, dict) else marker(origin))
-    if isinstance(attachment, dict):
-        shape.update(attachment=marker(attachment.get('type')), commandMode=marker(attachment.get('commandMode')),
-                     keys=sorted(str(key)[:64] for key in attachment))
-    return json.dumps(shape, sort_keys=True, separators=(',', ':'))
 
 
 def _input_text(entry):
@@ -557,137 +549,3 @@ def _candidate_texts(content):
         return [content]
     texts = _text_blocks(content)
     return [''.join(texts), '\n'.join(texts), *texts] if texts else []
-
-
-class TranscriptSnapshot:
-    """One read of a transcript: identity, bytes, prefix digests and a text-digest index."""
-
-    def __init__(self, identity, raw):
-        self.identity, self.raw = identity, raw
-        self._hashers = {0: hashlib.sha256()}
-        self._index, self._indexed_from = None, None
-
-    @classmethod
-    def read(cls, path):
-        try:
-            with Path(path).open('rb') as stream:
-                identity = os.fstat(stream.fileno())
-                return cls((identity.st_dev, identity.st_ino), stream.read())
-        except (OSError, TypeError, ValueError):
-            return None
-
-    def prefix_digest(self, offset):
-        """Digest of raw[:offset]; queue boundaries grow, so each call hashes only new bytes."""
-        if type(offset) is not int or not 0 <= offset <= len(self.raw):
-            return None
-        base = max(point for point in self._hashers if point <= offset)
-        hasher = self._hashers[base].copy()
-        hasher.update(self.raw[base:offset])
-        self._hashers[offset] = hasher.copy()
-        return hasher.hexdigest()
-
-    def matches_boundary(self, boundary):
-        """Whether this read retains the captured file identity and committed prefix."""
-        if not isinstance(boundary, dict) or not {'device', 'inode', 'offset', 'prefix_digest'} <= boundary.keys():
-            return False
-        digest = self.prefix_digest(boundary['offset'])
-        return (digest is not None and digest == boundary['prefix_digest']
-                and (boundary['inode'] is None or self.identity == (boundary['device'], boundary['inode'])))
-
-    def cursor_key(self, path):
-        """Key used by persisted native cursors; keep the original JSON byte representation."""
-        return hashlib.sha256(json.dumps([path, *self.identity]).encode()).hexdigest()
-
-    def rows_with(self, char_count, digest, start):
-        """(start, end) of committed user or attachment rows at or after start that carry the text."""
-        if self._index is None or start < self._indexed_from:
-            self._index, self._indexed_from = {}, start
-            for row_start, end, line in committed_byte_lines(self.raw, start):
-                try:
-                    entry = json.loads(line)
-                except (ValueError, UnicodeError):
-                    continue
-                if not isinstance(entry, dict) or entry.get('type') not in ('user', 'attachment'):
-                    continue
-                for text in set(_candidate_texts(_row_content(entry))):
-                    try:
-                        row_digest = text_digest(text)
-                    except UnicodeEncodeError:
-                        continue  # the hook staged UTF-8 bytes, so this text equals no staged input
-                    self._index.setdefault((len(text), row_digest), []).append((row_start, end))
-        return [row for row in self._index.get((char_count, digest), []) if row[0] >= start]
-
-class TranscriptCache:
-    """Each transcript is read once per caller operation, such as one reconcile.
-
-    Rows the host appends after that read wait for the caller's next operation.
-    """
-
-    def __init__(self):
-        self._snapshots = {}
-
-    def snapshot(self, path):
-        if path not in self._snapshots:
-            self._snapshots[path] = TranscriptSnapshot.read(path)
-        return self._snapshots[path]
-
-
-def locate_staged_input(observation, session_id, cursors, *, cache=None):
-    """Find the one native row of a staged input, or name why no row is usable.
-
-    status is located, row-not-found, row-ambiguous or transcript-unavailable.
-    A digest correlates content within an authenticated append window; it does
-    not classify content. Exact native origin supplies the actor independently.
-    """
-    unavailable = dict(status='transcript-unavailable')
-    boundary = observation.get('transcript_boundary')
-    if not isinstance(boundary, dict) or not isinstance(boundary.get('path'), str):
-        return unavailable
-    snapshot = (cache if cache is not None else TranscriptCache()).snapshot(boundary['path'])
-    if snapshot is None:
-        return unavailable
-    try:
-        if not snapshot.matches_boundary(boundary):
-            return unavailable
-        cursor_key = snapshot.cursor_key(boundary['path'])
-        start = max(boundary['offset'], cursors.get(cursor_key, 0))
-    except (KeyError, TypeError, ValueError):
-        return unavailable
-    if start > len(snapshot.raw):
-        return unavailable
-    matches = []
-    for row_start, end in snapshot.rows_with(observation.get('input_char_count'), observation.get('input_digest'), start):
-        entry = json.loads(snapshot.raw[row_start:end])
-        if (entry.get('sessionId') != session_id
-                or (entry.get('isMeta') and not is_task_notification(entry)) or entry.get('isSidechain')):
-            continue
-        # promptId belongs to a native prompt grain and may repeat. It is only
-        # an additional correlation constraint, never observation identity.
-        native_id = entry.get('promptId')
-        if native_id is not None and native_id != observation.get('native_prompt_id'):
-            continue
-        if matches_input_text(_row_content(entry), observation):
-            matches.append((row_start, end, entry))
-    if len(matches) != 1:
-        return dict(status='row-ambiguous' if matches else 'row-not-found', cursor_key=cursor_key)
-    row_start, end, entry = matches[0]
-    match = dict(status='located', actor=native_input_actor(entry), cursor_key=cursor_key,
-                 start_offset=row_start, end_offset=end)
-    if match['actor'] is None:
-        match['shape'] = input_shape(entry)
-    if match['actor'] == 'sdk':
-        try:
-            source = reference_source_prefix(boundary['path'], end, 'sha256:' + snapshot.prefix_digest(end))
-        except SourceReferenceError:
-            return unavailable
-        match.update(native_source=source,
-            native_file_identity=dict(device=snapshot.identity[0], inode=snapshot.identity[1]))
-    return match
-
-
-def resolve_staged_input(observation, session_id, cursors, *, allow_unknown=False, cache=None):
-    """Return one native actor/row locator, or leave the transport unresolved."""
-    located = locate_staged_input(observation, session_id, cursors, cache=cache)
-    if located['status'] != 'located' or (located['actor'] is None and allow_unknown is not True):
-        return None
-    return {key: value for key, value in located.items() if key not in ('status', 'shape')}

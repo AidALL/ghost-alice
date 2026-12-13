@@ -985,20 +985,29 @@ def _runtime_session_intent_golden_status(
                                                                recover_audit=False),
                             "degraded": (root / platform / session / ledger_access.DEGRADE_MARKER_FILE).exists()}
                 observed = material()
-                if platform == "claude" and observed["state"].get("pending_native_inputs"):
-                    # The doctor writes the host's human-origin markers on its own scratch transcript row so Core records the golden prompt in the scratch ledger.
-                    Path(sys.argv[4]).write_text(json.dumps(dict(type="user",
-                        sessionId=session, promptId="doctor-runtime-prompt",
-                        origin=dict(kind="human"), promptSource="sdk", turnOrigin="human",
-                        message=dict(role="user", content=sys.argv[5]))) + "\\n", encoding="utf-8")
-                    ledger.reconcile_native_inputs(root=root, platform=platform, session_id=session)
-                    observed = material()
+                if platform == "claude":
+                    import uuid
+                    line = json.load(sys.stdin).get(hook.INPUT_ID_LINE_KEY)
+                    if (observed["state"].get("pending_native_inputs") and isinstance(line, str)
+                            and line.strip() and line.splitlines() == [line]):
+                        user = dict(type="user", uuid=str(uuid.uuid4()), sessionId=session,
+                            promptId="doctor-runtime-prompt", origin=dict(kind="human"),
+                            promptSource="sdk", turnOrigin="human", message=dict(role="user", content=sys.argv[5]))
+                        attachment = dict(type="attachment", uuid=str(uuid.uuid4()), sessionId=session,
+                            parentUuid=user["uuid"], attachment=dict(type="hook_system_message",
+                                hookEvent="UserPromptSubmit", content=line))
+                        Path(sys.argv[4]).write_text(json.dumps(user) + "\\n" + json.dumps(attachment) + "\\n",
+                                                    encoding="utf-8")
+                        ledger.reconcile_native_inputs(root=root, platform=platform, session_id=session)
+                        observed = material()
+                    else:
+                        observed["degraded"] = True
                 result = {"dependency": "available", "material": observed}
             print(json.dumps(result))
         ''')
         observed = runtime.run([sys.executable, "-c", read_material, str(runtime_shared),
             str(root), platform, str(transcript), prompt], cwd=owning_root,
-            runner=subprocess.run, env=child_env, capture_output=True, text=True,
+            runner=subprocess.run, env=child_env, input=proc.stdout, capture_output=True, text=True,
             encoding="utf-8", errors="replace", check=False)
         if observed.returncode != 0:
             return STATUS_ERROR, "session-intent-reconciliation-failed"
@@ -1048,16 +1057,6 @@ def _native_intake_listing(ghost_alice_root: Path, platform: str, flag: str) -> 
     if not isinstance(records, list):
         return (listed.stderr.strip().splitlines() or [f"rc={listed.returncode}"])[-1][:160]
     return records
-
-
-def _native_intake_wait_lines(ghost_alice_root: Path, platform: str) -> list[str]:
-    """Status-neutral list of current native intake waits."""
-    waits = _native_intake_listing(ghost_alice_root, platform, "--list-native-waits")
-    if isinstance(waits, str):
-        return [f"native-intake-waits: unavailable ({waits})"]
-    return [f"native-intake-waits: {len(waits)}", *(
-        f"  {wait['platform']}/{wait['session_id']}: {wait['cause']} since {wait['since']}, "
-        f"{wait['pending_count']} pending" for wait in waits)]
 
 
 def _native_intake_failure_lines(ghost_alice_root: Path, platform: str) -> list[str]:
@@ -1327,10 +1326,8 @@ def run(args: argparse.Namespace) -> int:
             f"{finding['reason']}"
         )
 
-    # Informational: a wait needs no repair, the user's next typed input clears it, and the hook
-    # continued past each recorded intake failure.
-    for line in (*_native_intake_wait_lines(ghost_alice_root, args.platform),
-                 *_native_intake_failure_lines(ghost_alice_root, args.platform),
+    # These failures did not stop the hook.
+    for line in (*_native_intake_failure_lines(ghost_alice_root, args.platform),
                  *_intake_hook_degraded_lines(ghost_alice_root, args.platform)):
         print(line)
 

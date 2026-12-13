@@ -43,7 +43,7 @@ import runtime_config
 import work_impact_projection
 import state_retention
 import strict_session_log
-from session_intent_analyzer_hook import bound_session_identity
+from session_intent_analyzer_hook import INPUT_ID_LINE_KEY, bound_session_identity
 
 SAFE_BARE_COMMANDS = {
     "bash",
@@ -346,6 +346,21 @@ def _take_surface_declaration(stdout: str) -> tuple[str, str]:
     return ("routine" if declared == "routine" else ""), json.dumps(protocol, ensure_ascii=False) + "\n"
 
 
+def _take_input_id_line(stdout: str, *, hook_id: str) -> tuple[str | None, str]:
+    """Consume the private key on every hook. Only session-intent may supply the host line."""
+    try:
+        protocol = json.loads(stdout)
+    except (json.JSONDecodeError, TypeError):
+        return None, stdout
+    if not isinstance(protocol, dict) or INPUT_ID_LINE_KEY not in protocol:
+        return None, stdout
+    line = protocol.pop(INPUT_ID_LINE_KEY)
+    if (normalize_hook_id(hook_id) != "session-intent" or not isinstance(line, str)
+            or not line.strip() or line.splitlines() != [line]):
+        line = None
+    return line, json.dumps(protocol, ensure_ascii=False) + "\n"
+
+
 def _strip_private_protocol_metadata(stdout: str) -> str:
     """Remove consumed internal receipts at the host boundary; retain raw audit."""
     try:
@@ -598,16 +613,7 @@ def _reconcile_native_intake(env, hook_payload):
         return
     module = ledger_access.load_ledger()
     module.reconcile_native_inputs(root=Path(env['GHOST_ALICE_SESSION_INTENT_ROOT']),
-                                   platform='claude', session_id=session, record_wait=True)
-
-
-# Core's waiting reasons, worded for the user here at the host boundary.
-NATIVE_WAIT_REASONS = {
-    'row-not-found': 'an input has no matching row in the native transcript',
-    'row-ambiguous': 'an input matches more than one native transcript row',
-    'transcript-unavailable': 'the native transcript changed or is missing',
-    'unknown-actor': 'an input carries host markers Ghost-ALICE does not recognize',
-}
+                                   platform='claude', session_id=session)
 
 
 def _accepts_system_notice(stdout: str, *, exit_code: int) -> bool:
@@ -626,26 +632,6 @@ def _with_system_notice(protocol: dict[str, object], notice: str) -> str:
     warning = protocol.get('systemMessage')
     protocol['systemMessage'] = f'{warning}\n{notice}' if isinstance(warning, str) and warning else notice
     return json.dumps(protocol, ensure_ascii=False) + '\n'
-
-
-def _native_intake_notice(env, hook_payload):
-    """Claim this session's first notice for the current wait's cause and word it; None otherwise."""
-    session = _native_intake_session(env, hook_payload)
-    if session is None:
-        return None
-    try:
-        notice = ledger_access.load_ledger().claim_native_input_notice(root=Path(env['GHOST_ALICE_SESSION_INTENT_ROOT']),
-                                                        platform='claude', session_id=session)
-    except Exception:  # noqa: BLE001 - the inner hook's output goes out; the wait stays recorded for a later hook
-        return None
-    if not notice:
-        return None
-    reason = notice['cause'].split(':', 1)[0]
-    return (f"Ghost-ALICE intake: records that need an input that Core code matched to the host's transcript row "
-            f"(the response model's `interpreted-as` record, the response route and the completion records) are paused "
-            f"in this session because {NATIVE_WAIT_REASONS.get(reason, 'an input origin is unconfirmed')} "
-            f"({reason}). They resume at your next input in this session. Later waits with this cause are only recorded; "
-            "`bash install.sh --doctor` lists them.")
 
 
 def _record_native_intake_failure(env, hook_payload, error):
@@ -691,7 +677,6 @@ def _run(hook_id: str, payload: str, *, platform: str | None = None, binding=Non
         try:
             _reconcile_native_intake(env, hook_payload)
         except Exception as error:  # noqa: BLE001 - Ghost-ALICE's own step fails without stopping the hook (P5)
-            # Pending inputs still refuse dependent writes, so the inner hook gains no authority.
             native_intake_failure = _record_native_intake_failure(env, hook_payload, error)
     child_env = dict(env)
     # subprocess.run encodes the pipe as UTF-8 below; Python children must decode the same bytes independently of the Windows console code page.
@@ -737,6 +722,7 @@ def _run(hook_id: str, payload: str, *, platform: str | None = None, binding=Non
     # A launch failure has no child exit code. Its audit record is hidden and the host receives exit 0 below.
     runner_exit_code = 1 if child_exit_code is None or child_exit_code == 2 else child_exit_code
     declared, host_stdout = _take_surface_declaration(stdout)
+    input_id_line, host_stdout = _take_input_id_line(host_stdout, hook_id=hook_id)
     native_stdout, removed_host_control = _native_protocol_output(host_stdout, hook_id=hook_id)
     config = runtime_config.load_config(env=env, home=install_destination.home_directory(env))
     profile = config["agent_visibility"]["profile"]
@@ -783,13 +769,9 @@ def _run(hook_id: str, payload: str, *, platform: str | None = None, binding=Non
         item['model_surface'] = 'omitted'
     model_surface_output = _render_model_surface(item, host_stdout, stderr)
     user_stdout, user_stderr = _render_user_surface(item, native_stdout, stderr)
-    # Claim the notice only when this envelope can carry it; visibility
-    # profiles never hide it.
-    if launch_failure is None and binding is not None and _accepts_system_notice(
+    if input_id_line is not None and _accepts_system_notice(
             user_stdout, exit_code=0 if force_success else runner_exit_code):
-        notice = _native_intake_notice(env, hook_payload)
-        if notice:
-            user_stdout = _with_system_notice(json.loads(user_stdout) if user_stdout.strip() else {}, notice)
+        user_stdout = _with_system_notice(json.loads(user_stdout) if user_stdout.strip() else {}, input_id_line)
     try:
         strict_session_log.append_event(
             home=install_destination.home_directory(env),

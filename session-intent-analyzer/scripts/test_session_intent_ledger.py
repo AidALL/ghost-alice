@@ -622,17 +622,17 @@ for name in ('first-installation', 'second-installation'):
     def test_default_state_and_snapshot_carry_only_the_current_fields(self) -> None:
         state = self.ledger.default_state("codex", "fields")
         self.assertEqual(set(state), {
-            "acceptance_criteria", "answered_input_event_id", "canonical_input_event_id", "conduct_feedback",
-            "constraints", "created_at", "current_context_input_event_id", "current_goal", "decisions",
+            "acceptance_criteria", "answered_input_event_id", "conduct_feedback",
+            "constraints", "created_at", "current_goal", "decisions",
             "intake_status", "latest_input_char_count", "latest_input_digest",
-            "latest_input_event_id", "ledger_revision", "native_input_cursors", "native_input_notified_causes",
-            "native_input_waiting", "non_goals", "non_input_revision", "open_questions", "pending_native_inputs",
+            "latest_input_event_id", "ledger_revision", "native_input_last_boundary",
+            "non_goals", "non_input_revision", "open_questions", "pending_native_inputs",
             "platform", "response_route", "schema_version", "session_id", "unrecorded_native_inputs", "updated_at",
             "work_units",
         })
         self.assertEqual(set(self.ledger.consumer_snapshot(state)), {
-            "acceptance_criteria", "active_decisions", "canonical_input_event_id", "conduct_feedback", "constraints",
-            "current_context_input_event_id", "current_goal", "decision_count", "intake_status",
+            "acceptance_criteria", "active_decisions", "answered_input_event_id", "conduct_feedback", "constraints",
+            "current_goal", "decision_count", "intake_status",
             "latest_input_char_count", "latest_input_digest", "latest_input_event_id",
             "latest_scope", "ledger_revision", "non_goals", "open_questions", "pending_native_input_count",
             "platform", "response_route", "schema_version", "session_id",
@@ -875,7 +875,7 @@ for name in ('first-installation', 'second-installation'):
             root=root,
             platform="codex",
             session_id="session-real",
-            raw_input="do not store this raw secret-token",
+            raw_input="only in the input text table",
             intent_delta={"current_goal": "consumer reads the same session ledger"},
             recording_path="hook",
         )
@@ -885,7 +885,11 @@ for name in ('first-installation', 'second-installation'):
         self.assertEqual(state["platform"], "codex")
         self.assertEqual(state["session_id"], "session-real")
         self.assertFalse((root / "codex" / "current-session.json").exists())
-        self.assertNotIn(b"secret-token", self.ledger.storage_database_path(root).read_bytes())
+        events = self.ledger.read_session_events(root=root, platform="codex", session_id="session-real")
+        self.assertNotIn("only in the input text table", json.dumps([state, events]))
+        with self.ledger._read_connection(root) as connection:
+            self.assertEqual(connection.execute("SELECT input_event_id,input_text FROM core_input_texts").fetchall(),
+                             [(state["latest_input_event_id"], "only in the input text table")])
 
     def test_unknown_session_does_not_replace_current_session_pointer(self) -> None:
         root = self.tmpdir / "ledger"
@@ -1477,8 +1481,7 @@ class InputLookupTests(InputEventCase):
                 locators = ledger._input_row_locators(self.connection, *self.OWNER, list(ids))
                 self.assertEqual(set(locators), set(ids))
                 self.assertEqual(locators[last], dict(link_key=f"row-{number}", native_row=dict(
-                    cursor_key="/transcript.jsonl", start_offset=number, end_offset=number + 1), current=False,
-                    pending_inputs=False))
+                    cursor_key="/transcript.jsonl", start_offset=number, end_offset=number + 1), current=False))
 
             counts.append([len(event_reads(call)) for call in (
                 lambda: self.assertEqual(ledger.unnamed_input_event_ids(self.connection, self.state), [last]),

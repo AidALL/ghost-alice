@@ -142,6 +142,83 @@ class ResponseRouteTests(unittest.TestCase):
             self.assertEqual(connection.execute("PRAGMA user_version").fetchone(), (0,))
             self.assertEqual(list(connection.iterdump()), before)
 
+    def test_first_read_of_a_legacy_route_follows_latest_until_a_response_names_an_input(self):
+        create_v1_database(self.root)
+        self.event = self.setup_owned()
+        self.record()
+        with ledger.storage_transaction(self.root) as tx:
+            state = ledger.read_session_state(**self.coords, transaction=tx)
+            for field in ('answered_input_event_id', 'stop_input_sequence', 'non_input_revision'):
+                state.pop(field, None)
+            state.update(canonical_input_event_id=self.event, current_context_input_event_id='old-sdk')
+            tx.execute("UPDATE sessions SET state_json=?", (json.dumps(state),))
+        self.assertEqual(ledger.read_response_route(**self.coords)['status'], 'ready')
+        next_input = self.intake('New hook input')
+        self.assertEqual(ledger.read_response_route(**self.coords)['status'], 'stale')
+        ledger.record_turn(**self.coords, expected_input_event_id=self.event, intent_delta={'current_goal':'First response'})
+        state = ledger.read_session_state(**self.coords)
+        self.assertEqual((state['latest_input_event_id'], state['answered_input_event_id']), (next_input, self.event))
+        self.assertEqual(ledger.read_response_route(**self.coords)['status'], 'ready')
+
+    def test_claude_route_and_context_judgments_use_the_snapshot_while_next_input_waits(self):
+        import test_claude_context_intake as intake
+        import response_context_use
+        import source_lookup
+        f = intake.ClaudeContextIntakeTests()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        first, candidate, _ = f.setup_human_authority()
+        source = Path(f.fixture.tmp.name) / 'evidence.json'
+        source.write_text(json.dumps({'needed': 'Compared source.'}))
+        observation = source_lookup.lookup(source, pointer='/needed')
+        f.append(f.row('assistant', [dict(type='tool_use', id='lookup', name='Bash', input={'command':'observe'})]))
+        receipt = response_context_use.record_use(f.source, first, observation, purpose='Compare prior source')
+        f.append(f.row('user', [dict(type='tool_result', tool_use_id='lookup',
+                                      content=json.dumps(dict(observation, use_reference=receipt['reference'])))]))
+        snapshot = ledger.read_session_state(**f.coords)
+        text = 'Look at the next source'
+        second = intake.stage_input(f.coords, f.log, text, 'second-prompt')
+        pending = ledger.read_session_state(**f.coords)
+        self.assertEqual(pending['pending_native_inputs'][0]['input_event_id'], second['input_event_id'])
+        self.assertEqual(pending['latest_input_event_id'], second['input_event_id'])
+        self.assertEqual(snapshot['latest_input_event_id'], first)
+        ledger.record_turn(**f.coords, expected_input_event_id=first, expected_revision=snapshot['ledger_revision'],
+                           intent_delta={'current_goal': 'Compare sources'})
+        judgment = dict(use_reference=receipt['reference'], disposition='keep', summary='Needed comparison',
+                        next_need='Check the exact wording')
+        result = subprocess.run([sys.executable, '-B', str(ROOT / '_shared' / 'response_route.py'),
+            '--root', str(f.fixture.root), '--platform', 'claude', '--session-id', 'current',
+            '--expected-input-event-id', first, '--candidate-json', json.dumps(candidate), '--boundary-ref', 'boundary-1',
+            '--context-selection-json', json.dumps([dict(f.choice, disposition='omit')]),
+            '--context-use-judgments-json', json.dumps([judgment])], env=dict(os.environ, **f.source),
+            capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        route = json.loads(result.stdout)
+        self.assertEqual((route['status'], route['input_event_id']), ('ready', first))
+        with ledger._read_connection(f.fixture.root) as connection:
+            for table, reference in (('core_context_dispositions', route['context_disposition']['reference']),
+                                    ('core_response_use_judgments', route['context_use_judgments']['references'][0])):
+                saved = json.loads(connection.execute(
+                    f'SELECT payload_json FROM {table} WHERE reference=?', (reference,)).fetchone()[0])
+                self.assertEqual((saved['input_binding']['input_event_id'], saved['native_input_record']), (first, 4))
+        self.assertEqual(f.select().state, 'preserved')
+        prompt = f.row('user', text, promptId='second-prompt', origin={'kind':'human'}, turnOrigin='human')
+        f.append(prompt)
+        f.append(intake.input_id_row(prompt, second))
+        self.assertFalse(ledger.reconcile_native_inputs(**f.coords)['pending_native_inputs'])
+        self.assertEqual(ledger.read_response_route(**f.coords)['status'], 'ready')
+        selection = f.select()
+        self.assertEqual((selection.state, selection.reason), ('selected', 'server-context-omit-requested'))
+        self.assertEqual([value['tool_use_id'] for value in selection.observations], ['read-existing'])
+
+    def test_obsolete_sdk_context_id_cannot_invalidate_the_answered_input_route(self):
+        self.event = self.setup_owned()
+        self.record()
+        state = ledger.read_session_state(**self.coords)
+        state.update(canonical_input_event_id=self.event, current_context_input_event_id='legacy-context')
+        route, withdrawn = response_route.assess_stored_response_route(state, self.event)
+        self.assertEqual((route['status'], route['current_input_event_id'], withdrawn), ('ready', self.event, None))
+
     def test_selected_context_does_not_read_a_missing_or_null_pending_input_list(self):
         self.event = self.setup_owned()
         self.record()
@@ -785,7 +862,8 @@ class ResponseRouteTests(unittest.TestCase):
         self.record()
         with ledger.storage_transaction(self.root) as tx:
             state = ledger.read_session_state(**self.coords, transaction=tx)
-            state.pop("canonical_input_event_id")  # SQLite fixture with no response projection tables.
+            self.assertNotIn("canonical_input_event_id", state)
+            state.pop("answered_input_event_id")  # SQLite fixture with no response projection tables.
             tx.execute("DROP TABLE canonical_intakes")
             tx.execute("UPDATE sessions SET state_json=? WHERE platform=? AND session_id=?",
                        (json.dumps(state), "codex", "current"))
@@ -816,7 +894,8 @@ class ResponseRouteTests(unittest.TestCase):
             candidate=self.candidate(), boundary_ref="boundary-1")
         with ledger.storage_transaction(copied) as tx:
             state = ledger.read_session_state(**coords, transaction=tx)
-            state.pop("canonical_input_event_id")
+            self.assertNotIn("canonical_input_event_id", state)
+            state.pop("answered_input_event_id")
             tx.execute("DROP TABLE canonical_intakes")
             tx.execute("UPDATE sessions SET state_json=? WHERE platform=? AND session_id=?",
                        (json.dumps(state), "codex", "current"))
@@ -838,6 +917,8 @@ class ResponseRouteTests(unittest.TestCase):
         paths = ledger.session_paths(copied, "codex", "current")
         paths["state"].parent.mkdir(parents=True)
         exported = ledger.read_session_state(**self.coords)
+        exported["canonical_input_event_id"] = self.event
+        exported.pop("answered_input_event_id")
         paths["state"].write_text(json.dumps(exported))
         paths["events"].write_text("".join(json.dumps(e) + "\n" for e in ledger.read_session_events(**self.coords)))
         coords = dict(root=copied, platform="codex", session_id="current")

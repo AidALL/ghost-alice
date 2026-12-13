@@ -167,6 +167,7 @@ def native_context_capability(session_id: str, platform: str = 'codex') -> dict[
 
 
 SESSION_RECEIPT_KEY = "session-start-receipt"
+INPUT_ID_LINE_KEY = "ghostAliceInputIdLine"
 
 
 def _receipt_block(receipt: dict[str, Any]) -> str:
@@ -187,15 +188,14 @@ def _session_coordinates(paths: dict[str, Path]) -> dict[str, str]:
     }
 
 
-def observation_receipt(paths: dict[str, Path], observation: dict[str, Any] | None) -> str:
-    """Expose the recorded input's identity; Claude Code supplies it after Core matches the transcript's host markers."""
+def observation_receipt(paths: dict[str, Path], observation: dict[str, Any]) -> str:
+    """Expose the identity of the input recorded by this hook invocation."""
     receipt = {
-        "schema_version": "session-intent-observation-receipt.v1" if observation else "session-intent-transport-receipt.v1",
-        "intake_status": "observed" if observation else "pending-native-origin",
+        "schema_version": "session-intent-observation-receipt.v1",
+        "intake_status": "observed",
         **_session_coordinates(paths),
+        "input_event_id": observation["input_event_id"],
     }
-    if observation is not None:
-        receipt["input_event_id"] = observation["input_event_id"]
     capability = native_context_capability(receipt['session_id'], receipt['platform'])
     if capability is not None:
         receipt['context_selection'] = capability
@@ -212,7 +212,7 @@ def session_receipt(paths: dict[str, Path]) -> str:
 
 
 def input_receipt(root: Path, platform: str, session_id: str, paths: dict[str, Path],
-                  observation: dict[str, Any] | None) -> str:
+                  observation: dict[str, Any]) -> str:
     """Add nothing while the session holds the current receipt; send a changed one once.
 
     The record rules are in session-intent-analyzer/references/ledger-schema.md#session-metadata-from-the-hooks.
@@ -247,9 +247,11 @@ def session_start(args: argparse.Namespace, payload: dict[str, Any], ledger_root
 
 
 def render_payload(output_format: str, message: str, ledger_root: Path, *, routine: bool = False,
-                   event: str = "UserPromptSubmit") -> str:
+                   event: str = "UserPromptSubmit", input_id_line: str | None = None) -> str:
     if output_format == "json":
         body: dict[str, object] = {"continue": True}
+        if input_id_line is not None:
+            body[INPUT_ID_LINE_KEY] = input_id_line
         if message.strip():
             # systemMessage is a host UI warning, not the model context channel.
             body["systemMessage"] = message
@@ -262,7 +264,7 @@ def render_payload(output_format: str, message: str, ledger_root: Path, *, routi
         return ""
     return "\n".join([
         f"Internal instruction: {message}",
-        "For the human user: Session intent tracking does not store raw prompts.",
+        "For the human user: Session intent tracking keeps the text of each input it records in the intent ledger.",
         f"Tech: Configured ledger root: {ledger_root}.",
         "",
     ])
@@ -291,9 +293,19 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(json.dumps({"continue": True}) + "\n")
         return 0
     prompt = None
+    transcript_boundary = None
     entry = None
     try:
         prompt = extract_prompt(payload)
+        if prompt and args.platform == 'claude':
+            try:
+                import native_transcript
+                import transcript_adapters
+                path = transcript_adapters.adapter('claude').hook_transcript_path(payload)
+                transcript_boundary = native_transcript.capture_append_boundary(path)
+            except Exception:
+                # A missing transcript cannot prevent the hook from recording the prompt.
+                pass
         ledger_available = all(
             callable(func)
             for func in (resolve_session_id, build_input_observation, record_turn)
@@ -314,13 +326,10 @@ def main(argv: list[str] | None = None) -> int:
                 for_write=True,
             )
             if prompt:
-                # Claude stages a delivery without an input event until the native reader reconciles it.
-                observation = None
-                if args.platform != 'claude':
-                    observation = build_input_observation(platform=args.platform, session_id=session_id, raw_input=prompt)
+                observation = build_input_observation(platform=args.platform, session_id=session_id, raw_input=prompt)
                 link_key = _hook_link_key(args.platform, payload)
                 entry = ledger_access.unrecorded_input(
-                    prompt, input_event_id=observation['input_event_id'] if observation else None, turn_id=link_key)
+                    prompt, input_event_id=observation['input_event_id'], turn_id=link_key)
                 owner = (ledger_root, args.platform, session_id)
                 try:
                     ledger_access.write_degrade_marker(*owner, entry=entry)
@@ -330,8 +339,8 @@ def main(argv: list[str] | None = None) -> int:
                 unrecorded_inputs = ledger_access.unrecorded_inputs(*owner)
                 if args.platform == 'claude':
                     paths = stage_native_input(root=ledger_root, platform=args.platform, session_id=session_id,
-                        raw_input=prompt, prompt_id=payload.get('prompt_id'),
-                        transcript_path=payload.get('transcript_path') or payload.get('transcriptPath'))
+                        raw_input=prompt, prompt_id=payload.get('prompt_id'), observation=observation,
+                        transcript_boundary=transcript_boundary, transport_observation_id=entry['transport_observation_id'])
                 else:
                     paths = record_turn(
                         root=ledger_root, platform=args.platform, session_id=session_id, raw_input=prompt,
@@ -346,8 +355,17 @@ def main(argv: list[str] | None = None) -> int:
                     # Cleanup cannot undo a committed input. A later hook can clear the remaining deliveries.
                     pass
                 message = input_receipt(*owner, paths, observation)
-                sys.stdout.write(render_payload(args.format, message, ledger_root, routine=True)
-                                 + ('\n' if args.format == 'json' else ''))
+                if args.platform == 'claude':
+                    try:
+                        import transcript_adapters
+                        line = transcript_adapters.adapter('claude').input_id_line(observation['input_event_id'])
+                    except Exception:
+                        # A failed host annotation cannot undo the committed observation.
+                        line = None
+                    output = render_payload(args.format, message, ledger_root, routine=True, input_id_line=line)
+                else:
+                    output = render_payload(args.format, message, ledger_root, routine=True)
+                sys.stdout.write(output + ('\n' if args.format == 'json' else ''))
                 return 0
     except Exception:
         _write_degrade_marker(ledger_root, args.platform, payload, "ledger-write-failed", prompt=prompt, entry=entry)

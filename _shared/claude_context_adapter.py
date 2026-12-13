@@ -5,6 +5,7 @@ or modify originals.
 """
 import copy
 import hashlib
+from itertools import chain
 import json
 from pathlib import Path
 import re
@@ -64,6 +65,12 @@ def claude_home(source):
             or str(install_destination.home_directory(source) / '.claude'))
 
 
+def hook_transcript_path(hook_payload):
+    """Return the absolute transcript path supplied by a Claude hook."""
+    path = hook_payload.get('transcript_path') or hook_payload.get('transcriptPath')
+    return path if isinstance(path, str) and Path(path).is_absolute() else None
+
+
 def native_path(home, session):
     """Return the unique exact-session transcript, or None when unavailable."""
     if (not isinstance(session, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', session)
@@ -97,7 +104,7 @@ def native_records_from_rows(rows):
     for record, row in rows.items():
         if not isinstance(row, dict):
             raise NativeContextRejected('A native JSONL object is required')
-        if row.get('type') == 'attachment' and native_input_actor(row) in ('human', 'notification', 'context'):
+        if is_content_user_attachment(row):
             records[record] = _normalize_message('user', row['attachment']['prompt'])
             continue
         if row.get('type') not in ('user', 'assistant'):
@@ -710,6 +717,11 @@ def is_input_row(entry):
         and not is_local_command_row(entry))
 
 
+def can_bind_input(entry):
+    """Whether a prompt-shaped row can belong to an input after excluding summaries and interruptions."""
+    return is_input_row(entry) and not is_transcript_only(entry) and not is_interrupt_row(entry)
+
+
 def _boundary_start(boundary):
     """First byte a read needs to check the boundary: the bytes its tail digest covers, or the whole prefix."""
     return boundary['offset'] - boundary['tail_length'] if 'tail_digest' in boundary else 0
@@ -829,20 +841,35 @@ class TranscriptSnapshot:
                     self._index.setdefault((len(text), row_digest), []).append((row_start + self.base, end + self.base))
         return [row for row in self._index.get((char_count, digest), []) if row[0] >= start]
 
-    def rows_by_uuid(self, start):
-        """Index committed rows with a nonempty UUID by that key and retain their file positions."""
+    def _index_uuid_rows(self, start):
+        """Keep unique rows separate from the alternatives behind a repeated key."""
         if start not in self._uuid_rows:
-            rows = {}
+            rows, duplicates = {}, {}
             for row_start, end, line in committed_byte_lines(self.raw, start - self.base):
                 try:
                     entry = json.loads(line)
                 except (ValueError, UnicodeError, RecursionError):
                     continue
                 key = row_link_key(entry) if isinstance(entry, dict) else None
-                if key is not None:
-                    rows[key] = (row_start + self.base, end + self.base, entry)
-            self._uuid_rows[start] = rows
+                if key is None:
+                    continue
+                row = row_start + self.base, end + self.base, entry
+                if key in rows:
+                    duplicates[key] = [rows.pop(key), row]
+                elif key in duplicates:
+                    duplicates[key].append(row)
+                else:
+                    rows[key] = row
+            self._uuid_rows[start] = rows, duplicates
         return self._uuid_rows[start]
+
+    def rows_by_uuid(self, start):
+        """Only a unique UUID identifies a parent in an input ID chain."""
+        return self._index_uuid_rows(start)[0]
+
+    def duplicate_rows_by_uuid(self, start):
+        """For legacy exclusion, preserve every possible parent even when its UUID is ambiguous."""
+        return self._index_uuid_rows(start)[1]
 
 
 class TranscriptCache:
@@ -873,25 +900,27 @@ class TranscriptCache:
         return snapshot
 
 
-def _first_row_above(rows, entry, accepts):
-    """The first row on entry's parentUuid chain that accepts() holds for; None when the chain leaves rows."""
-    seen, parent = set(), entry.get('parentUuid')
-    while isinstance(parent, str) and parent in rows and parent not in seen:
-        seen.add(parent)
-        if accepts(rows[parent][2]):
-            return rows[parent]
-        parent = rows[parent][2].get('parentUuid')
-    return None
+def _prompts_named_by_hooks(rows, session_id, input_event_id, prompt_shaped, *, duplicates):
+    """Trace each matching hook to its first prompt. For legacy exclusion follow every possible branch.
 
-
-def _prompts_named_by_hooks(rows, session_id, input_event_id, prompt_shaped):
-    """Index the first prompt above each matching hook message by the prompt's UUID."""
-    reached = {}
-    for _, _, entry in rows.values():
-        if owns_row(entry, session_id) and has_input_id_line(entry, input_event_id):
-            row = _first_row_above(rows, entry, prompt_shaped)
-            if row is not None:
-                reached[row[2]['uuid']] = row
+    A new input needs a chain of unique keys. A legacy input cannot take a prompt that *might* belong
+    to any ID line, even if a repeated key stops that line from proving ownership.
+    """
+    candidates = chain(rows.values(), chain.from_iterable(duplicates.values()))
+    parents = [entry.get('parentUuid') for _, _, entry in candidates
+               if owns_row(entry, session_id) and has_input_id_line(entry, input_event_id)]
+    reached, seen = {}, set()
+    while parents:
+        key = parents.pop()
+        if not isinstance(key, str) or key in seen:
+            continue
+        seen.add(key)
+        alternatives = (rows[key],) if key in rows else duplicates.get(key, ())
+        for row in alternatives:
+            if prompt_shaped(row[2]):
+                reached[key] = row
+            else:
+                parents.append(row[2].get('parentUuid'))
     return reached
 
 
@@ -934,7 +963,9 @@ def locate_staged_input(observation, session_id, cursors, *, cache=None, taken=N
                 and (taken is None or taken.isdisjoint({row_link_key(entry), (cursor_key, row_start)})))
 
     input_event_id = observation.get('input_event_id')
-    reached = _prompts_named_by_hooks(snapshot.rows_by_uuid(start), session_id, input_event_id, prompt_shaped)
+    rows = snapshot.rows_by_uuid(start)
+    duplicates = snapshot.duplicate_rows_by_uuid(start) if input_event_id is None else {}
+    reached = _prompts_named_by_hooks(rows, session_id, input_event_id, prompt_shaped, duplicates=duplicates)
     if input_event_id is not None:
         candidates = [row for row in reached.values() if usable(row[0], row[2])]
     else:
@@ -943,7 +974,8 @@ def locate_staged_input(observation, session_id, cursors, *, cache=None, taken=N
             entry = json.loads(snapshot.raw[row_start - snapshot.base:end - snapshot.base])
             # promptId belongs to a native prompt grain and may repeat, so it narrows the
             # rows with the staged text and never identifies an input on its own.
-            if (row_link_key(entry) not in reached and entry.get('promptId') is not None
+            key = row_link_key(entry)
+            if ((key is None or key in rows) and key not in reached and entry.get('promptId') is not None
                     and prompt_id_matches(entry, observation)
                     and usable(row_start, entry)):
                 candidates.append((row_start, end, entry))

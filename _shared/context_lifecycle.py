@@ -173,12 +173,10 @@ def _current_input(core, root, owner, connection):
 
 
 def context_input_binding(source, expected_input_event_id=None, *, transaction=None, recorded=None):
-    """Bind content operations to an input that Core code recorded or to the separated context input of an SDK-started turn.
+    """Bind content operations to a recorded input, authenticating SDK originals at their frozen rows.
 
-    A call that names no input binds the current context input of an SDK-started turn, or else the current input,
-    and is refused while a received input waits for its transcript row. A named input binds although later inputs
-    follow it. Historical SDK bindings use their immutable committed prefix and byte row. recorded is what one
-    _recorded_inputs call returned to a caller that binds several inputs.
+    Only an unnamed request uses the latest input and waits for that input's row. A caller that binds several
+    inputs can supply recorded, the result of its _recorded_inputs call in this transaction.
     This API supplies no execution, route or completion authority.
     """
     core, root, owner = core_api._coordinates(source)
@@ -187,19 +185,17 @@ def context_input_binding(source, expected_input_event_id=None, *, transaction=N
         if state is None or state.get('pending_audit_event'):
             raise ContextSelectionRejected('An original native content intake is required')
         if expected_input_event_id is None:
-            if core._pending_native_inputs(state):
+            expected_input_event_id = state['latest_input_event_id']
+            if any(item.get('input_event_id') == expected_input_event_id for item in core._pending_native_inputs(state)):
                 raise ContextSelectionRejected('Native content intake remains pending')
-            event = state.get('current_context_input_event_id') or state['latest_input_event_id']
-            expected_input_event_id = event
-            if not state.get('current_context_input_event_id'):
-                _current_input(core, root, owner, connection)
+            _current_input(core, root, owner, connection)
         if not isinstance(expected_input_event_id, str) or not expected_input_event_id:
             raise ContextSelectionRejected('An exact original native content input is required')
         exists = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='core_context_intakes'").fetchone()
         sdk = exists and connection.execute('''SELECT 1 FROM core_context_intakes
             WHERE platform=? AND session_id=? AND input_event_id=?''',
             (owner['platform'], owner['session_id'], expected_input_event_id)).fetchone()
-        if sdk or expected_input_event_id == state.get('current_context_input_event_id'):
+        if sdk:
             try:
                 return core._context_input_binding(connection, root, state, expected_input_event_id)
             except (ValueError, KeyError, TypeError) as error:
@@ -1174,35 +1170,41 @@ def _claude_native_readiness(core, root, owner, source, request, state, native_b
             prompts = adapter.input_messages(request['messages'])
             if not prompts or not native_api.matches_input_text(prompts[-1][1].get('content'),observation):
                 return None
-            boundary = observation.get('transcript_boundary')
+            probe = core._lookup_probe(observation)
+            boundary = probe.get('transcript_boundary')
             if not isinstance(boundary,dict) or boundary.get('path')!=original['locator']:
                 return None
-            snapshot = native_api.TranscriptSnapshot.read(boundary['path'])
+            assigned = core._AssignedRows(connection, **owner, adapter=adapter)
+            try:
+                snapshot = assigned.snapshot(boundary['path'], None)
+            except OSError:
+                return None
             if snapshot is None or not snapshot.matches_boundary(boundary):
                 return None
             content = snapshot.raw
-            cursor = snapshot.cursor_key(boundary['path'])
-            start = max(boundary['offset'],state.get('native_input_cursors',{}).get(cursor,0))
-            # This is the earliest append position, not a fabricated input
-            # record. The correlated wire position only excludes ineligible
-            # selections; committed provenance still owns input admission.
-            native_boundary = line_number(content, start)
+            start = boundary['offset']
+            # The search can include the preceding hook. A prompt still to be appended follows
+            # the results already present when this hook ran, including those inside that search.
+            observed = observation.get('transcript_boundary') or boundary
+            if not snapshot.matches_boundary(observed):
+                return None
+            native_boundary = line_number(content, observed['offset'])
             requirements = _claude_wait_eligible(request,payload,reference,native,prefix,can_rewrite,root=root,
                 native_home=claude_home(source),session=owner['session_id'],
                 native_boundary=native_boundary,wire_boundary=prompts[-1][0],native_betas=native_betas)
             if requirements is None or not requirements.current_input_required:
                 return None
-            resolved = native_api.resolve_staged_input(observation,owner['session_id'],state.get('native_input_cursors',{}),
-                allow_unknown=True)
-            if resolved is not None:
-                return 'input-ready' if resolved['actor'] in native_api.RESOLVED_ACTORS else None
-            for _, _, line in committed_byte_lines(content, start):
+            resolved = adapter.resolve_staged_input(probe, owner['session_id'], {}, allow_unknown=True,
+                                                    cache=assigned.cache)
+            if resolved is not None and assigned.taken.isdisjoint(
+                    (resolved['link_key'], (resolved['cursor_key'], resolved['start_offset']))):
+                return 'input-ready'
+            for offset, _, line in committed_byte_lines(content, start):
                 entry = json.loads(line)
-                if (isinstance(entry,dict) and entry.get('sessionId')==owner['session_id']
-                    and entry.get('type') in ('user','attachment')
-                    and entry.get('promptId') in (None,observation.get('native_prompt_id'))):
-                    # An already committed contradictory, meta, sidechain,
-                    # mismatched or ambiguous row is not an append condition.
+                if (isinstance(entry, dict) and adapter.owns_row(entry, owner['session_id'])
+                        and adapter.can_bind_input(entry)
+                        and (adapter.prompt_id_matches(entry, observation) or adapter.is_queued_user_row(entry))
+                        and assigned.taken.isdisjoint((adapter.row_link_key(entry), (snapshot.path, offset)))):
                     return None
             return 'pending-input'
         binding, input_locator, (_, native, input_record, input_item) = _claude_input(core,root,owner,source,None,connection)
@@ -1246,12 +1248,11 @@ def _claude_native_readiness(core, root, owner, source, request, state, native_b
 
 def prepare_native_request(request, root, native_home, *, platform='codex', session_id=None,
                            native_betas=()):
-    """Commit already staged native origin before the host's generation boundary.
+    """Locate already staged native inputs before the host's generation boundary.
 
     UserPromptSubmit can precede the native transcript append. PreToolUse/Stop
     are too late for the first request, including a turn that uses no tools.
-    This explicit lifecycle entrypoint uses the same positive-origin resolver;
-    the request body supplies no actor authority. Public selectors stay pure.
+    The ledger resolves staged rows independently of the sender. Public selectors stay pure.
     """
     if platform == 'claude' and isinstance(session_id, str) and session_id:
         source = ledger_access.source_environment(platform, session_id, root=root, native_dir=native_home)

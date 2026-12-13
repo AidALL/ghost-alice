@@ -5,11 +5,14 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claude_context_adapter
 import native_transcript
 from native_transcript import assistant_text_this_turn, native_input_actor, stop_response_text
+from source_reference import text_digest
+from text_lines import committed_length
 
 
 SESSION = 'reader'
@@ -158,15 +161,6 @@ class NativeInputActorTests(unittest.TestCase):
         self.assertTrue(native_transcript.matches_input_text(
             [dict(type='text', text=broken), dict(type='text', text=text)], binding))
 
-    def test_unknown_shape_key_names_markers_without_message_text(self):
-        first = dict(typed_human('first secret text'), turnOrigin='scheduled', origin=None)
-        second = dict(typed_human('second secret text'), turnOrigin='scheduled', origin=None)
-        other = dict(first, promptSource='typed')
-        self.assertEqual(native_transcript.input_shape(first), native_transcript.input_shape(second))
-        self.assertNotEqual(native_transcript.input_shape(first), native_transcript.input_shape(other))
-        self.assertNotIn('secret', native_transcript.input_shape(first))
-        self.assertNotIn('Auto-fix', native_transcript.input_shape(dict(queued_app_event(), entrypoint='cli')))
-
 
 class HumanInputBoundaryTests(unittest.TestCase):
     def rows(self):
@@ -230,31 +224,58 @@ class StopResponseTextTests(unittest.TestCase):
 
 
 class AppendBoundaryTests(unittest.TestCase):
-    def test_append_window_keeps_the_captured_prefix_and_file_identity(self):
-        raw = b'{"type":"user"}\n'
-        boundary = dict(path='/tmp/transcript.jsonl', device=7, inode=9,
-                        offset=len(raw), prefix_digest=hashlib.sha256(raw).hexdigest())
-        snapshot = native_transcript.TranscriptSnapshot((7, 9), raw + b'next row\n')
-        self.assertTrue(snapshot.matches_boundary(boundary))
-        for changed in (dict(boundary, offset=True), dict(boundary, offset=len(raw) + 100),
-                        dict(boundary, inode=10), dict(boundary, prefix_digest='changed')):
-            with self.subTest(boundary=changed):
-                self.assertFalse(snapshot.matches_boundary(changed))
-        for missing in ('inode', 'device', 'offset', 'prefix_digest'):
-            with self.subTest(missing=missing):
-                self.assertFalse(snapshot.matches_boundary({k: v for k, v in boundary.items() if k != missing}))
-        self.assertFalse(native_transcript.TranscriptSnapshot((7, 9), raw[:-1]).matches_boundary(boundary))
-        self.assertFalse(native_transcript.TranscriptSnapshot((7, 9), b'X' + raw[1:]).matches_boundary(boundary))
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name).resolve() / '한글.jsonl'
 
-    def test_missing_file_boundary_can_match_its_first_committed_rows(self):
-        boundary = dict(path='/tmp/new.jsonl', device=None, inode=None, offset=0,
-                        prefix_digest=hashlib.sha256(b'').hexdigest())
-        self.assertTrue(native_transcript.TranscriptSnapshot((7, 9), b'first\n').matches_boundary(boundary))
+    def expected(self, raw):
+        offset = committed_length(raw)
+        tail = raw[max(0, offset - 4096):offset]
+        return dict(path=str(self.path), offset=offset, tail_length=len(tail), tail_digest=text_digest(tail))
 
-    def test_cursor_key_preserves_existing_non_ascii_path_serialization(self):
-        snapshot = native_transcript.TranscriptSnapshot((7, 9), b'')
-        stored_bytes = b'["/tmp/\\ud55c\\uae00/trace.jsonl", 7, 9]'
-        self.assertEqual(snapshot.cursor_key('/tmp/한글/trace.jsonl'), hashlib.sha256(stored_bytes).hexdigest())
+    def test_capture_stops_after_the_last_lf_even_at_either_end_of_a_read_block(self):
+        prefix = b'{"row":1}\r\n' * 10000
+        for unfinished in (0, 1, 65535, 65536, 65537, 131071):
+            with self.subTest(unfinished=unfinished):
+                raw = prefix + b'x' * unfinished
+                self.path.write_bytes(raw)
+                self.assertEqual(native_transcript.capture_append_boundary(str(self.path)), self.expected(raw))
+
+    def test_capture_keeps_only_complete_bytes_in_short_or_unfinished_files(self):
+        link = self.path.with_name('link.jsonl')
+        link.symlink_to(self.path)
+        for raw in (b'', b'first\nnext', b'first\n' + b'x' * 65535, b'x' * 70000):
+            with self.subTest(length=len(raw)):
+                self.path.write_bytes(raw)
+                self.assertEqual(native_transcript.capture_append_boundary(str(link)), self.expected(raw))
+
+    def test_capture_distinguishes_a_missing_file_from_a_read_failure(self):
+        self.assertEqual(native_transcript.capture_append_boundary(str(self.path)), self.expected(b''))
+        self.assertIsNone(native_transcript.capture_append_boundary(str(self.path.parent)))
+        self.assertIsNone(native_transcript.capture_append_boundary(self.path.name))
+        self.assertIsNone(native_transcript.capture_append_boundary(None))
+
+    def test_capture_reads_at_most_the_unfinished_row_one_block_and_the_tail(self):
+        prefix = b'{"row":1}\n' * 105000
+        for unfinished in (0, 65535, 65536, 131071):
+            with self.subTest(unfinished=unfinished):
+                raw = prefix + b'x' * unfinished
+                self.path.write_bytes(raw)
+                sizes = []
+                with self.path.open('rb') as stream:
+                    read = stream.read
+
+                    def counted(size=-1):
+                        chunk = read(size)
+                        sizes.append(len(chunk))
+                        return chunk
+
+                    with mock.patch.object(Path, 'open', return_value=stream), mock.patch.object(stream, 'read', counted):
+                        result = native_transcript.capture_append_boundary(str(self.path))
+                self.assertLessEqual(sum(sizes), unfinished + 4096 + 65536)
+                self.assertLessEqual(max(sizes), 65536)
+                self.assertEqual(result, self.expected(raw))
 
 
 class CursorReadTests(unittest.TestCase):

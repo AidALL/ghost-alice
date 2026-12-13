@@ -345,8 +345,7 @@ class SQLiteAuthorityTests(unittest.TestCase):
                 ledger.snapshot_roots(source, existing, staged, writers_stopped=True)
                 self.assertEqual(ledger.read_current_session_pointer(staged, host), session)
                 # Import preserves history without promoting an exported intake to a current binding.
-                expected = dict(state, canonical_input_event_id='') if storage == 'legacy' else state
-                self.assertEqual(ledger.read_session_state(root=staged, platform=host, session_id=session), expected)
+                self.assertEqual(ledger.read_session_state(root=staged, platform=host, session_id=session), state)
                 self.assertEqual(ledger.read_session_events(root=staged, platform=host, session_id=session), events)
                 self.assertEqual(ledger.current_session_pointer_path(staged, host).read_bytes(), pointer)
                 self.assertEqual([ledger._snapshot_files(root) for root in (source, existing)], before)
@@ -695,7 +694,7 @@ class SQLiteAuthorityTests(unittest.TestCase):
                 migrated = ledger.migrate_session(**args)
                 self.assertEqual(migrated, state)
                 with ledger.storage_transaction(root) as transaction:
-                    self.assertEqual(ledger._current_observation_sequence(transaction, state), 1)
+                    self.assertIsNone(ledger._recorded_input(transaction, state, event_id))
                 with self.assertRaisesRegex(ValueError, "unrecorded input"):
                     ledger.record_turn(**args, expected_input_event_id=event_id,
                                        intent_delta={"current_goal": "Continue the existing work"})

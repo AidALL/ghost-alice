@@ -43,15 +43,15 @@ class _Native:
     finals: tuple
     locator: str = ''
     link_keys: dict = field(default_factory=dict)
-    start_offsets: dict = field(default_factory=dict)
+    input_start_offsets: dict = field(default_factory=dict)
 
     @classmethod
     def from_records(cls, records, platform, *, user_role_prompts=(), finals=(), locator='', link_keys=None,
-                     start_offsets=None):
+                     input_start_offsets=None):
         """Index already-normalized native records; ownership stays with the reader.
 
-        link_keys holds each row's answer link key and start_offsets each Claude row's start byte offset, by row
-        number; both are empty when the reader supplies none.
+        link_keys holds each row's answer link key. input_start_offsets maps only eligible Claude input rows to
+        their start bytes, so matching a key never turns a reply or a tool result into a prompt.
         """
         calls, results = [], []
         if platform == 'codex':
@@ -68,7 +68,7 @@ class _Native:
                 if block.get('type') == 'tool_result' and role == 'user':
                     results.append((record, index, block.get('tool_use_id'), block))
         return cls(records, user_role_prompts, tuple(calls), tuple(results), finals, locator,
-                   {} if link_keys is None else link_keys, {} if start_offsets is None else start_offsets)
+                   {} if link_keys is None else link_keys, {} if input_start_offsets is None else input_start_offsets)
 
     def pair(self, identifier):
         """Return one ordered native call/result pair, retaining both coordinates."""
@@ -99,7 +99,7 @@ def _native(path, platform, session):
     raw = Path(path).read_bytes()
     rows = committed_records(raw)
     _require(all(isinstance(row, dict) for row in rows.values()), 'Native JSONL objects are required')
-    user_role_prompts, finals, start_offsets = [], [], {}
+    user_role_prompts, finals, input_start_offsets = [], [], {}
     if platform == 'codex':
         try:
             owner = codex_session_owner(rows.values())
@@ -128,7 +128,8 @@ def _native(path, platform, session):
         _require(all(adapter.owns_row(row, session) for row in owned.values()), 'Native Claude transcript owner differs')
         link_keys = {n: adapter.row_link_key(row) for n, row in owned.items()}
         # Line numbers count the same complete lines that committed_records numbers.
-        start_offsets = {n: start for n, (start, _, _) in enumerate(committed_byte_lines(raw), 1) if n in records}
+        input_start_offsets = {n: start for n, (start, _, _) in enumerate(committed_byte_lines(raw), 1)
+                         if n in owned and adapter.can_bind_input(owned[n])}
         for n, item in records.items():
             row = owned[n]
             if is_prompt_row(row):
@@ -152,7 +153,7 @@ def _native(path, platform, session):
                     finals.append(n)
     return _Native.from_records(records, platform, user_role_prompts=tuple(user_role_prompts),
                                 finals=tuple(sorted(finals)), locator=str(Path(path).resolve()),
-                                link_keys=link_keys, start_offsets=start_offsets)
+                                link_keys=link_keys, input_start_offsets=input_start_offsets)
 
 def _text_present(content, block_type):
     return isinstance(content, list) and any(isinstance(block, dict)
@@ -184,9 +185,8 @@ def _bound_input_row(native, binding, platform, *, locator=None):
 
     locator is what the ledger's _input_row_locator returns for the input. The input's link key finds its row
     first. Without a key, the start offset that Core code recorded for a Claude row of this transcript finds it.
-    Without either, only a caller without a locator, an input that the locator marks current while no received input
-    waits for its row, or a context-only input uses the last user-role prompt row. For any other input that row can belong to a later
-    input with equal text, so the input has no row.
+    Without either, Claude needs an authenticated SDK record number. Codex can match by text only for a current
+    input or when the caller checks the stored row independently and supplies no locator.
     """
     link_key = None if locator is None else locator['link_key']
     native_row = locator['native_row'] if locator is not None and platform == 'claude' else None
@@ -209,29 +209,31 @@ def _bound_input_row(native, binding, platform, *, locator=None):
         _require(len(keyed) == 1, 'The transcript row for the bound input is unavailable or ambiguous')
         record = keyed[0][0]
     elif native_row is not None and cursor_key(native.locator) == native_row['cursor_key']:
-        record = next((record for record, start in native.start_offsets.items()
+        record = next((record for record, start in native.input_start_offsets.items()
                        if start == native_row['start_offset']), None)
         _require(record is not None, 'The transcript row for the bound input is unavailable')
-    elif locator is None or (locator['current'] and not locator['pending_inputs']) or binding.get('context_only'):
-        if platform == 'codex':
-            matches = []
-            for record, item in reversed(tuple(native.records.items())):
-                if item.get('type') != 'message' or item.get('role') != 'user':
-                    continue
-                text = codex_input_text(item)
-                if text is not None and matches_input(text, binding):
-                    matches.append((record, item))
-                # Context metadata can locate a boundary, but cannot disqualify a
-                # row whose text matches the input Core recorded. Never skip a
-                # newer ordinary prompt to bind an older recorded input.
-                if record in native.user_role_prompts:
-                    break
-            _require(len(matches) == 1, 'The transcript row for the bound input is unavailable or ambiguous')
-            return matches[0]
-        _require(bool(native.user_role_prompts), 'The transcript row for the bound input is unavailable')
-        record = native.user_role_prompts[-1]
+    elif platform == 'codex' and (locator is None or locator['current']):
+        matches = []
+        for record, item in reversed(tuple(native.records.items())):
+            if item.get('type') != 'message' or item.get('role') != 'user':
+                continue
+            text = codex_input_text(item)
+            if text is not None and matches_input(text, binding):
+                matches.append((record, item))
+            # Context metadata can locate a boundary, but cannot disqualify a
+            # row whose text matches the input Core recorded. Never skip a
+            # newer ordinary prompt to bind an older recorded input.
+            if record in native.user_role_prompts:
+                break
+        _require(len(matches) == 1, 'The transcript row for the bound input is unavailable or ambiguous')
+        return matches[0]
+    elif platform == 'claude' and binding.get('context_only'):
+        record = binding.get('native_input_record')
+        _require(record in native.user_role_prompts,
+                 'Current SDK context must use its exact original native row and full message')
     else:
         raise ResponseUseRejected('The transcript row for the bound input is unavailable')
+    _require(record in native.input_start_offsets, 'The transcript row for the bound input is unavailable')
     item = native.records[record]
     if binding.get('context_only'):
         _require(platform == 'claude' and native.locator == binding.get('native_transcript_path')
@@ -251,7 +253,7 @@ def _bound_record_matches(native, payload, platform):
         text = codex_input_text(item)
         return (item.get('type') == 'message' and item.get('role') == 'user'
                 and text is not None and matches_input(text, payload['input_binding']))
-    return item.get('role') == 'user' and matches_input_text(item['content'], payload['input_binding'])
+    return record in native.input_start_offsets and matches_input_text(item['content'], payload['input_binding'])
 
 
 def _schema(connection):

@@ -496,9 +496,8 @@ def assess_stored_response_route(state, expected_input_event_id=None, *, eligibl
         _validate_declared_remaining_work(stored['declared_remaining_work'], stored['selected_criteria'], resolved=True)
     owned = _owned_criteria(state.get("acceptance_criteria", []))
     route = deepcopy(original)
-    # canonical_input_event_id identifies the answered input when Core recorded it. current_context_input_event_id names an SDK-started context input.
+    # canonical_input_event_id identifies the answered input when Core recorded it.
     independently_stale = (route["status"] == "stale" or route["input_event_id"] != current
-        or state.get('current_context_input_event_id')
         or route["routing_surface"]["response_mode"] in RETIRED_RESPONSE_MODES)
     ineligible = _ineligible_execution_units(units, selected, owned, eligible_owners)
     withdrawn = []

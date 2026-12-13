@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from unittest.mock import patch
 
 
@@ -30,6 +31,17 @@ RECEIPT_END = "[/session-intent-receipt]"
 
 def receipt_from(message: str) -> dict:
     return json.loads(message.split(RECEIPT_START, 1)[1].split(RECEIPT_END, 1)[0])
+
+
+def append_native(transcript, row, line=None):
+    key = str(uuid.uuid4())
+    with transcript.open('a', encoding='utf-8') as stream:
+        stream.write(json.dumps(dict(row, uuid=key)) + '\n')
+        if line is not None:
+            stream.write(json.dumps(dict(type='attachment', sessionId=row['sessionId'],
+                uuid=str(uuid.uuid4()), parentUuid=key, attachment=dict(type='hook_system_message',
+                    hookEvent='UserPromptSubmit', content=line))) + '\n')
+    return key
 
 
 class SessionIntentAnalyzerHookTests(unittest.TestCase):
@@ -86,7 +98,7 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
                     else:
                         self.assertNotIn('context_selection', receipt)
 
-    def test_scoped_claude_transport_exposes_lookup_coordinates_even_before_reconciliation(self):
+    def test_scoped_claude_observation_exposes_lookup_coordinates_before_reconciliation(self):
         sys.path.insert(0, str(SCRIPT.parent))
         import session_intent_analyzer_hook as analyzer
         with tempfile.TemporaryDirectory() as temp:
@@ -98,12 +110,14 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
             with patch.dict(os.environ, {'GHOST_ALICE_CONTEXT_CONFIG':str(config),
                 'ANTHROPIC_BASE_URL':'http://127.0.0.1:12345/anthropic',
                 'ANTHROPIC_CUSTOM_HEADERS':'X-Ghost-Context-Scope: owned-scope\nX-Ghost-Context-Session: exact'}):
-                receipt = receipt_from(analyzer.observation_receipt(paths, None))
-                self.assertEqual(receipt['intake_status'], 'pending-native-origin')
+                observation = {'input_event_id': 'current'}
+                receipt = receipt_from(analyzer.observation_receipt(paths, observation))
+                self.assertEqual(receipt['intake_status'], 'observed')
+                self.assertEqual(receipt['input_event_id'], 'current')
                 self.assertEqual(receipt['context_selection']['native_dir'], str(home))
                 self.assertEqual(receipt['context_selection']['native_provider'], 'anthropic-subscription-gateway')
                 with patch.dict(os.environ, {'ANTHROPIC_BASE_URL':'https://api.anthropic.com'}):
-                    receipt = receipt_from(analyzer.observation_receipt(paths, None))
+                    receipt = receipt_from(analyzer.observation_receipt(paths, observation))
                     self.assertNotIn('context_selection', receipt)
 
     def test_healthy_intake_returns_current_identity_without_reinjecting_policy(self):
@@ -122,12 +136,10 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
                                  '\n' + RECEIPT_END)
                 self.assertNotIn(prompt, message)
                 receipts.append(receipt)
-            if platform == 'codex':
-                self.assertNotEqual(receipts[0]['input_event_id'], receipts[1]['input_event_id'])
-                self.assertEqual(len(self.events('policy-owner')), 2)
-            else:
-                self.assertTrue(all(r['intake_status'] == 'pending-native-origin' for r in receipts))
-                self.assertTrue(all('input_event_id' not in r for r in receipts))
+            self.assertTrue(all(r['intake_status'] == 'observed' for r in receipts))
+            self.assertNotEqual(receipts[0]['input_event_id'], receipts[1]['input_event_id'])
+            events = [e for e in self.events('policy-owner', platform) if e['event'] == 'input-observed']
+            self.assertEqual([r['input_event_id'] for r in receipts], [e['event_id'] for e in events])
 
     def native_fixture(self, session="native-intake"):
         coords = dict(root=self.ledger_root, platform='claude', session_id=session)
@@ -147,12 +159,11 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
         result = self.run_hook(dict(session_id=coords['session_id'], prompt_id='native-prompt-grain',
             prompt=prompt, transcript_path=str(transcript)), '--platform', 'claude')
         self.assertEqual(result.returncode, 0, result.stderr)
-        message = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
-        return receipt_from(message)
-
-    def append_native(self, transcript, row):
-        with transcript.open('a') as stream:
-            stream.write(json.dumps(row) + '\n')
+        body = json.loads(result.stdout)
+        receipt = receipt_from(body['hookSpecificOutput']['additionalContext'])
+        self.assertEqual(receipt['intake_status'], 'observed')
+        self.assertEqual(body['ghostAliceInputIdLine'], 'ghost-alice-input-id: ' + receipt['input_event_id'])
+        return body['ghostAliceInputIdLine']
 
     def human_native(self, session, prompt='Delegated work finished.'):
         return dict(type='user', sessionId=session, promptId='native-prompt-grain',
@@ -165,124 +176,114 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
     def test_desktop_guidance_sibling_preserves_exact_submitted_prompt_binding(self):
         coords, transcript, before = self.native_fixture()
         prompt = 'latest correction'
-        self.stage_native(coords, transcript, prompt)
+        line = self.stage_native(coords, transcript, prompt)
         row = self.human_native(coords['session_id'], prompt)
         row['message']['content'] = [{'type':'text','text':'host guidance retained'}, {'type':'text','text':prompt}]
-        self.append_native(transcript, row)
+        append_native(transcript, row, line)
         original = transcript.read_bytes()
         state = self.reconcile_native(coords)
         self.assertEqual(state['intake_status'], 'observed')
+        self.assertEqual(state['pending_native_inputs'], [])
         self.assertEqual(state['latest_input_digest'], 'sha256:' + hashlib.sha256(prompt.encode()).hexdigest())
         self.assertNotEqual(state['latest_input_event_id'], before['latest_input_event_id'])
         self.assertEqual(transcript.read_bytes(), original)
 
-    def test_later_human_supersedes_correlated_unknown_without_promoting_it(self):
-        coords, transcript, before = self.native_fixture()
-        self.stage_native(coords, transcript, 'unknown sdk input')
-        first_id = ledger_api.read_session_state(**coords)['pending_native_inputs'][0]['transport_observation_id']
-        self.append_native(transcript, dict(type='user', sessionId=coords['session_id'],
-            promptId='native-prompt-grain', promptSource='sdk', turnOrigin='sdk',
-            message=dict(role='user', content='unknown sdk input')))
-        self.stage_native(coords, transcript, 'latest actual input')
-        self.append_native(transcript, self.human_native(coords['session_id'], 'latest actual input'))
-        state = self.reconcile_native(coords)
-        self.assertEqual(state['intake_status'], 'observed')
-        self.assertEqual(state['latest_input_digest'], 'sha256:' + hashlib.sha256(b'latest actual input').hexdigest())
-        events = ledger_api.read_session_events(**coords)
-        superseded = [e for e in events if e['event']=='native-input-superseded']
-        self.assertEqual(len(superseded), 1)
-        self.assertEqual(superseded[0]['transport_observation_id'], first_id)
-        self.assertEqual(superseded[0]['actor'], 'unknown')
-        self.assertEqual(len([e for e in events if e['event']=='native-input-resolved' and e['actor']=='human']), 1)
+    def test_unknown_sender_and_later_human_or_notification_each_get_their_own_row(self):
+        for actor in ('human', 'notification'):
+            with self.subTest(actor=actor):
+                coords, transcript, _ = self.native_fixture('unknown-then-' + actor)
+                session = coords['session_id']
+                line = self.stage_native(coords, transcript, 'unknown sdk input')
+                first = append_native(transcript, dict(type='user', sessionId=session,
+                    promptId='native-prompt-grain', promptSource='sdk', turnOrigin='sdk',
+                    message=dict(role='user', content='unknown sdk input')), line)
+                line = self.stage_native(coords, transcript, 'latest actual input')
+                row = self.human_native(session, 'latest actual input')
+                if actor == 'notification':
+                    row.update(promptSource='system', turnOrigin='task_notification',
+                               origin=dict(kind='task-notification', producer='session-task'))
+                second = append_native(transcript, row, line)
+                state = self.reconcile_native(coords)
+                self.assertEqual(state['pending_native_inputs'], [])
+                self.assertEqual(state['latest_input_digest'], ledger_api.text_digest('latest actual input'))
+                events = ledger_api.read_session_events(**coords)
+                resolved = [e for e in events if e['event'] == 'native-input-resolved']
+                self.assertEqual([(e['actor'], e['link_key']) for e in resolved], [('unknown', first), (actor, second)])
+                self.assertEqual(resolved[-1]['input_event_id'], state['latest_input_event_id'])
 
     def test_joined_desktop_guidance_receipt_does_not_block_later_input(self):
-        coords, transcript, before = self.native_fixture()
-        self.stage_native(coords, transcript, 'unknown sdk input')
-        self.append_native(transcript, dict(type='user', sessionId=coords['session_id'],
-            promptId='native-prompt-grain', promptSource='sdk', turnOrigin='sdk',
-            message=dict(role='user', content='unknown sdk input')))
-        self.stage_native(coords, transcript, 'host guidance retained\nfirst desktop correction')
+        coords, transcript, _ = self.native_fixture()
+        line = self.stage_native(coords, transcript, 'host guidance retained\nfirst desktop correction')
         row = self.human_native(coords['session_id'])
         row['message']['content'] = [{'type':'text','text':'host guidance retained'},
                                     {'type':'text','text':'first desktop correction'}]
-        self.append_native(transcript, row)
-        self.stage_native(coords, transcript, 'latest correction')
-        self.append_native(transcript, self.human_native(coords['session_id'], 'latest correction'))
+        first = append_native(transcript, row, line)
+        line = self.stage_native(coords, transcript, 'latest correction')
+        second = append_native(transcript, self.human_native(coords['session_id'], 'latest correction'), line)
         original = transcript.read_bytes()
         state = self.reconcile_native(coords)
         self.assertEqual(state['intake_status'], 'observed')
-        self.assertEqual(state['latest_input_digest'], 'sha256:' + hashlib.sha256(b'latest correction').hexdigest())
+        self.assertEqual(state['latest_input_digest'], ledger_api.text_digest('latest correction'))
         events = ledger_api.read_session_events(**coords)
-        self.assertEqual([e['actor'] for e in events if e['event']=='native-input-superseded'], ['unknown'])
-        self.assertEqual(len([e for e in events if e['event']=='native-input-resolved' and e['actor']=='human']), 2)
+        self.assertEqual([e['link_key'] for e in events if e['event'] == 'native-input-resolved'], [first, second])
         self.assertEqual(transcript.read_bytes(), original)
 
     def test_missing_earlier_native_row_does_not_block_later_human(self):
-        coords, transcript, before = self.native_fixture()
+        coords, transcript, _ = self.native_fixture()
         self.stage_native(coords, transcript, 'unmatched earlier input')
-        self.stage_native(coords, transcript, 'later human')
-        self.append_native(transcript, self.human_native(coords['session_id'], 'later human'))
+        first = ledger_api.read_session_state(**coords)['latest_input_event_id']
+        line = self.stage_native(coords, transcript, 'later human')
+        append_native(transcript, self.human_native(coords['session_id'], 'later human'), line)
         state = self.reconcile_native(coords)
-        self.assertEqual(state['intake_status'], 'observed')
-        self.assertEqual(state['latest_input_digest'], 'sha256:' + hashlib.sha256(b'later human').hexdigest())
-        superseded = [e for e in ledger_api.read_session_events(**coords) if e['event'] == 'native-input-superseded']
-        self.assertEqual([(e['actor'], e['cause']) for e in superseded], [('unknown', 'row-not-found')])
+        self.assertEqual(state['pending_native_inputs'], [])
+        self.assertEqual(state['latest_input_digest'], ledger_api.text_digest('later human'))
+        events = ledger_api.read_session_events(**coords)
+        self.assertEqual([e['input_event_id'] for e in events if e['event'] == 'native-input-unlocated'], [first])
+        self.assertEqual([e['input_event_id'] for e in events if e['event'] == 'native-input-resolved'],
+                         [state['latest_input_event_id']])
 
     def test_duplicate_prompt_blocks_do_not_resolve_native_input(self):
         coords, transcript, before = self.native_fixture()
-        self.stage_native(coords, transcript, 'ambiguous prompt')
+        line = self.stage_native(coords, transcript, 'ambiguous prompt')
         row = self.human_native(coords['session_id'], 'ambiguous prompt')
         row['message']['content'] = [{'type':'text','text':'ambiguous prompt'}] * 2
-        self.append_native(transcript, row)
+        append_native(transcript, row, line)
         state = self.reconcile_native(coords)
-        self.assertEqual(state['intake_status'], 'pending-native-origin')
-        self.assertEqual(state['latest_input_event_id'], before['latest_input_event_id'])
+        self.assertEqual(state['intake_status'], 'observed')
+        self.assertNotEqual(state['latest_input_event_id'], before['latest_input_event_id'])
+        self.assertEqual([e['input_event_id'] for e in state['pending_native_inputs']], [state['latest_input_event_id']])
 
-    def test_notification_cannot_supersede_unknown_native_actor(self):
+    def test_claude_input_is_recorded_before_its_row_and_keeps_the_earlier_route(self):
         coords, transcript, before = self.native_fixture()
-        self.stage_native(coords, transcript, 'unknown sdk input')
-        self.append_native(transcript, dict(type='user', sessionId=coords['session_id'],
-            promptId='native-prompt-grain', promptSource='sdk', turnOrigin='sdk',
-            message=dict(role='user', content='unknown sdk input')))
-        self.stage_native(coords, transcript, 'background result')
-        self.append_native(transcript, dict(type='user', sessionId=coords['session_id'],
-            promptId='native-prompt-grain', promptSource='system', turnOrigin='task_notification',
-            origin=dict(kind='task-notification',producer='session-task'),
-            message=dict(role='user', content='background result')))
-        state = self.reconcile_native(coords)
-        self.assertEqual(state['intake_status'], 'pending-native-origin')
-        self.assertEqual(state['latest_input_event_id'], before['latest_input_event_id'])
-
-    def test_claude_unflushed_transport_has_no_user_authority(self):
-        coords, transcript, before = self.native_fixture()
-        receipt = self.stage_native(coords, transcript)
+        line = self.stage_native(coords, transcript)
         state = ledger_api.read_session_state(**coords)
-        self.assertEqual(receipt['intake_status'], 'pending-native-origin')
-        self.assertNotIn('input_event_id', receipt)
-        self.assertEqual(state['latest_input_event_id'], before['latest_input_event_id'])
+        current = state['latest_input_event_id']
+        self.assertEqual(line, 'ghost-alice-input-id: ' + current)
+        self.assertNotEqual(current, before['latest_input_event_id'])
         self.assertEqual(state['response_route'], before['response_route'])
-        self.assertEqual(len(state['pending_native_inputs']), 1)
-        event_count = len(ledger_api.read_session_events(**coords))
+        self.assertEqual([e['input_event_id'] for e in state['pending_native_inputs']], [current])
+        events = ledger_api.read_session_events(**coords)
         self.reconcile_native(coords)
         self.assertEqual(ledger_api.read_session_state(**coords), state)
-        self.assertEqual(len(ledger_api.read_session_events(**coords)), event_count)
-        with self.assertRaisesRegex(ValueError, 'native.*pending|pending.*native'):
-            ledger_api.record_turn(**coords, expected_input_event_id=before['latest_input_event_id'],
-                                   intent_delta={'current_goal': 'Cannot authorize this yet'})
+        self.assertEqual(ledger_api.read_session_events(**coords), events)
         with ledger_api.storage_transaction(self.ledger_root) as connection:
-            # The staged input has no input ID, so the session's only recorded input is the one before it.
-            self.assertEqual(list(ledger_api._recorded_inputs(connection, state)), [before['latest_input_event_id']])
-        self.assertNotIn(b'Delegated work finished.', ledger_api.storage_database_path(self.ledger_root).read_bytes())
+            self.assertEqual(set(ledger_api._recorded_inputs(connection, state)),
+                             {before['latest_input_event_id'], current})
+        self.assertNotIn('Delegated work finished.', json.dumps(events + state['pending_native_inputs']))
+        ledger_api.record_turn(**coords, expected_input_event_id=before['latest_input_event_id'],
+                               intent_delta={'current_goal': 'Continue the earlier task'})
+        self.assertEqual(ledger_api.read_session_state(**coords)['answered_input_event_id'],
+                         before['latest_input_event_id'])
 
-    def test_claude_native_human_promotion_keeps_the_route_current_and_a_write_can_name_the_earlier_input(self):
+    def test_claude_row_location_keeps_the_route_current_and_a_write_can_name_the_earlier_input(self):
         coords, transcript, before = self.native_fixture()
-        self.stage_native(coords, transcript)
-        self.append_native(transcript, self.human_native(coords['session_id']))
+        line = self.stage_native(coords, transcript)
+        append_native(transcript, self.human_native(coords['session_id']), line)
         self.reconcile_native(coords)
         state = ledger_api.read_session_state(**coords)
         self.assertNotEqual(state['latest_input_event_id'], before['latest_input_event_id'])
         self.assertEqual(state['pending_native_inputs'], [])
-        # The promoted input leaves the route that answers the earlier input ready and current.
+        # The route still answers the earlier input.
         self.assertEqual(state['response_route']['status'], 'ready')
         route = ledger_api.read_response_route(**coords)
         self.assertEqual((route['status'], route['input_event_id'], route['current_input_event_id']),
@@ -301,7 +302,7 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
         for kind in ('user', 'attachment', 'peer'):
             with self.subTest(kind=kind):
                 coords, transcript, before = self.native_fixture('notification-' + kind)
-                self.stage_native(coords, transcript)
+                line = self.stage_native(coords, transcript)
                 origin = dict(kind='task-notification', producer='session-task')
                 if kind == 'user':
                     row = dict(self.human_native(coords['session_id']), promptSource='system',
@@ -314,57 +315,64 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
                     row = dict(type='attachment', sessionId=coords['session_id'], attachment=dict(
                         type='queued_command', commandMode='task-notification', origin=origin,
                         prompt='Delegated work finished.'))
-                self.append_native(transcript, row)
+                append_native(transcript, row, line)
                 self.reconcile_native(coords)
                 state = ledger_api.read_session_state(**coords)
-                self.assertEqual(state['latest_input_event_id'], before['latest_input_event_id'])
+                self.assertNotEqual(state['latest_input_event_id'], before['latest_input_event_id'])
+                self.assertEqual(state['pending_native_inputs'], [])
+                self.assertEqual(ledger_api.read_session_events(**coords)[-1]['actor'], 'notification')
                 self.assertEqual(state['response_route'], before['response_route'])
                 self.assertEqual(ledger_api.read_response_route(**coords)['status'], 'ready')
                 count = len(ledger_api.read_session_events(**coords))
                 self.reconcile_native(coords)
                 self.assertEqual(len(ledger_api.read_session_events(**coords)), count)
-                self.stage_native(coords, transcript)
-                self.append_native(transcript, self.human_native(coords['session_id']))
+                line = self.stage_native(coords, transcript)
+                append_native(transcript, self.human_native(coords['session_id']), line)
                 self.reconcile_native(coords)
                 self.assertNotEqual(ledger_api.read_session_state(**coords)['latest_input_event_id'],
-                                    before['latest_input_event_id'])
+                                    state['latest_input_event_id'])
+                self.assertEqual(ledger_api.read_session_events(**coords)[-1]['actor'], 'human')
 
-    def test_claude_unknown_or_ambiguous_native_origin_stays_pending(self):
+    def test_claude_unknown_actor_resolves_but_ambiguous_or_changed_transcripts_keep_the_row_pending(self):
         for case in ('unknown', 'conflicting-actors', 'replaced-file'):
             with self.subTest(case=case):
                 coords, transcript, before = self.native_fixture('origin-' + case)
-                self.stage_native(coords, transcript)
+                line = self.stage_native(coords, transcript)
                 row = self.human_native(coords['session_id'])
                 if case == 'unknown':
                     row['origin'] = dict(kind='unrecognized')
                 if case == 'replaced-file':
                     transcript.rename(transcript.with_suffix('.old'))
                     transcript.write_text('')
-                self.append_native(transcript, row)
+                append_native(transcript, row, line)
                 if case == 'conflicting-actors':
-                    self.append_native(transcript, dict(row, promptSource='system', turnOrigin='task_notification',
-                        origin=dict(kind='task-notification', producer='session-task')))
-                self.reconcile_native(coords)
-                state = ledger_api.read_session_state(**coords)
-                self.assertEqual(state['latest_input_event_id'], before['latest_input_event_id'])
-                self.assertEqual(len(state['pending_native_inputs']), 1)
+                    append_native(transcript, dict(row, promptSource='system', turnOrigin='task_notification',
+                        origin=dict(kind='task-notification', producer='session-task')), line)
+                state = self.reconcile_native(coords)
+                self.assertNotEqual(state['latest_input_event_id'], before['latest_input_event_id'])
+                self.assertEqual(len(state['pending_native_inputs']), 0 if case == 'unknown' else 1)
+                events = ledger_api.read_session_events(**coords)
+                self.assertEqual([e['actor'] for e in events if e['event'] == 'native-input-resolved'],
+                                 ['unknown'] if case == 'unknown' else [])
                 with ledger_api.storage_transaction(self.ledger_root) as connection:
-                    self.assertEqual(list(ledger_api._recorded_inputs(connection, state)),
-                                     [before['latest_input_event_id']])
+                    self.assertEqual(set(ledger_api._recorded_inputs(connection, state)),
+                                     {before['latest_input_event_id'], state['latest_input_event_id']})
 
     def test_claude_reused_prompt_id_has_distinct_transport_observations(self):
-        coords, transcript, before = self.native_fixture()
-        self.stage_native(coords, transcript)
-        self.stage_native(coords, transcript)
+        coords, transcript, _ = self.native_fixture()
+        first = self.stage_native(coords, transcript)
+        second = self.stage_native(coords, transcript)
+        self.assertNotEqual(first, second)
         pending = ledger_api.read_session_state(**coords)['pending_native_inputs']
         self.assertEqual(len(pending), 2)
         self.assertNotEqual(pending[0]['transport_observation_id'], pending[1]['transport_observation_id'])
-        self.append_native(transcript, self.human_native(coords['session_id']))
-        self.reconcile_native(coords)
-        state = ledger_api.read_session_state(**coords)
-        # One native row cannot become two canonical user observations.
-        self.assertEqual(len(state['pending_native_inputs']), 1)
-        self.assertEqual(sum(e['event'] == 'input-observed' for e in ledger_api.read_session_events(**coords)), 2)
+        append_native(transcript, self.human_native(coords['session_id']), first)
+        state = self.reconcile_native(coords)
+        self.assertEqual(state['pending_native_inputs'], [pending[1]])
+        events = ledger_api.read_session_events(**coords)
+        self.assertEqual(sum(e['event'] == 'input-observed' for e in events), 3)
+        self.assertEqual([e['input_event_id'] for e in events if e['event'] == 'native-input-resolved'],
+                         [pending[0]['input_event_id']])
 
     def test_normal_receipt_has_no_instruction_footer(self):
         first = json.loads(self.run_hook({'session_id': 'receipt-diet', 'prompt': 'first'}).stdout)['systemMessage']
@@ -387,6 +395,7 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
                 start = json.loads(self.run_hook({"session_id": session, "source": "startup"},
                                                  "--platform", platform, "--context", "session_start").stdout)
                 self.assertEqual(start["hookSpecificOutput"]["hookEventName"], "SessionStart")
+                self.assertNotIn("ghostAliceInputIdLine", start)
                 receipt = receipt_from(start["hookSpecificOutput"]["additionalContext"])
                 session_dir = (self.ledger_root / platform / session).resolve()
                 self.assertEqual(receipt, {
@@ -401,10 +410,52 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
                                                     "--platform", platform).stdout)
                     self.assertNotIn("hookSpecificOutput", body)
                     self.assertNotIn("systemMessage", body)
+                    if platform == "claude":
+                        self.assertEqual(body.get("ghostAliceInputIdLine"),
+                                         "ghost-alice-input-id: " + str(self.state(session, platform)["latest_input_event_id"]))
+                    else:
+                        self.assertNotIn("ghostAliceInputIdLine", body)
                 compact = json.loads(self.run_hook({"session_id": session, "source": "compact"},
                                                    "--platform", platform, "--context", "session_start").stdout)
                 self.assertEqual(receipt_from(compact["hookSpecificOutput"]["additionalContext"]), receipt)
         self.assertEqual(len(self.events("quiet-codex")), 2)
+
+    def test_overlapping_claude_hook_processes_each_return_their_own_input_id(self):
+        session = 'overlapping'
+        self.run_hook(dict(session_id=session), '--platform', 'claude', '--context', 'session_start')
+        # The first hook has committed but cannot prepare its receipt until the second hook finishes.
+        wrapper = """
+import sys
+import session_intent_analyzer_hook as hook
+original = hook.input_receipt
+def pause(*args):
+    print('committed', file=sys.stderr, flush=True)
+    if sys.stdin.readline().strip() != 'resume':
+        raise RuntimeError('missing release')
+    return original(*args)
+hook.input_receipt = pause
+hook.read_payload = lambda: dict(session_id='overlapping', prompt='first')
+raise SystemExit(hook.main())
+"""
+        args = [sys.executable, '-c', wrapper, '--platform', 'claude', '--format', 'json',
+                '--root', str(self.ledger_root)]
+        with subprocess.Popen(args, cwd=SCRIPT.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as first:
+            try:
+                self.assertEqual(first.stderr.readline().strip(), 'committed')
+                second = self.run_hook(dict(session_id=session, prompt='second'), '--platform', 'claude')
+                self.assertEqual(second.returncode, 0, second.stderr)
+            finally:
+                first_output, error = first.communicate('resume\n', timeout=15)
+        self.assertEqual(first.returncode, 0, error)
+        inputs = {e['input_digest']: e['event_id'] for e in self.events(session, 'claude')
+                  if e['event'] == 'input-observed'}
+        self.assertEqual(len(set(inputs.values())), 2)
+        for prompt, output in [('first', first_output), ('second', second.stdout)]:
+            body = json.loads(output)
+            self.assertNotIn('hookSpecificOutput', body)
+            self.assertEqual(body['ghostAliceInputIdLine'], 'ghost-alice-input-id: ' +
+                             inputs[ledger_api.text_digest(prompt)])
 
     def test_input_without_a_delivered_session_receipt_keeps_the_full_receipt(self):
         # Without its own session start, a later compaction cannot restore the receipt, so every input keeps it.
@@ -732,15 +783,23 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
         self.assertEqual(self.state("unknown"), {})
 
     def test_hook_commits_current_session_discovery(self) -> None:
-        result = self.run_hook({
-            "sessionId": "s-camel",
-            "userPrompt": "do not store this raw secret-token",
-        })
-
+        prompt = "This text belongs in the ledger's input table."
+        result = self.run_hook({"sessionId": "s-camel", "userPrompt": prompt})
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertEqual(ledger_api.read_current_session_pointer(self.ledger_root, "codex"), "s-camel")
-        self.assertEqual(self.state("s-camel")["session_id"], "s-camel")
-        self.assertNotIn(b"secret-token", (self.ledger_root / "ghost-state.sqlite3").read_bytes())
+        state = self.state("s-camel")
+        self.assertEqual(state["session_id"], "s-camel")
+        self.assertNotIn(prompt, json.dumps([state, self.events("s-camel")]))
+        self.assertNotIn(prompt, result.stdout)
+        with ledger_api._read_connection(self.ledger_root) as connection:
+            self.assertEqual(connection.execute("SELECT input_event_id, input_text FROM core_input_texts").fetchall(),
+                             [(state["latest_input_event_id"], prompt)])
+
+    def test_text_output_explains_the_storage_of_recorded_inputs_without_printing_the_id_line(self):
+        import session_intent_analyzer_hook as analyzer
+        output = analyzer.render_payload("text", "receipt", self.ledger_root, input_id_line="private line")
+        self.assertIn("keeps the text of each input it records in the intent ledger", output)
+        self.assertNotIn("private line", output)
 
     def test_native_session_observation_and_receipt_writer_ignore_foreign_pointer(self) -> None:
         seeded = self.run_hook({"session_id": "foreign", "prompt": "foreign input"})
@@ -796,17 +855,17 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
                 observed = self.run_hook({"session_id": "receipt-only", "prompt": "current input",
                     "prompt_id": "native-prompt-grain", "transcript_path": str(transcript)}, "--platform", platform)
                 self.assertEqual(observed.returncode, 0, observed.stderr)
-                receipt = receipt_from(json.loads(observed.stdout)["systemMessage"])
+                body = json.loads(observed.stdout)
+                receipt = receipt_from(body["systemMessage"])
+                self.assertEqual(receipt['intake_status'], 'observed')
+                input_event_id = receipt['input_event_id']
                 if platform == 'claude':
-                    self.assertEqual(receipt['intake_status'], 'pending-native-origin')
-                    self.assertNotIn('input_event_id', receipt)
-                    self.append_native(transcript, self.human_native('receipt-only', 'current input'))
+                    append_native(transcript, self.human_native('receipt-only', 'current input'),
+                                  body['ghostAliceInputIdLine'])
                     self.reconcile_native(dict(root=self.ledger_root, platform=platform, session_id='receipt-only'))
                     state = self.state('receipt-only', platform)
                     self.assertEqual(state['pending_native_inputs'], [])
-                    input_event_id = state['latest_input_event_id']
-                else:
-                    input_event_id = receipt['input_event_id']
+                    self.assertEqual(state['latest_input_event_id'], input_event_id)
                 env = os.environ.copy()
                 for name in ("CODEX_THREAD_ID", "GHOST_ALICE_SESSION_ID", "GHOST_ALICE_SESSION_INTENT_ROOT"):
                     env.pop(name, None)
@@ -1044,8 +1103,8 @@ class DegradeMarkerWriteTests(unittest.TestCase):
         self.owner = (self.root, 'codex', self.session)
         self.marker = self.access.degrade_marker_path(*self.owner)
 
-    def submit(self, prompt, platform='codex'):
-        payload = dict(session_id=self.session, prompt=prompt, turn_id='turn-' + prompt)
+    def submit(self, prompt, platform='codex', **fields):
+        payload = dict(session_id=self.session, prompt=prompt, turn_id='turn-' + prompt, **fields)
         with patch.object(self.hook, 'read_payload', return_value=payload), patch('sys.stdout', new=io.StringIO()) as out:
             code = self.hook.main(['--platform', platform, '--root', str(self.root), '--context', 'prompt_submit',
                                    '--format', 'json'])
@@ -1054,6 +1113,70 @@ class DegradeMarkerWriteTests(unittest.TestCase):
 
     def state(self, platform='codex'):
         return self.ledger.read_session_state(root=self.root, platform=platform, session_id=self.session)
+
+    def test_claude_hook_captures_the_boundary_before_storage_and_passes_one_identity_through(self):
+        import claude_context_adapter as adapter
+        import native_transcript
+        owner = (self.root, 'claude', self.session)
+        transcript = self.root / 'input.jsonl'
+        transcript.write_text('first\n')
+        initial = native_transcript.capture_append_boundary(str(transcript))
+        resolve = self.hook.resolve_session_id
+        entries = []
+
+        def later_session_lookup(**kwargs):
+            transcript.write_text('first\nsecond\n')
+            return resolve(**kwargs)
+
+        def stage(**kwargs):
+            entries.extend(self.access.unrecorded_inputs(*owner))
+            return self.ledger.session_paths(*owner)
+
+        with (patch.object(adapter, 'hook_transcript_path', create=True,
+                           side_effect=lambda payload: payload['transcriptPath']),
+              patch.object(native_transcript, 'capture_append_boundary',
+                           wraps=native_transcript.capture_append_boundary) as capture,
+              patch.object(self.hook, 'resolve_session_id', side_effect=later_session_lookup),
+              patch.object(self.hook, 'stage_native_input', side_effect=stage) as staged):
+            output = self.submit('current', 'claude', transcriptPath=str(transcript), prompt_id='grain')
+        capture.assert_called_once_with(str(transcript))
+        entry, = entries
+        self.assertTrue(entry['input_event_id'])
+        observation = staged.call_args.kwargs['observation']
+        self.assertEqual(observation['input_event_id'], entry['input_event_id'])
+        staged.assert_called_once_with(root=self.root, platform='claude', session_id=self.session,
+            prompt_id='grain', raw_input='current', transcript_boundary=initial, observation=observation,
+            transport_observation_id=entry['transport_observation_id'])
+        self.assertEqual(receipt_from(output['systemMessage'])['input_event_id'], entry['input_event_id'])
+        self.assertEqual(output['ghostAliceInputIdLine'], 'ghost-alice-input-id: ' + entry['input_event_id'])
+        self.assertFalse(self.access.degrade_marker_path(*owner).exists())
+
+    def test_claude_line_failure_does_not_mark_the_input_as_unrecorded(self):
+        import claude_context_adapter as adapter
+        owner = (self.root, 'claude', self.session)
+        with (patch.object(self.hook, 'stage_native_input', return_value=self.ledger.session_paths(*owner)),
+              patch.object(adapter, 'input_id_line', side_effect=ValueError('cannot render'))):
+            output = self.submit('current', 'claude')
+        self.assertNotIn('ghostAliceInputIdLine', output)
+        self.assertTrue(receipt_from(output['systemMessage']).get('input_event_id'))
+        self.assertFalse(self.access.degrade_marker_path(*owner).exists())
+
+    def test_claude_failed_staging_preserves_the_input_id_and_the_delivery(self):
+        owner = (self.root, 'claude', self.session)
+        with patch.object(self.hook, 'stage_native_input', side_effect=sqlite3.OperationalError('database is locked')):
+            for _ in range(2):
+                self.assertNotIn('ghostAliceInputIdLine', self.submit('same', 'claude'))
+        marker = json.loads(self.access.degrade_marker_path(*owner).read_text())
+        self.assertEqual(marker['reason'], 'ledger-write-failed')
+        entries = marker['unrecorded_inputs']
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(len({item['input_event_id'] for item in entries}), 2)
+        self.assertEqual(len({item['transport_observation_id'] for item in entries}), 2)
+        for entry in entries:
+            self.assertEqual(set(entry), set(self.access.UNRECORDED_INPUT_KEYS))
+            self.assertTrue(entry['input_event_id'])
+            self.assertEqual(entry['input_digest'], self.ledger.text_digest('same'))
+            self.assertIsNone(entry['turn_id'])
 
     def test_interruption_before_recording_leaves_the_original_delivery(self):
         with patch.object(self.hook, 'record_turn', side_effect=SystemExit), self.assertRaises(SystemExit):
@@ -1081,20 +1204,66 @@ class DegradeMarkerWriteTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
         self.assertEqual(self.state()['unrecorded_native_inputs'], [entry])
 
-    def test_two_failed_claude_deliveries_leave_two_keys_and_recovery_stages_only_the_new_input(self):
+    def test_recovered_claude_input_never_claims_the_failed_delivery_with_the_same_prompt(self):
         owner = (self.root, 'claude', self.session)
+        coords = dict(root=self.root, platform='claude', session_id=self.session)
+        transcript = self.root / 'native.jsonl'
+        transcript.touch()
+        row = dict(type='user', sessionId=self.session, origin=dict(kind='human'),
+                   message=dict(role='user', content='same'))
         with patch.object(self.hook, 'stage_native_input', side_effect=sqlite3.OperationalError('database is locked')):
-            for _ in range(2):
-                self.assertNotIn('ghostAliceInputIdLine', self.submit('same', 'claude'))
-        entries = self.access.unrecorded_inputs(*owner)
-        self.assertEqual(len({self.access.unrecorded_input_key(item) for item in entries}), 2)
-        for item in entries:
-            self.assertEqual(item['input_digest'], self.ledger.text_digest('same'))
-            self.assertIsNone(item['turn_id'])
-        self.submit('same', 'claude')
+            self.submit('same', 'claude', transcript_path=str(transcript))
+        failed = append_native(transcript, row)
+        output = self.submit('same', 'claude', transcript_path=str(transcript))
         self.assertFalse(self.access.degrade_marker_path(*owner).exists())
+        state = self.ledger.reconcile_native_inputs(**coords)
+        self.assertEqual(state['unrecorded_native_inputs'], [])
+        pending, = state['pending_native_inputs']
+        self.assertEqual(pending['input_event_id'], state['latest_input_event_id'])
+        recovered = append_native(transcript, row, output['ghostAliceInputIdLine'])
+        state = self.ledger.reconcile_native_inputs(**coords)
+        self.assertEqual(state['pending_native_inputs'], [])
+        events = self.ledger.read_session_events(**coords)
+        keys = [e['link_key'] for e in events if e['event'] == 'native-input-resolved']
+        self.assertNotIn(failed, keys)
+        self.assertEqual(keys, [recovered])
+
+    def test_claude_receipt_failure_preserves_the_committed_input_and_queued_delivery(self):
+        owner = (self.root, 'claude', self.session)
+        coords = dict(root=self.root, platform='claude', session_id=self.session)
+        transcript = self.root / 'native.jsonl'
+        transcript.touch()
+        with patch.object(self.hook, 'input_receipt', side_effect=ValueError):
+            output = self.submit('committed', 'claude', transcript_path=str(transcript))
+        self.assertNotIn('ghostAliceInputIdLine', output)
+        path = self.access.degrade_marker_path(*owner)
+        marker = json.loads(path.read_text())
+        self.assertEqual(marker['reason'], 'ledger-write-failed')
+        entry, = marker['unrecorded_inputs']
+        pending, = self.state('claude')['pending_native_inputs']
+        events = self.ledger.read_session_events(**coords)
+        observed, = [e for e in events if e['event'] == 'input-observed']
+        self.assertEqual(entry['input_event_id'], observed['event_id'])
+        self.assertEqual(entry['transport_observation_id'], pending['transport_observation_id'])
+        append_native(transcript, dict(type='user', sessionId=self.session, origin=dict(kind='human'),
+                      message=dict(role='user', content='committed')))
+        state = self.ledger.reconcile_native_inputs(**coords)
+        self.assertEqual(state['pending_native_inputs'], [pending])
+        self.assertEqual(self.ledger.read_session_events(**coords), events)
+        self.submit('next', 'claude', transcript_path=str(transcript))
+        self.assertFalse(path.exists())
         self.assertEqual(self.state('claude')['unrecorded_native_inputs'], [])
-        self.assertEqual(len(self.state('claude')['pending_native_inputs']), 1)
+
+    def test_missing_claude_adapter_keeps_the_commit_without_an_input_line_or_marker(self):
+        with patch.dict(sys.modules, {'transcript_adapters': None}):
+            output = self.submit('current', 'claude')
+        self.assertNotIn('ghostAliceInputIdLine', output)
+        self.assertFalse(self.access.degrade_marker_path(self.root, 'claude', self.session).exists())
+        state = self.state('claude')
+        self.assertEqual(state['latest_input_digest'], self.ledger.text_digest('current'))
+        pending, = state['pending_native_inputs']
+        self.assertIsNone(pending['transcript_boundary'])
+        self.assertEqual(receipt_from(output['systemMessage'])['input_event_id'], state['latest_input_event_id'])
 
     def test_an_entry_that_arrives_during_record_turn_survives_cleanup(self):
         later = self.access.unrecorded_input('later')

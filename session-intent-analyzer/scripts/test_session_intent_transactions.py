@@ -40,6 +40,58 @@ class TransactionTests(unittest.TestCase):
         self.identity = dict(root=self.root, platform="codex", session_id="session-a")
         self.paths = self.ledger.session_paths(**self.identity)
 
+    def test_input_text_uses_the_observation_sequence_and_not_the_later_delta(self):
+        text = '  입력\n그대로  '
+        for platform in ('codex', 'claude'):
+            owner = dict(self.identity, platform=platform)
+            self.ledger.record_turn(**owner, raw_input=text, intent_delta={'routing_summary': 'summary'})
+            events = self.ledger.read_session_events(**owner)
+            self.assertEqual([e['event'] for e in events], ['input-observed', 'intent-updated'])
+            with self.ledger._read_connection(self.root) as connection:
+                rows = connection.execute('SELECT input_event_id,input_text,event_sequence FROM core_input_texts '
+                                          'WHERE platform=?', (platform,)).fetchall()
+            self.assertEqual(rows, [(events[0]['event_id'], text, 1)])
+            self.assertNotIn(text, json.dumps(events, ensure_ascii=False).replace('\\n', '\n'))
+            self.assertEqual(events[0]['observed_at_microseconds'][:19], events[0]['ts'][:19])
+
+    def test_text_insert_failure_preserves_the_previous_input_on_both_hosts(self):
+        for platform in ('codex', 'claude'):
+            with self.subTest(platform=platform):
+                owner = dict(self.identity, platform=platform)
+                self.ledger.record_turn(**owner, raw_input='first')
+                before = self.ledger.read_session_state(**owner)
+                events = self.ledger.read_session_events(**owner)
+                with self.ledger.storage_transaction(self.root) as db:
+                    db.execute("""CREATE TEMP TRIGGER fail_text BEFORE INSERT ON core_input_texts
+                        BEGIN SELECT RAISE(ABORT, 'text interrupted'); END""")
+                    with self.assertRaisesRegex(sqlite3.IntegrityError, 'text interrupted'):
+                        if platform == 'claude':
+                            observation = self.ledger.build_input_observation(platform=platform, session_id='session-a',
+                                                                             raw_input='next')
+                            self.ledger.stage_native_input(**owner, raw_input='next', prompt_id='p', observation=observation,
+                                                           transcript_boundary=None, transaction=db)
+                        else:
+                            self.ledger.record_turn(**owner, raw_input='next', transaction=db)
+                self.assertEqual(self.ledger.read_session_state(**owner), before)
+                self.assertEqual(self.ledger.read_session_events(**owner), events)
+                with self.ledger._read_connection(self.root) as db:
+                    self.assertEqual(db.execute('SELECT input_text FROM core_input_texts WHERE platform=?',
+                                                (platform,)).fetchall(), [('first',)])
+
+    def test_staging_error_rolls_back_even_when_an_outer_writer_recovers(self):
+        owner = dict(self.identity, platform='claude')
+        observation = self.ledger.build_input_observation(platform='claude', session_id='session-a', raw_input='A')
+        with self.ledger.storage_transaction(self.root) as connection:
+            connection.execute("""CREATE TEMP TRIGGER fail_queue BEFORE INSERT ON intent_events
+                WHEN json_extract(NEW.event_json,'$.event')='native-input-staged'
+                BEGIN SELECT RAISE(ABORT, 'queue interrupted'); END""")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, 'queue interrupted'):
+                self.ledger.stage_native_input(**owner, raw_input='A', prompt_id='host', observation=observation,
+                                               transcript_boundary=None, transaction=connection)
+            for table in ('intent_events', 'core_input_texts', 'canonical_intakes'):
+                self.assertEqual(connection.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0], 0)
+        self.assertFalse(self.ledger.read_session_state(**owner))
+
     def write(self, **kwargs):
         return self.ledger.record_turn(**self.identity, **kwargs)
 
@@ -905,21 +957,27 @@ class NamedInputTests(unittest.TestCase):
     def hook_input(self, coordinates, text):
         """Record an input as the platform's hooks record it; return its ID.
 
-        The Codex prompt hook records the input in one call. The Claude prompt hook stages the input, the host
-        appends the transcript row of the input that the user typed, and a later hook finds the row and records the input.
+        Both hooks record the input. Claude later writes a row and the hook's input ID line.
         """
         if coordinates["platform"] == "codex":
             self.ledger.record_turn(**coordinates, raw_input=text, recording_path="hook")
         else:
             transcript = coordinates["root"].parent / "transcript.jsonl"
+            observation = self.ledger.build_input_observation(platform="claude", session_id=self.SESSION, raw_input=text)
+            boundary = self.ledger._shared_module("native_transcript").capture_append_boundary(str(transcript))
             self.ledger.stage_native_input(**coordinates, raw_input=text, prompt_id="typed",
-                                           transcript_path=str(transcript))
+                                           observation=observation, transcript_boundary=boundary)
+            event = observation["input_event_id"]
             row = dict(type="user", sessionId=self.SESSION, entrypoint="claude-desktop", userType="external",
                        promptSource="sdk", turnOrigin="human", origin=dict(kind="human"), isSidechain=False,
-                       promptId="typed", message=dict(role="user", content=[dict(type="text", text=text)]))
+                       promptId="typed", uuid="user-" + event,
+                       message=dict(role="user", content=[dict(type="text", text=text)]))
+            message = dict(type="attachment", sessionId=self.SESSION, uuid="hook-" + event, parentUuid=row["uuid"],
+                           attachment=dict(type="hook_system_message", hookEvent="UserPromptSubmit",
+                                           content=self.ledger._shared_module("claude_context_adapter").input_id_line(event)))
             with transcript.open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps(row) + "\n")
-            self.ledger.reconcile_native_inputs(**coordinates)
+                stream.write(json.dumps(row) + "\n" + json.dumps(message) + "\n")
+            self.assertFalse(self.ledger.reconcile_native_inputs(**coordinates)["pending_native_inputs"])
         state = self.ledger.read_session_state(**coordinates)
         self.assertEqual(state["latest_input_digest"], self.ledger.text_digest(text))
         return state["latest_input_event_id"]

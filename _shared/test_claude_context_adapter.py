@@ -473,6 +473,17 @@ class ClaudeContextAdapterTests(unittest.TestCase):
         self.assertEqual(forwarded, request)
         self.assertEqual(observations, [])
 
+    def test_hook_transcript_path_accepts_either_spelling_of_an_absolute_path(self):
+        path = '/tmp/한글.jsonl'
+        for key in ('transcript_path', 'transcriptPath'):
+            with self.subTest(key=key):
+                self.assertEqual(adapter.hook_transcript_path({key: path}), path)
+                for invalid in (None, 1, Path(path), '', 'relative.jsonl'):
+                    self.assertIsNone(adapter.hook_transcript_path({key: invalid}))
+        self.assertIsNone(adapter.hook_transcript_path({}))
+        self.assertEqual(adapter.hook_transcript_path(dict(transcript_path=path, transcriptPath='/other')), path)
+        self.assertIsNone(adapter.hook_transcript_path(dict(transcript_path='relative', transcriptPath=path)))
+
     def test_native_path_requires_unique_exact_session(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
@@ -907,6 +918,16 @@ class InputRowShapeTests(unittest.TestCase):
             with self.subTest(row=name):
                 self.assertFalse(adapter.is_content_user_attachment(row))
 
+    def test_native_records_keep_queued_prompt_content_even_when_the_sender_is_unknown(self):
+        for name, row in self.prompt_attachments().items():
+            with self.subTest(row=name):
+                prompt = row['attachment']['prompt']
+                blocks = [text(prompt)] if isinstance(prompt, str) else prompt
+                self.assertEqual(adapter.native_records_from_rows({7: row}), {7: message('user', *blocks)})
+        for name, row in self.other_attachments().items():
+            with self.subTest(row=name):
+                self.assertEqual(adapter.native_records_from_rows({7: row}), {})
+
     def test_input_rows_are_prompt_rows_and_queued_prompts_whoever_sent_them(self):
         for name, row in {**self.prompt_user_rows(), **self.prompt_attachments()}.items():
             with self.subTest(row=name):
@@ -997,12 +1018,16 @@ class TranscriptFileCase(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name).resolve() / (SESSION + '.jsonl')
 
-    def transcript(self, appended, *, turns=1, boundary=tail_boundary):
+    def transcript(self, appended, *, turns=1, boundary=None):
         """Write earlier turns and the appended rows; return the bytes and the boundary between them."""
         before = transcript_bytes(earlier_turns(turns))
-        content = before + transcript_bytes(appended)
-        self.path.write_bytes(content)
-        return content, boundary(self.path, content, len(before))
+        self.path.write_bytes(before)
+        captured = (native_transcript.capture_append_boundary(str(self.path)) if boundary is None
+                    else boundary(self.path, before, len(before)))
+        added = transcript_bytes(appended)
+        with self.path.open('ab') as stream:
+            stream.write(added)
+        return before + added, captured
 
     def prompt(self, content='Current request.', uuid='prompt'):
         return linked(shapes.typed_human(content), uuid, self.PARENT)
@@ -1079,7 +1104,8 @@ class TranscriptSnapshotTests(TranscriptFileCase):
                 self.assertFalse(adapter.TranscriptSnapshot.read(str(self.path)).matches_boundary(boundary))
 
     def test_boundary_captured_before_the_file_existed_matches_its_first_rows(self):
-        boundary = tail_boundary(self.path, b'', 0)
+        boundary = native_transcript.capture_append_boundary(str(self.path))
+        self.assertEqual(boundary, tail_boundary(self.path, b'', 0))
         self.assertIsNone(adapter.TranscriptSnapshot.read(str(self.path), boundary))
         self.assertIsNone(adapter.TranscriptSnapshot.read(str(self.path)))
         self.path.write_bytes(b'{"first":1}\n')

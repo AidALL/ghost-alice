@@ -5,7 +5,6 @@ import base64
 from contextlib import closing
 import hashlib
 import json
-import os
 from pathlib import Path
 import sqlite3
 
@@ -165,15 +164,10 @@ def verify_source(reference, *, storage_root=None):
             or (more and not reference['appendable'])):
         raise SourceReferenceError('Original source bytes changed')
 
-def source_bytes(reference, *, identity=None, storage_root=None):
-    """Return authenticated file bytes, checking optional device/inode on the same open file."""
+def source_bytes(reference, *, storage_root=None):
+    """Authenticate the entire recorded prefix, requiring EOF for fixed sources."""
     validate_source_reference(reference)
     with _file_source_path(reference, storage_root).open('rb') as stream:
-        if identity is not None:
-            actual = os.fstat(stream.fileno())
-            if (not isinstance(identity, dict) or set(identity) != {'device', 'inode'}
-                    or (actual.st_dev, actual.st_ino) != (identity['device'], identity['inode'])):
-                raise SourceReferenceError('Original source file identity changed')
         raw = stream.read(reference['byte_length'])
         more = bool(stream.read(1))
     if (len(raw) != reference['byte_length'] or (more and not reference['appendable'])
