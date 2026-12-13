@@ -28,11 +28,11 @@ If the installer asks to close apps, check the list and type `y` followed by Ent
 
 [If installation stops](./docs/getting-started/installation.md#if-installation-stops) · [Installation guide](./docs/getting-started/installation.md)
 
-## Version 0.6.2
+## Version 0.6.3
 
-[Release v0.6.2](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.2) · [Website](https://aidall.github.io/ghost-alice/) · [Architecture](./architecture.md)
+[Release v0.6.3](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.3) · [Website](https://aidall.github.io/ghost-alice/) · [Architecture](./architecture.md)
 
-To install v0.6.2 exactly, run `bash install.sh --local-source` (Windows: `.\install.cmd --local-source`) in the extracted release archive or a checkout of the `v0.6.2` tag. See the [installation guide](./docs/getting-started/installation.md) for platform commands and [Update](./docs/getting-started/installation.md#update) for updating installed Core or your local checkout.
+To install v0.6.3 exactly, run `bash install.sh --local-source` (Windows: `.\install.cmd --local-source`) in the extracted release archive or a checkout of the `v0.6.3` tag. See the [installation guide](./docs/getting-started/installation.md) for platform commands and [Update](./docs/getting-started/installation.md#update) for updating installed Core or your local checkout.
 
 Core keeps session records in SQLite. Once installed, its management command can update the Core skills selected for each host from any directory.
 
