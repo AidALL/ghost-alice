@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import sqlite3
 from typing import Any, Mapping
+from uuid import uuid4
 
 import atomic_write
 from codex_transcript_adapter import hook_link_key
-from completion_check_validator import (extract_claim_evidence_entries, extract_control_block,
+from completion_check_validator import (extract_control_block,
                                         extract_partial_unverified_entries, find_control_block_positions)
 import ledger_access
 from native_completion import assess_stop
@@ -17,27 +19,17 @@ from session_identity import session_candidates
 
 SCHEMA_VERSION = 'stop-notice.v1'
 ENV_FILE = 'GHOST_ALICE_STOP_NOTICE_FILE'
-CLAIM_LIMIT = 160
 CODE = re.compile(r'([a-z]+(?:-[a-z]+)+):')
 # The validator's diagnostic is written for the response model, so the text names only the problem;
 # the message keeps the diagnostic in issues[].detail.
 ISSUE_LABELS = {
     'completion-format': 'the completion block is missing or malformed',
-    'assessment-required': 'no recorded review covers the claims in the completion block',
-    'assessment-invalid': 'the recorded review is not valid for {subject}',
-    'assessment-unavailable': 'Core code could not look up a recorded review for {subject}',
+    'assessment-unavailable': 'Core code could not determine the work selection for {subject}',
     'route-unavailable': 'no current response route is registered for {subject}',
     'route-invalid': 'Core code could not validate the response route for {subject}',
     'route-stale': 'the registered selection cannot be used for {subject}',
-    'response-assessment-required': 'no recorded review matches {subject}',
-    'review-selection-unavailable': 'the recorded review cannot be applied to the current selection',
-    'response-unbound': 'the recorded review is not bound to {subject}',
-    'criterion-unbound': 'a reviewed claim is not bound to a criterion the current route selects',
-    'response-unsupported': 'the recorded review does not support this answer',
+    'response-unbound': 'Core code could not encode the supplied answer as UTF-8',
 }
-# An explanation whose input has a recorded review of another answer text reports route-unavailable or
-# response-assessment-required with this phrase in its detail.
-OTHER_TEXT_REVIEW = 'binds this input but not this exact answer'
 # Why a declared row is on hold, for each issue the route records against the row's original source.
 HELD_ROW_LABELS = {
     'source-unverified': 'its original source could not be verified',
@@ -63,11 +55,26 @@ def _supplied_answer(hook_payload) -> str | None:
 
 
 def build_stop_notice(platform: str, hook_payload: Mapping[str, Any], env: Mapping[str, str]) -> dict[str, Any]:
-    """Build this Stop's message from the recorded review and the declared remaining work."""
+    """Observe one host delivery and keep a recording failure separate from its notice."""
     session = native_session(hook_payload)
     source = ledger_access.source_environment(platform, session, environment=env)
-    assessment = assess_stop(source, text=_supplied_answer(hook_payload), turn_id=hook_link_key(hook_payload))
-    return notice_from_assessment(assessment)
+    text, turn = _supplied_answer(hook_payload), hook_link_key(hook_payload)
+    assessment = assess_stop(source, text=text, turn_id=turn)
+    message = notice_from_assessment(assessment)
+    message['observation_id'] = uuid4().hex
+    if message['body_digest'] and session:
+        try:
+            ledger, root, owner = ledger_access.coordinates(source)
+            if ledger.storage_is_initialized(root):
+                message['reply_key'] = ledger.record_reply_text(root=root, **owner,
+                    observation_id=message['observation_id'], body_digest=message['body_digest'],
+                    text=text, input_event_id=message['input_event_id'],
+                    registration_sequence=message['registration_sequence'],
+                    intent_at_delivery=assessment['intent_at_delivery'])
+        except (ValueError, OSError, ImportError, sqlite3.Error) as exc:
+            # Archive failure is independent of the answer check and the host's decision to stop.
+            message['reply_error'] = str(exc)
+    return message
 
 
 def notice_from_assessment(assessment):
@@ -85,18 +92,6 @@ def notice_from_assessment(assessment):
                    claims=None, unsupported_claims=[], issues=[], unresolved_criteria=[], state='quiet', text='')
     if message['comparison_scope'] == 'input':
         message['earlier_input'] = assessment['earlier_input']
-    judgments = assessment.get('claim_judgments')
-    if judgments is not None:
-        # One claim can name several criteria and so carry several recorded verdicts; count claims, not verdicts.
-        entries = extract_claim_evidence_entries(block) if block else []
-        claims: dict[int, list[str]] = {}
-        for judgment in judgments:
-            failed = claims.setdefault(judgment['claim_index'], [])
-            if judgment['verdict'] != 'supported':
-                failed.append(judgment['criterion_id'])
-        message['claims'] = dict(reviewed=len(claims), supported=sum(not failed for failed in claims.values()))
-        message['unsupported_claims'] = [dict(criteria=failed, claim=_claim(entries, index))
-                                         for index, failed in sorted(claims.items()) if failed]
     if assessment['body_issue']:
         code = CODE.match(assessment['body_issue'])
         message['issues'] = [dict(code=code.group(1) if code else 'completion-format',
@@ -171,11 +166,6 @@ def _control(text: str) -> str | None:
     return min(found)[1] if found else None
 
 
-def _claim(entries: list[dict[str, Any]], index: int) -> str:
-    claim = str(entries[index].get('claim', '')) if 0 <= index < len(entries) else ''
-    return claim if len(claim) <= CLAIM_LIMIT else claim[:CLAIM_LIMIT].rstrip() + '…'
-
-
 def _remaining_work(assessment: Mapping[str, Any]) -> dict[str, Any]:
     """Only the rows the response model declared in the current route; a selected criterion alone is not one."""
     route = assessment.get('response_route')
@@ -199,14 +189,6 @@ def _remaining_work(assessment: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _issue_label(issue: Mapping[str, Any], *, input_only: bool) -> str:
-    if issue['code'] == 'review-criterion-withdrawn':
-        return issue['detail'].removeprefix('review-criterion-withdrawn: ')
-    if OTHER_TEXT_REVIEW in str(issue['detail']):
-        if input_only:
-            return 'the supplied text differs from the reviewed draft for this input'
-        return "the response model's recorded response review covers this input but not this exact answer"
-    if input_only and issue['code'] == 'response-unsupported':
-        return 'the recorded review does not confirm support for the matching draft'
     subject = 'the supplied text' if input_only else 'this answer'
     label = ISSUE_LABELS.get(issue['code'])
     return label.format(subject=subject) if label else f"Core code could not check {subject} ({issue['code']})"

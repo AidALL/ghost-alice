@@ -68,6 +68,7 @@ CONDUCT_PATTERN_CLASSES = (
 MAX_SHARED_INTEGER = (1 << 53) - 1
 INPUT_ANCHOR_FIELDS = ("ledger_revision", "latest_input_event_id", "latest_input_digest", "latest_input_char_count")
 INTAKE_CONTEXT_FIELDS = ("answered_input_event_id",)
+REPLY_INTENT_FIELDS = ("current_goal", "constraints", "non_goals", "latest_scope")
 REVIEW_CONTEXT_FIELDS = ("constraints", "non_goals", "decisions", "latest_scope")
 # Names of the events that record an input. The last one records an input that an earlier release staged only.
 OBSERVED_INPUT_EVENT_NAMES = ("input-observed", "user-input-observed")
@@ -463,6 +464,21 @@ def _initialize_database(connection: sqlite3.Connection) -> None:
         PRIMARY KEY(platform, session_id, input_event_id),
         FOREIGN KEY(platform, session_id, event_sequence) REFERENCES intent_events(platform, session_id, sequence))""")
     _declare_immutable_rows(connection, 'core_input_texts', 'immutable_input_text', 'immutable input text')
+    connection.execute("""CREATE TABLE IF NOT EXISTS core_reply_texts (
+        platform TEXT NOT NULL, session_id TEXT NOT NULL, reply_key TEXT NOT NULL,
+        observation_id TEXT NOT NULL, body_digest TEXT NOT NULL, reply_text TEXT NOT NULL,
+        PRIMARY KEY(platform,session_id,reply_key),
+        FOREIGN KEY(platform,session_id) REFERENCES sessions(platform,session_id))""")
+    _declare_immutable_rows(connection, 'core_reply_texts', 'immutable_reply_text', 'immutable reply text')
+    connection.execute("""CREATE TABLE IF NOT EXISTS core_reply_links (
+        platform TEXT NOT NULL, session_id TEXT NOT NULL, reply_key TEXT NOT NULL,
+        input_event_id TEXT NOT NULL, registration_sequence INTEGER, intent_json TEXT NOT NULL,
+        PRIMARY KEY(platform,session_id,reply_key),
+        FOREIGN KEY(platform,session_id,reply_key) REFERENCES core_reply_texts(platform,session_id,reply_key),
+        FOREIGN KEY(platform,session_id,registration_sequence) REFERENCES intent_events(platform,session_id,sequence))""")
+    _declare_immutable_rows(connection, 'core_reply_links', 'immutable_reply_link', 'immutable reply link')
+    connection.execute("""CREATE INDEX IF NOT EXISTS replies_for_input
+        ON core_reply_links(platform,session_id,input_event_id,reply_key)""")
     connection.execute("""CREATE TABLE IF NOT EXISTS core_input_summaries (
         platform TEXT NOT NULL, session_id TEXT NOT NULL, event_sequence INTEGER NOT NULL,
         summary TEXT NOT NULL,
@@ -2828,6 +2844,8 @@ def read_response_selection(*, root, platform, session_id, expected_input_event_
         fields = (*INTAKE_CONTEXT_FIELDS, "response_route", "pending_audit_event")
         if include_contract:
             fields += REVIEW_CONTEXT_FIELDS
+        elif matches_input is not None:
+            fields += REPLY_INTENT_FIELDS
         state = _session_header(connection, platform, session_id, fields=fields if relational else ())
         if state is None:
             return ResponseSelection({}, None, None)
@@ -2888,6 +2906,59 @@ def read_response_route_at(*, root: Path | None = None, platform: str, session_i
                 return _shared_module("ledger_criteria").read_registry(connection, platform, session_id)
             return _session_header(connection, platform, session_id)["work_units"]
         return history.read_registration(connection, platform, session_id, registration_sequence, legacy_units=legacy_units)
+
+
+def _reply_key(platform, session_id, observation_id, body_digest, event, sequence, intent):
+    return json_digest([platform, session_id, observation_id, body_digest, event, sequence, intent])
+
+
+def record_reply_text(*, root, platform, session_id, observation_id, body_digest, text,
+                      input_event_id, registration_sequence, intent_at_delivery):
+    """Commit the Stop text and only the association established by that observation."""
+    validate_identity(platform, session_id)
+    key = _reply_key(platform, session_id, observation_id, body_digest, input_event_id, registration_sequence,
+                     intent_at_delivery)
+    with _transaction(root) as db:
+        db.execute("INSERT INTO core_reply_texts VALUES (?,?,?,?,?,?)",
+                   (platform, session_id, key, observation_id, body_digest, text))
+        if input_event_id:
+            db.execute("INSERT INTO core_reply_links VALUES (?,?,?,?,?,?)",
+                       (platform, session_id, key, input_event_id, registration_sequence,
+                        json.dumps(intent_at_delivery, ensure_ascii=False)))
+    return key
+
+
+def replies_for_input(*, root, platform, session_id, input_event_id):
+    """Return addresses only. No inferred order or implicit choice of the last answer."""
+    validate_identity(platform, session_id)
+    with _read_connection(root) as db:
+        if db is None or not _has_table(db, 'core_reply_links'):
+            return []
+        return [key for key, in db.execute("""SELECT reply_key FROM core_reply_links
+            WHERE platform=? AND session_id=? AND input_event_id=?""", (platform, session_id, input_event_id))]
+
+
+def read_reply_text(db, platform, session_id, key, *, include_text=True):
+    """Look up one delivered reply. Metadata reads leave its text in SQLite."""
+    if db is None or not _has_table(db, 'core_reply_texts'):
+        raise ValueError('No reply recorded for this session')
+    body = ',t.reply_text' if include_text else ''
+    row = db.execute(f"""SELECT t.observation_id,t.body_digest,l.input_event_id,l.registration_sequence,l.intent_json{body}
+        FROM core_reply_texts t LEFT JOIN core_reply_links l USING(platform,session_id,reply_key)
+        WHERE t.platform=? AND t.session_id=? AND t.reply_key=?""", (platform, session_id, key)).fetchone()
+    if not row:
+        raise ValueError('No such reply in this session')
+    observation, digest, event, sequence, raw_intent = row[:5]
+    intent = json.loads(raw_intent) if raw_intent is not None else None
+    if key != _reply_key(platform, session_id, observation, digest, event, sequence, intent):
+        raise ValueError('Stored reply does not match its address')
+    reply = dict(reply_key=key, body_digest=digest, input_event_id=event, registration_sequence=sequence,
+                 intent_at_delivery=intent)
+    if include_text:
+        if text_digest(row[5]) != digest:
+            raise ValueError('Stored reply text changed')
+        reply['text'] = row[5]
+    return reply
 
 
 def consumer_snapshot(state_or_path: dict[str, Any] | Path) -> dict[str, Any]:

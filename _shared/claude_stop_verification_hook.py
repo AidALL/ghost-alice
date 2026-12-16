@@ -1,16 +1,10 @@
 #!/usr/bin/env python3
-"""Compare the native answer with its recorded review, return the notice text for the host to show, and let the host stop.
-
-Core authenticates proof independently. A Stop event is not a submission port:
-its continuation decision starts another model input rather than holding output,
-so this script never asks the host to block, add context or retry.
-"""
+"""Report the Stop observation to the host without requesting another answer."""
 from __future__ import annotations
 import argparse
 import json
 import os
 import sys
-from uuid import uuid4
 from pathlib import Path
 from typing import Any
 
@@ -39,9 +33,6 @@ def main() -> int:
     if path := os.environ.get(ENV_FILE):
         # Only standalone callers can request a file. The native runner clears this variable.
         message = record_notice(message, path, os.environ)
-    else:
-        # This ID names the observation, never the host event or a retry.
-        message['observation_id'] = uuid4().hex
     output: dict[str, Any] = {'continue': True, 'stop_notice': message}
     if message['state'] == 'notice':
         output['systemMessage'] = message['text']

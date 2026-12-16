@@ -49,7 +49,7 @@ Core code records the current input under [Canonical intake provenance](https://
 
 Runtime callers use the public API with the exact root, platform and session from the session metadata. The response model identifies the recorded input it is answering when registering its work selection. SQLite is the primary store. The files intent-state.json and intent-events.jsonl support import and export, and current-session.json is an advisory pointer. None supplies a substitute write identity. Missing records leave dependent operations unresolved. The response model selects recovery only when the human user's objective or a required dependency needs it and the human user's instructions authorize it.
 
-The [ledger schema](../../session-intent-analyzer/references/ledger-schema.md) defines state fields, transaction rules, migration hashes and the current response projection. Intake events and intent-state fields omit raw prompts, full conversations, tool outputs, system and developer instructions, and secrets. For a recorded response review, Core stores the draft, source references and the model's judgments in separate tables (`core_completion_candidates`, `core_completion_assessments`, `core_completion_responses`). For each new source file Core records its path, byte length and digest. These records are distinct from the model's `interpreted-as` record. Hookless work follows the same identity contract. A direct answer uses no tools.
+The [ledger schema](../../session-intent-analyzer/references/ledger-schema.md) defines state fields, transactions, migration hashes and the current work selection. Intake events and intent-state fields omit raw prompts, full conversations, tool outputs, system and developer instructions, and secrets. Core stores the reply supplied by the host in `core_reply_texts`. It records confirmed input links and any known registration sequence in `core_reply_links`. A recorded review refers to that reply by `reply_key` and keeps the source references and judgments separate from the model's `interpreted-as` record. For each new source file Core records its path, byte length and digest. Hookless work follows the same identity contract. A direct answer uses no tools.
 
 ## Runtime Hook Graph Contract
 
@@ -88,7 +88,7 @@ Clean-pass notices and correlation metadata do not independently justify new wor
 
 Decision-relevant routing guidance is owned by [task-router](https://github.com/AidALL/ghost-alice/blob/main/task-router/SKILL.md#referenced-contracts).
 
-[Verification-before-completion](../../coding-convention/verification-before-completion/SKILL.md#completion-check-format) defines the `[completion-check]` and `[partial-check]` formats. For a submitted block, Core checks the recorded judgments on the claims and complete draft against the model's selection. A full completion claim needs support for all required criteria. A partial report identifies the unresolved criteria and retains the full scope. Loading a skill supplies no evidence for either claim.
+[Verification-before-completion](../../coding-convention/verification-before-completion/SKILL.md#completion-check-format) defines the `[completion-check]` and `[partial-check]` formats. The response model needs evidence for all required criteria to claim full completion. A partial report identifies unresolved criteria and retains the full scope. Loading a skill supplies no evidence for either claim.
 
 A displayed trace does not establish proof. Hooks keep audit records regardless of the display, and the response model supports each claim with actual workflow evidence.
 
@@ -104,13 +104,13 @@ Source edit, named test pass, installed bytes, native execution, recorded review
 
 ## Completion Recording Contract
 
-The [verification skill](../../coding-convention/verification-before-completion/SKILL.md#what-to-record) distinguishes work records from reviews of outgoing chat answers. Both can be required. If a submitted completion or partial completion block lacks a route, Core reports the missing selection before checking the block's fields.
+The [verification skill](../../coding-convention/verification-before-completion/SKILL.md#what-to-record) distinguishes a report format, review of a work product, review of the actual reply and approval before display. The model applies each requirement the user or project sets. For a completion or partial completion block, Stop checks the work selection before the block's fields. The block alone requires no recorded review.
 
-When only a review of the outgoing text is required, the model submits both judgments under the [review procedure](../../coding-convention/verification-before-completion/references/response-review.md#prepare-and-record-the-response-review) without adding a block. The model checks whether the instructions require a block. The route carries no such requirement to Stop. The [Core response flow](../../architecture.md#evidence-and-native-delivery) explains authentication and native answer delivery. [Output semantics](tool-output-semantics.md#review-output-and-continuation) distinguishes supported and unsupported results.
+When the upcoming reply needs a recorded review, the response model [declares that work before delivery](../../coding-convention/verification-before-completion/references/response-review.md#before-delivery). An authorized reviewer [records the claim and whole-reply judgments](../../coding-convention/verification-before-completion/references/response-review.md#prepare-and-record-the-response-review) for the delivered reply and its original selection. [Evidence and native delivery](../../architecture.md#evidence-and-native-delivery) describes who checks what. [Output semantics](tool-output-semantics.md#review-output-and-continuation) explains the receipt.
 
 Source APIs, runtime modules, ledger, project, installed skills and platform state retain separate location bindings. An ordinary upgrade keeps the intent ledger's SQLite database as the primary store; transport does not grant origin, session, selectability or approval.
 
-[Hook calls](../../architecture.md#hook-calls) describes the native Stop path. Supported, unsupported and unresolved states stay distinct, and a supported report may fulfill no work criterion.
+[Hook calls](../../architecture.md#hook-calls) describes the route and format checks, unresolved criteria and follow-up declarations that can trigger a Stop notice. The reviewer checks recorded judgments only for the requested `reply_key`. Identical wording in another reply does not transfer its judgment.
 
 ## Current Selection and Bounded Recovery
 
@@ -118,13 +118,13 @@ Core validates the model's work selection for the input the model chose to answe
 
 A named route, proof or recording defect returns to its procedure owner below. The response model chooses correction only when the human user's objective or a required dependency needs it and the human user's instructions authorize it. Unsupported claims are revised or withdrawn; the answer reports a required unresolved criterion as unresolved. An identical unchanged recording failure suspends that recording attempt without replaying business work or blocking independent work that the human user's instructions authorize.
 
-[Review and delivery](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md) defines the calling sequence. Reusing evidence does not extend the judgment on a previous answer to a new input or a revised answer.
+An existing judgment applies to the reply and scope it covers. Reusing evidence does not extend that judgment to a new input or a revised answer.
 
 ## Repair and authority conditions
 
 - [Boundary-contract: Authority and renewal](https://github.com/AidALL/ghost-alice/blob/main/boundary-contract/SKILL.md#authority-and-renewal) owns the authority that the human user's instructions grant, allowed targets and resource limits.
 - [Systematic-debugging: Incident accounting and continuation](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/systematic-debugging/SKILL.md#incident-accounting-and-continuation) owns failed repair rounds, reassessment and bounded continuation.
 - [Verification-before-completion: Evidence Selection And Stop Gate](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/SKILL.md#evidence-selection-and-stop-gate) owns useful checks and proof reuse.
-- [Response review](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md) owns the review record, delivery and recording recovery.
+- [Response review](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md) owns the model's handoff to the reviewer, the review record and recording recovery.
 
 These owners preserve cumulative attempts, original source/time and unaffected criteria. A branch-local failure blocks its dependencies, not unrelated work that the human user's instructions authorize.

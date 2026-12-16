@@ -71,7 +71,7 @@ def assert_stop_observation(case, payload, *, issue=None, repair_target=None):
 
 
 def run_reviewed_stop(*, message, platform="claude", entrypoint="claude-desktop", hook_fields=None,
-                      review_verdict="supported", record_review=True):
+                      review_verdict=None, record_review=True):
     env = {key: value for key, value in os.environ.items()
            if key in {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC"}}
     if entrypoint is not None:
@@ -87,18 +87,11 @@ def run_reviewed_stop(*, message, platform="claude", entrypoint="claude-desktop"
     return json.loads(result.stdout)
 
 
-def review_format_fixture(root, platform, text, env, review_verdict="supported", *,
+def review_format_fixture(root, platform, text, env, review_verdict=None, *,
                            session_id="fixture-stop", ledger_root=None, core_root=None,
                            record_review=True, input_text='Synthetic protocol fixture',
                            claim_verdicts=None, declared_remaining_work=None, link_key=None):
-    """Give native protocol cases explicit synthetic reviewed observations.
-
-    These cases isolate host protocol, not semantic review quality. Missing,
-    unsupported and changed reviews are exercised by NativeProofBindingTests.
-    No original application checks or real session records are touched.
-    claim_verdicts sets each claim's verdict in binding order. The synthetic model
-    declares no follow-up unless the test supplies a different decision.
-    """
+    """Register input and selection. Create a legacy draft only for an explicit verdict."""
     try:
         proof = validator.extract_original_proof(text)
         parsed = validator.parse_original_completion_evidence(
@@ -134,7 +127,7 @@ def review_format_fixture(root, platform, text, env, review_verdict="supported",
         GHOST_ALICE_SESSION_INTENT_ROOT=str(coords['root']),
         GHOST_ALICE_PLATFORM=platform, GHOST_ALICE_SESSION_ID=owner['session_id'])
     env.update(source)
-    if not record_review or (parsed is None and validator.looks_like_evidence_claim(text)):
+    if not record_review or review_verdict is None or (parsed is None and validator.looks_like_evidence_claim(text)):
         # A malformed control block has no reviewable proof; an answer without a block is an explanation.
         return None
     observation = root / 'synthetic-observations.txt'

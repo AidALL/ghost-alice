@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 from typing import NamedTuple
 import re
+import sqlite3
 import sys
 
 from completion_check_validator import (extract_original_proof, parse_original_completion_evidence,
@@ -25,6 +26,7 @@ from response_route import DECLARATION_KEYS, route_comparison_view, selection_vi
 _SEAL = object()
 _DEFINITION = ('work_unit_id', 'contract_revision', 'id', 'summary', 'source', 'selectable')
 _SOURCE_RESPONSE_KIND = 'source-response-review.v2'
+_REPLY_KIND = 'delivered-reply.v1'
 
 
 def _contract_view(contract):
@@ -121,6 +123,7 @@ def _schema(connection):
         json_extract(payload_json, '$.intent_root'))''')
     connection.execute('''CREATE INDEX IF NOT EXISTS response_candidate ON core_completion_responses(
         json_extract(payload_json, '$.candidate_reference'))''')
+    connection.execute('CREATE INDEX IF NOT EXISTS reviews_by_reply ON core_completion_responses(lookup_key)')
 
 
 def _stored(connection, table, reference):
@@ -496,6 +499,122 @@ def _draft_claims(text, statements):
         yield original
 
 
+def _reply_at_delivery(core, root, owner, db, key, *, include_text):
+    reply = core.read_reply_text(db, **owner, key=key, include_text=include_text)
+    sequence = reply['registration_sequence']
+    route = None
+    if sequence is not None:
+        route = core.read_response_route_at(root=root, **owner, registration_sequence=sequence, transaction=db)
+        _require(route['input_event_id'] == reply['input_event_id'], 'response-unbound',
+                 'The recorded registration belongs to another input')
+    return dict(reply, route=route)
+
+
+def _reply_target(reply):
+    route = reply['route']
+    _require(route is not None and route['digest_verification'] == 'verified',
+             'response-unbound', 'No verified work selection was established for this reply')
+    return dict(reply_key=reply['reply_key'], input_event_id=reply['input_event_id'],
+                registration_sequence=reply['registration_sequence'], route_digest=route['response_route_digest'])
+
+
+def _reply_bindings(reply, verified_at, work_unit_id, spans):
+    """A block names its criteria. For prose the reviewer points at original character ranges."""
+    text = reply['text']
+    if not looks_like_evidence_claim(text):
+        _require(verified_at is None and work_unit_id is None and spans, 'response-unbound',
+                 'Identify each source-backed statement by its start and exclusive end in the reply')
+        seen = set()
+        for index, span in enumerate(spans):
+            start, end = span
+            _require(type(start) is type(end) is int and 0 <= start < end <= len(text)
+                     and text[start:end].strip() and (start, end) not in seen,
+                     'response-unbound', 'Each claim must identify a distinct nonempty span of this reply')
+            seen.add((start, end))
+            yield dict(claim_index=index, start=start, end=end)
+        return
+    _require(not spans, 'response-unbound', 'The report block already identifies its claims')
+    parsed, _ = _parse_completion(extract_original_proof(text), verified_at, None)
+    route = reply['route']
+    units = route['selected_work_unit_ids']
+    if work_unit_id is None and len(units) == 1:
+        work_unit_id = units[0]
+    _require(work_unit_id in units, 'criterion-unbound', 'Identify one work unit selected for this reply')
+    criteria = {row['criterion_id']: row for row in route['selected_criteria']
+                if row['work_unit_id'] == work_unit_id}
+    for index, entry in enumerate(parsed['claims']):
+        for name in re.split(r'[,;\s]+', entry['criterion']):
+            _require(name in criteria, 'criterion-unbound', 'Claim outside the selection made for this reply')
+            yield dict(claim_index=index, criterion={k: criteria[name][k]
+                       for k in ('work_unit_id', 'contract_revision', 'id')})
+
+
+def prepare_reply_review(source, reply_key, *, source_paths, verified_at=None, work_unit_id=None, claim_spans=None):
+    """Bind sources and claims to a delivered reply without storing or returning a second copy."""
+    core, root, owner = _coordinates(source)
+    with core._read_connection(root) as db:
+        reply = _reply_at_delivery(core, root, owner, db, reply_key, include_text=True)
+    target = _reply_target(reply)
+    bindings = list(_reply_bindings(reply, verified_at, work_unit_id, claim_spans))
+    for binding in bindings:
+        # For prose the reviewer chooses the order. Only the original span identifies a claim.
+        position = (binding['start'], binding['end']) if 'start' in binding else binding
+        binding['binding_id'] = json_digest([target, position])
+    _require(source_paths, 'source-unavailable', 'Identify the original sources inspected for this reply')
+    candidate = dict(kind=_REPLY_KIND, owner=owner, intent_root=str(root), target=target, verified_at=verified_at,
+                     sources=_reference_sources(source_paths), bindings=bindings,
+                     response_binding=dict(binding_id=json_digest(target)))
+    ref = json_digest(candidate)
+    with core._transaction(root) as db:
+        _schema(db)
+        db.execute('INSERT OR IGNORE INTO core_completion_candidates VALUES (?,?,?)',
+                   (ref, reply_key, canonical_json(candidate)))
+    return review_receipt(dict(candidate, reply_key=reply_key, candidate_reference=ref))
+
+
+def _review_status(reviews):
+    """Keep disagreements on the same claim or whole reply visible across reviews."""
+    votes = {}
+    for review in reviews:
+        for judgment in [*review['claims'], review['response']]:
+            votes.setdefault(judgment['binding_id'], set()).add(judgment['verdict'])
+    if not votes:
+        return 'unreviewed'
+    if any({'supported', 'unsupported'} <= verdicts for verdicts in votes.values()):
+        return 'conflict'
+    for verdict in ('unsupported', 'unavailable'):
+        if any(verdict in verdicts for verdicts in votes.values()):
+            return verdict
+    return 'reviewed'
+
+
+def _reply_reviews(db, owner, reply):
+    """Follow only this reply's judgments. Never choose a winner or reopen old evidence."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='core_completion_responses'").fetchone():
+        return []
+    reviews = []
+    for reference, payload in db.execute('SELECT reference,payload_json FROM core_completion_responses WHERE lookup_key=?',
+                                         (reply['reply_key'],)):
+        record = _authenticated_record(reference, payload)
+        candidate = _stored(db, 'core_completion_candidates', record['candidate_reference'])
+        _require(candidate.get('kind') == _REPLY_KIND and candidate['owner'] == owner
+                 and candidate['target'] == _reply_target(reply), 'response-unbound', 'Review for a different reply')
+        reviews.append(dict(response_reference=reference, candidate_reference=record['candidate_reference'],
+                            claims=record['judgments'], response=record['judgment'],
+                            **review_receipt(candidate)))
+    return reviews
+
+
+def read_reply(source, reply_key, *, include_text=True):
+    """Return the named reply, its original selection and any reviews, even after a later input."""
+    core, root, owner = _coordinates(source)
+    with core._read_connection(root) as db:
+        reply = _reply_at_delivery(core, root, owner, db, reply_key, include_text=include_text)
+        reply['reviews'] = _reply_reviews(db, owner, reply)
+    reply['review_status'] = _review_status(reply['reviews'])
+    return reply
+
+
 def prepare_response_review(source, *, response_text, source_paths, verified_at=None,
                             reuse_candidate=None, work_unit_id=None,
                             claim_statements=None):
@@ -573,6 +692,10 @@ def record_response_review(source, candidate_reference, review, *, context_use_j
             return dict(result, context_use_judgments=judgment_receipt)
     with core._transaction(root, transaction=transaction) as connection:
         candidate = _stored(connection, 'core_completion_candidates', candidate_reference)
+        if candidate.get('kind') == _REPLY_KIND:
+            _require(expected_input_event_id is None, 'input-unbound',
+                     'Record current context use separately from the review of a delivered reply')
+            return _record_reply_review(core, root, owner, connection, candidate_reference, candidate, review)
         if expected_input_event_id is not None:
             # A source may have been read on an earlier input. Its post-use judgment belongs to this answer.
             _require(_review_input_event(candidate) == expected_input_event_id, 'input-unbound',
@@ -611,6 +734,27 @@ def record_response_review(source, candidate_reference, review, *, context_use_j
     supported = all(j['verdict'] == 'supported' for j in review['claims'] + [judgment])
     result = dict(response_reference=reference, status='reviewed' if supported else 'unsupported')
     return result
+
+
+def _record_reply_review(core, root, owner, db, ref, candidate, review):
+    key = candidate['target']['reply_key']
+    reply = _reply_at_delivery(core, root, owner, db, key, include_text=False)
+    _require(candidate['owner'] == owner and candidate['intent_root'] == str(root)
+             and candidate['target'] == _reply_target(reply),
+             'response-unbound', 'The review must identify the delivered reply and its original selection')
+    claims, response = review['claims'], review['response']
+    _validate_claim_judgments(candidate, claims)
+    _require(_valid_judgment(response, candidate['response_binding']['binding_id'],
+                            {s['source_id'] for s in candidate['sources']}),
+             'response-assessment-required', 'Judge the entire reply against its original objective and sources')
+    record = dict(kind=_REPLY_KIND, candidate_reference=ref, judgments=claims, judgment=response)
+    reference = json_digest(record)
+    if not db.execute('SELECT 1 FROM core_completion_responses WHERE reference=?', (reference,)).fetchone():
+        _require_record_sources(candidate, claims + [response], storage_root=root)
+        db.execute('INSERT INTO core_completion_responses VALUES (?,?,?)', (reference, key, canonical_json(record)))
+    else:
+        _stored(db, 'core_completion_responses', reference)
+    return dict(reply_key=key, response_reference=reference, status=_review_status([review]))
 
 
 def _lookup_source_response(root, owner, route, rows):
@@ -730,27 +874,16 @@ def _registered_drafts(root, owner, connection, text, selection, *, completion=F
     """Match historical reviews to the observed selection. A stale registration can only yield a diagnostic."""
     state, route, withdrawn = selection
     event = state.get('canonical_input_event_id')
-    ready_block = completion and route and route['status'] == 'ready'
     if not event or not connection.execute(
             "SELECT 1 FROM sqlite_master WHERE name='core_completion_responses'").fetchone():
-        if ready_block:
-            raise CompletionAssessmentError('assessment-required', 'No recorded claim review covers this block.')
         raise ResponseReviewNotRecorded()
     context = (_response_review_context(route) if route and route['input_event_id'] == event
                and not state.get('pending_audit_event') else None)
     records = _input_response_records(connection, root, owner, event, text, context, state)
-    if records is None and not ready_block:
+    if not records or not records[0]:
         raise ResponseReviewNotRecorded()
-    same_text, same_selection, matching = records or (False, False, [])
-    if ready_block:
-        _require(matching, 'response-assessment-required', 'No answer review matches this input, selection and text.')
-        return matching
-    if completion and not same_text:
-        raise ResponseReviewNotRecorded()
-    if not completion and same_selection and route['status'] == 'ready':
-        if not same_text:
-            raise CompletionAssessmentError('response-assessment-required',
-                'A recorded review binds this input but not this exact answer. Review the delivered text.')
+    same_text, same_selection, matching = records
+    if same_selection and route['status'] == 'ready':
         return matching
     if same_text and same_selection and withdrawn and all(c.get('kind') == _SOURCE_RESPONSE_KIND
             or c['contract']['work_unit_id'] == withdrawn['work_unit_id'] for c, _ in matching):
@@ -1229,12 +1362,12 @@ def read_review_claims(source, candidate_reference, claim_indices):
 
 def review_receipt(result):
     """Return review coordinates to the caller without echoing its original inputs."""
-    receipt = {k: result[k] for k in ('status', 'candidate_reference', 'response_reference',
+    receipt = {k: result[k] for k in ('status', 'reply_key', 'candidate_reference', 'response_reference',
         'assessment_reference', 'verified_at', 'issues', 'reason') if k in result}
     if 'bindings' in result:
         receipt['bindings'] = []
         for binding in result['bindings']:
-            row = {k: binding[k] for k in ('binding_id', 'claim_index') if k in binding}
+            row = {k: binding[k] for k in ('binding_id', 'claim_index', 'start', 'end') if k in binding}
             if 'criterion' in binding:
                 row['criterion'] = {k: binding['criterion'][k]
                     for k in ('id', 'work_unit_id', 'contract_revision') if k in binding['criterion']}
@@ -1255,12 +1388,16 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='action', required=True)
+    replies = commands.add_parser('list-replies')
+    replies.add_argument('--input-event-id', required=True)
+    reply = commands.add_parser('read-reply')
+    reply.add_argument('--reply-key', required=True)
+    reply.add_argument('--without-text', action='store_true')
     response_prepare = commands.add_parser('prepare-response')
-    response_prepare.add_argument('--response-file', required=True)
+    response_prepare.add_argument('--reply-key', required=True)
     response_prepare.add_argument('--source', action='append', default=[])
-    response_prepare.add_argument('--claims-file', help='JSON array of exact source-backed statements from an explanation draft')
+    response_prepare.add_argument('--claim-span', action='append', metavar='START:END')
     response_prepare.add_argument('--verified-at')
-    response_prepare.add_argument('--reuse-candidate')
     response_prepare.add_argument('--work-unit-id')
     response_record = commands.add_parser('record-response')
     response_record.add_argument('--candidate', required=True)
@@ -1272,23 +1409,26 @@ def main():
     claims_read.add_argument('--index', type=int, action='append', required=True)
     args = parser.parse_args()
     try:
-        if args.action == 'read-claims':
+        if args.action == 'list-replies':
+            core, root, owner = _coordinates(os.environ)
+            result = core.replies_for_input(root=root, **owner, input_event_id=args.input_event_id)
+        elif args.action == 'read-reply':
+            result = read_reply(os.environ, args.reply_key, include_text=not args.without_text)
+        elif args.action == 'read-claims':
             result = read_review_claims(os.environ, args.candidate, args.index)
         elif args.action == 'prepare-response':
-            result = prepare_response_review(os.environ,
-                response_text=Path(args.response_file).read_bytes().decode('utf-8'), source_paths=args.source,
-                verified_at=args.verified_at, reuse_candidate=args.reuse_candidate,
-                work_unit_id=args.work_unit_id,
-                claim_statements=json.loads(Path(args.claims_file).read_text(encoding='utf-8')) if args.claims_file else None)
+            result = prepare_reply_review(os.environ, args.reply_key, source_paths=args.source,
+                verified_at=args.verified_at, work_unit_id=args.work_unit_id,
+                claim_spans=[tuple(map(int, span.split(':'))) for span in args.claim_span or []])
         else:
             result = record_response_review(os.environ, args.candidate,
                 json.loads(Path(args.judgment_file).read_text(encoding='utf-8')),
                 context_use_judgments=json.loads(args.context_use_judgments_json)
                     if args.context_use_judgments_json is not None else None,
                 expected_input_event_id=args.expected_input_event_id)
-        output = result if args.action == 'read-claims' else review_receipt(result)
+        output = result if args.action != 'record-response' else review_receipt(result)
         write_utf8(sys.stdout, json.dumps(output, ensure_ascii=False) + '\n')
-    except (CompletionAssessmentError, ValueError, OSError) as exc:
+    except (CompletionAssessmentError, ValueError, OSError, sqlite3.Error) as exc:
         error = dict(status='unavailable', reason=getattr(exc, 'reason', 'assessment-unavailable'), detail=str(exc))
         write_utf8(sys.stdout, json.dumps(error) + '\n')
         return 1

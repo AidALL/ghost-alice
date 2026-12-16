@@ -14,16 +14,19 @@ Counts retain their declared unit. A unique finding count differs from physical 
 
 ## Review, output and continuation
 
-[Evidence and native delivery](../../architecture.md#evidence-and-native-delivery) describes the model's two judgments and Core's authentication. A review receipt returns status and references; it does not repeat the answer body. An unfavorable review or missing prerequisite remains unresolved under the [review procedure](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md).
+[Evidence and native delivery](../../architecture.md#evidence-and-native-delivery) separates the response model's checks from a requested review of the actual reply. Core returns the review status and references to the reviewer. A `reviewed` receipt means the reviewer supported the individual claims and the complete reply. An `unsupported` receipt means at least one judgment lacked support. The [review procedure](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md) covers missing evidence and recording failures.
 
 ```mermaid
-flowchart LR
-  M["Response model: claims and whole-answer judgments"] --> C["Core: authenticate bindings"]
-  C -->|Status and references| M
-  M --> H["Native host: display answer"]
-  H -->|Stop event| S["Core Stop script"]
+flowchart TD
+  M["Response model checks claims and the whole answer"] -->|One answer| H["Host displays the answer"]
+  H -->|Stop event| S["Stop handler checks the route and report format"]
+  S -->|observation_id, text and confirmed references| L["Ledger stores each observed reply"]
+  R["Authorized reviewer"] -->|reply_key| L
+  L -->|Reply, original selection and reviews for that key| R
+  R -->|Judgments on claims and reply| C["Core authenticates and records the review"]
+  C -->|Status and references| R
 ```
 
-Authentication, recording and the judgment of a criterion are separate results.
+A review can support an accurate report of a failed test. The failure still leaves the corresponding criterion unresolved.
 
-[Hook calls](../../architecture.md#hook-calls) describes native Stop. The Stop notice does not establish answer visibility or create missing judgments. See the [session gate owner map](session-gate-matrix.md) for responsibilities.
+[Hook calls](../../architecture.md#hook-calls) describes native Stop. A notice reports route or format problems, unresolved criteria and declared follow-up. The reviewer looks up judgments by `reply_key`. A Stop observation alone cannot establish that the host displayed the answer. See the [session gate owner map](session-gate-matrix.md) for responsibilities.

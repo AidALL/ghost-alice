@@ -9,9 +9,9 @@ from stop_hook_testing import assert_stop_observation, run_reviewed_stop
 class TraceDisplayRepairTests(unittest.TestCase):
     def test_fresh_native_body_does_not_replace_core_review(self):
         payload = run_reviewed_stop(message=VALID, record_review=False)
-        observed = assert_stop_observation(self, payload,
-            issue='assessment-required', repair_target='completion_metadata')
-        self.assertNotIn('Invoke the Claude Code Skill tool', observed['body_issue'])
+        assert_stop_observation(self, payload)
+        self.assertIsNone(payload['stop_notice']['claims'])
+        self.assertIsNone(payload['stop_notice']['response_reference'])
 
     def test_valid_completion_needs_no_display_trace(self):
         for platform in ("codex", "claude"):

@@ -25,6 +25,17 @@ class CompletionLifecycleContractTests(unittest.TestCase):
         recorded, _ = validate_response_route(state, route, 'repair-check', input_event_id='example-input')
         self.assertEqual(recorded['declared_remaining_work']['items'], [])
 
+        # A requested review of the delivered reply is a later action on a selected criterion.
+        guide = ROOT / 'coding-convention/verification-before-completion/references/response-review.md'
+        before = section(guide.read_text(encoding='utf-8'), 'Before delivery')
+        example = before.split('```json\n', 1)[1].split('\n```', 1)[0]
+        route['declared_remaining_work'] = json.loads(example)
+        recorded, _ = validate_response_route(state, route, 'repair-check', input_event_id='example-input')
+        item, = recorded['declared_remaining_work']['items']
+        self.assertEqual(item['criterion_refs'], route['selected_criteria'])
+        self.assertEqual(item['prerequisite'], 'missing')
+        self.assertEqual(item['source_refs'], [])
+
     def test_installed_contract_includes_the_common_rules_once(self):
         common = (ROOT / 'platforms/common-governance.md').read_text()
         for name in ('platforms/claude/CLAUDE.md', 'platforms/codex/AGENTS.md'):

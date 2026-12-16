@@ -40,7 +40,7 @@ def _check_registered_review(root, owner, connection, text, selection, *, comple
     return _AnswerCheck(issue, target, review.claims if completion else None, review.response_reference)
 
 
-def _assess_answer(root, owner, connection, selection, binding, text, marker, encoding_issue):
+def _assess_answer(root, owner, connection, selection, binding, text, marker, encoding_issue, *, compare_draft=False):
     if text is None:
         return _AnswerCheck(None, None)
     if encoding_issue:
@@ -49,7 +49,7 @@ def _assess_answer(root, owner, connection, selection, binding, text, marker, en
     route = selection.route if selection else None
     same_input = route and event and route['input_event_id'] == event
     check = None
-    if event and text.strip() and (not marker or (same_input and binding == 'stale')):
+    if compare_draft and event and text.strip() and (not marker or (same_input and binding == 'stale')):
         check = _check_registered_review(root, owner, connection, text, selection, completion=marker)
         if check is not None and check.issue:
             return check
@@ -66,13 +66,13 @@ def _assess_answer(root, owner, connection, selection, binding, text, marker, en
     issue = validate_completion_text(text)
     if issue:
         return _AnswerCheck(issue, 'completion_metadata')
-    if not marker:
-        return check or _AnswerCheck(None, 'completion_metadata')
-    return _check_registered_review(root, owner, connection, text, selection, completion=True)
+    if compare_draft and marker:
+        check = _check_registered_review(root, owner, connection, text, selection, completion=True)
+    return check or _AnswerCheck(None, 'completion_metadata')
 
 
 def assess_stop(source, *, text: str | None, turn_id: str | None):
-    """Bind the Stop event to the named input even when only declared work can be reported."""
+    """Check the host observation. A turn names an input, never a reviewed draft."""
     def matches_input(event):
         return turn_id == event.get('link_key')
 
@@ -80,10 +80,7 @@ def assess_stop(source, *, text: str | None, turn_id: str | None):
 
 
 def assess_native_completion(source, *, text='', transaction=None):
-    """Return the canonical input/body-bound assessment without mutating proof.
-
-    Native consumers check their input binding. The result conveys no authority to act.
-    """
+    """Compare a supplied draft with legacy review records, without attributing a delivery."""
     if not isinstance(text, str):
         raise ValueError('Invalid native assessment request')
     return _assess(source, text, transaction)
@@ -135,7 +132,7 @@ def _assess(source, text, transaction, *, matches_input=None, turn_id=None):
                                      'response_route')
             else:
                 check = _assess_answer(root, owner, connection, selection,
-                    selected['route_binding'], text, marker, encoding_issue)
+                    selected['route_binding'], text, marker, encoding_issue, compare_draft=matches_input is None)
     except (ValueError, OSError, ImportError, AttributeError, TypeError, sqlite3.Error) as exc:
         context_issue = str(exc)
         if context_status == 'available':
@@ -150,17 +147,18 @@ def _assess(source, text, transaction, *, matches_input=None, turn_id=None):
             scope = 'turn'
         elif event and event == selection.state['latest_input_event_id']:
             scope = 'input'
-        elif event and check.response_reference:
-            # A later intake cannot erase a matching review of the input the model named.
-            scope = 'input'
-            earlier_input = True
         elif event:
-            # Without a turn key or matching review, an older input cannot supply this Stop's work.
+            # With no turn identity, a newer intake makes the selected input ambiguous.
             event, route, selected = None, None, select_completion_route({})
             context_status, context_issue = 'unavailable', 'Cannot attribute this Stop to the selected input.'
             issue = 'assessment-unavailable: ' + context_issue if marker else None
             check = _AnswerCheck(issue, 'response_route')
+    # Preserve the model's interpretation in the same snapshot as the selected work.
+    intent = None
+    if scope and selected['route_binding'] == 'current':
+        intent = {k: selection.state[k] for k in ledger.REPLY_INTENT_FIELDS if k in selection.state}
     return dict(schema_version='native-completion.v1', platform=platform, session_id=session,
+        intent_at_delivery=intent,
         comparison_scope=scope, earlier_input=earlier_input,
         input_event_id=event, body_digest=body_digest,
         context_status=context_status, context_issue=context_issue,

@@ -88,49 +88,76 @@ class HistoricalResponseReviewTests(unittest.TestCase):
                 reuse_candidate=self.original['candidate_reference'], response_text=REJECTED_STATUS_REPORT)
         except self.api.CompletionAssessmentError as exc:
             self.fail(f'An original-backed explanation cannot be reviewed without repeating its proof block: {exc}')
-        self.api.record_assessment(self.source, candidate['candidate_reference'], self.judgments(candidate),
+        receipt = self.api.record_assessment(self.source, candidate['candidate_reference'], self.judgments(candidate),
             response_judgment=dict(binding_id=candidate['response_binding']['binding_id'], verdict=verdict,
                 source_ids=[candidate['sources'][0]['source_id']],
                 rationale='The report retains original scope/time and makes no new completion claim.'))
-        return candidate
+        return candidate, receipt['response_reference']
 
     def assess(self, body=REJECTED_STATUS_REPORT):
-        return native_completion.assess_native_completion(
-            self.source, text=body)
+        return native_completion.assess_native_completion(self.source, text=body)
+
+    def assert_draft_reference(self, body, reference):
+        result = self.assess(body)
+        self.assertIsNone(result['body_issue'])
+        self.assertEqual(result['response_reference'], reference)
+
+    def assert_draft_issue(self, body, code):
+        result = self.assess(body)
+        self.assertEqual((result['body_issue'] or '').partition(':')[0], code)
+        return result
 
     def run_stop(self, body):
         hook = Path(__file__).parent / 'claude_stop_verification_hook.py'
-        env = dict(os.environ, **self.source, PYTHONDONTWRITEBYTECODE='1')
+        home = self.fixture.tmp.name
+        env = {k: v for k, v in os.environ.items() if k.upper() in {'PATH', 'SYSTEMROOT', 'WINDIR', 'COMSPEC'}}
+        env.update(self.source, HOME=home, USERPROFILE=home, TMPDIR=home, TEMP=home, TMP=home, PYTHONUTF8='1')
         result = subprocess.run([sys.executable, '-B', str(hook), '--platform', 'codex'],
             input=json.dumps(dict(session_id='current', last_assistant_message=body)),
-            text=True, capture_output=True, check=True, env=env)
+            encoding='utf-8', capture_output=True, check=True, env=env, cwd=home)
         return json.loads(result.stdout)
 
-    def test_actual_report_reuses_review_through_stop_without_new_completion(self):
-        self.assertIsNone(self.assess()['body_issue'])
-        assert_stop_observation(self, self.run_stop(REJECTED_STATUS_REPORT))
+    def test_stop_records_the_delivered_text_without_inheriting_either_draft_verdict(self):
+        for verdict in ('supported', 'unsupported'):
+            with self.subTest(verdict=verdict):
+                body = f'Report "{verdict}"\r\n\r\n~~~text\r\n    output \r\n~~~\r\nDone.'
+                _, reference = self.review_explanation(body, verdict=verdict)
+                self.assertEqual(self.assess(body)['response_reference'], reference)
+                stopped = self.run_stop(body)
+                assert_stop_observation(self, stopped)
+                notice = stopped['stop_notice']
+                self.assertEqual(notice['state'], 'quiet')
+                self.assertEqual(notice['input_event_id'], self.fixture.event)
+                self.assertIsNone(notice['response_reference'])
+                self.assertEqual(notice['remaining_work'], dict(declared=True, control='active', items=[]))
+                self.assertEqual(notice['body_digest'], 'sha256:' + hashlib.sha256(body.encode()).hexdigest())
+                reply = self.api.read_reply(self.source, notice['reply_key'])
+                self.assertEqual(reply['text'], body)
+                self.assertEqual(reply['review_status'], 'unreviewed')
+                self.assertEqual(reply['reviews'], [])
+
+    def test_actual_report_reuses_review_without_new_completion(self):
+        self.assert_draft_reference(REJECTED_STATUS_REPORT, None)
         before = fixtures.ledger.read_session_state(**self.fixture.coords)['acceptance_criteria']
-        reviewed = self.review_report()
+        reviewed, reference = self.review_report()
         result = self.assess()
         self.assertIsNone(result['body_issue'])
+        self.assertEqual(result['response_reference'], reference)
         self.assertEqual(result['validation_text'], REJECTED_STATUS_REPORT)
-        assert_stop_observation(self, self.run_stop(REJECTED_STATUS_REPORT))
         self.assertEqual(fixtures.ledger.read_session_state(**self.fixture.coords)['acceptance_criteria'], before)
         self.assertEqual(reviewed['verified_at'], self.time)
         self.assertEqual(reviewed['sources'], self.original['sources'])
 
     def test_report_review_cannot_cover_changed_body_or_another_input(self):
-        self.review_report()
+        _, first = self.review_report()
         changed = REJECTED_STATUS_REPORT + '\n\n방금 새 작업까지 모두 완료했습니다.'
-        self.assertIsNotNone(self.assess(changed)['body_issue'])
-        stopped = self.run_stop(changed)
-        assert_stop_observation(self, stopped, issue='response-assessment-required')
-        self.assertIn('the supplied text differs from the reviewed draft', stopped['systemMessage'])
+        self.assert_draft_reference(changed, None)
         self.fixture.event = self.fixture.intake('A different status question')
         self.explanation_route()
-        self.assertIsNone(self.assess()['body_issue'])
-        self.review_report()
-        self.assertIsNone(self.assess()['body_issue'])
+        self.assert_draft_reference(REJECTED_STATUS_REPORT, None)
+        _, second = self.review_report()
+        self.assertNotEqual(first, second)
+        self.assert_draft_reference(REJECTED_STATUS_REPORT, second)
 
     def review_explanation(self, text, *, verdict='supported'):
         candidate = self.api.prepare_response_review(self.source, response_text=text,
@@ -158,87 +185,85 @@ class HistoricalResponseReviewTests(unittest.TestCase):
         self.assertIsNone(assessed['response_route'])
         self.assertIn('review-selection-unavailable:', assessed['body_issue'] or '')
 
-    def test_stop_names_the_withdrawn_criterion_for_the_same_reviewed_text(self):
+    def test_draft_lookup_names_the_withdrawn_criterion_for_the_same_reviewed_text(self):
         source_report = 'The replay covers four earlier Stop responses.'
-        self.review_explanation(source_report)
-        self.review_report()
+        _, direct = self.review_explanation(source_report)
+        _, reused = self.review_report()
         criterion = self.fixture.criterion(summary='Report the existing Core checks and their limits.')
         self.update_criteria(dict(criterion, selectable=False))
         for body in (source_report + '\n', REJECTED_STATUS_REPORT):
             with self.subTest(body=body[:20]):
-                stopped = self.run_stop(body)
-                assert_stop_observation(self, stopped, issue='review-criterion-withdrawn')
-                self.assertIn('AC1', stopped['systemMessage'])
-                self.assertIn('first, revision 1', stopped['systemMessage'])
-                self.assertIn('no longer selectable', stopped['systemMessage'])
+                issue = self.assert_draft_issue(body, 'review-criterion-withdrawn')['body_issue']
+                self.assertIn('AC1', issue)
+                self.assertIn('first, revision 1', issue)
+                self.assertIn('no longer selectable', issue)
         self.update_criteria(criterion)
-        for body in (source_report, REJECTED_STATUS_REPORT):
-            assert_stop_observation(self, self.run_stop(body))
+        self.assert_draft_reference(source_report, direct)
+        self.assert_draft_reference(REJECTED_STATUS_REPORT, reused)
 
     def test_same_text_uses_the_current_selection_and_reports_an_unmatched_selection(self):
         text = 'Four earlier Stop responses were replayed.'
-        self.review_explanation(text)
+        _, first = self.review_explanation(text)
         self.update_criteria(self.fixture.criterion('second'), self.fixture.criterion('third'))
         self.fixture.record(self.fixture.candidate(units=('second',)))
-        self.review_explanation(text)
-        for unit in ('first', 'second'):
+        _, second = self.review_explanation(text)
+        self.assertNotEqual(first, second)
+        for unit, reference in (('first', first), ('second', second)):
             self.fixture.record(self.fixture.candidate(units=(unit,)))
-            assert_stop_observation(self, self.run_stop(text))
+            self.assert_draft_reference(text, reference)
         self.fixture.record(self.fixture.candidate(units=('third',)))
-        stopped = self.run_stop(text)
-        assert_stop_observation(self, stopped, issue='review-selection-unavailable')
-        self.assertIn('cannot be applied to the current selection', stopped['systemMessage'])
+        issue = self.assert_draft_issue(text, 'review-selection-unavailable')['body_issue']
+        self.assertIn('cannot be applied to the current selection', issue)
 
-    def test_current_selection_identifies_an_answer_mismatch_even_when_an_old_review_matches(self):
+    def test_another_draft_does_not_require_a_review_or_lend_its_verdict(self):
         old = 'The first report lists four checks.\nOne used the installed copy.'
         current = 'The second report lists five checks.'
         self.review_explanation(old)
         self.review_explanation(old.replace('\n', '\t\n'), verdict='unsupported')
         self.update_criteria(self.fixture.criterion('second'))
         self.fixture.record(self.fixture.candidate(units=('second',)))
-        assert_stop_observation(self, self.run_stop(old), issue='review-selection-unavailable')
-        self.review_explanation(current)
-        assert_stop_observation(self, self.run_stop(current))
+        self.assert_draft_issue(old, 'review-selection-unavailable')
+        _, reference = self.review_explanation(current)
+        self.assert_draft_reference(current, reference)
         for body in (old, old.replace('\n', '\t\n'), old.replace('\n', '\r\n'), 'Another report.'):
             with self.subTest(body=body):
-                result = self.run_stop(body)
-                assert_stop_observation(self, result, issue='response-assessment-required')
-                self.assertIn('the supplied text differs from the reviewed draft', result['systemMessage'])
-                self.assertEqual(result['stop_notice']['remaining_work'], dict(declared=True, control='active', items=[]))
+                self.assert_draft_reference(body, None)
 
-    def test_stop_preserves_code_markdown_and_quoted_text_in_a_reviewed_answer(self):
+    def test_draft_lookup_preserves_code_markdown_and_quoted_text_in_a_reviewed_answer(self):
         text = 'Report "4"\nNext line.\n\n~~~text\n    output \n~~~\nDone.'
-        self.review_explanation(text)
+        _, reference = self.review_explanation(text)
         delivered = text.replace('\n', '\r\n')
-        stopped = self.run_stop(delivered)
-        assert_stop_observation(self, stopped)
-        self.assertEqual(stopped['stop_notice']['body_digest'], 'sha256:' + hashlib.sha256(delivered.encode()).hexdigest())
+        result = self.assess(delivered)
+        self.assertIsNone(result['body_issue'])
+        self.assertEqual(result['response_reference'], reference)
+        self.assertEqual(result['body_digest'], 'sha256:' + hashlib.sha256(delivered.encode()).hexdigest())
         for changed in ('    ' + text, text + '\u00a0', text.replace('"4"', '“4”'),
                         text.replace('"\n', '"  \n'), text.replace('output ', 'output'),
                         text.replace('Next line.', 'Next line.\u2028'), text.replace('Next line.', 'Next line.\t')):
             with self.subTest(changed=changed):
-                assert_stop_observation(self, self.run_stop(changed), issue='response-assessment-required')
+                self.assert_draft_reference(changed, None)
 
-    def test_stop_resolves_line_endings_only_within_the_selected_work(self):
+    def test_draft_lookup_resolves_line_endings_only_within_the_selected_work(self):
         first = 'The report lists four checks.\nOne check used the installed copy.\nThree used the source.'
         spaced = first.replace('\n', '\r\n')
         third = first.replace('\n', '\r\n', 1)
-        self.review_explanation(first)
-        self.assertEqual(self.run_stop(third)['stop_notice']['state'], 'quiet')
-        self.review_explanation(spaced, verdict='unsupported')
-        self.assertEqual(self.run_stop(first)['stop_notice']['state'], 'quiet')
-        assert_stop_observation(self, self.run_stop(spaced), issue='response-unsupported')
-        assert_stop_observation(self, self.run_stop(third), issue='response-unbound')
+        _, supported = self.review_explanation(first)
+        self.assert_draft_reference(third, supported)
+        _, rejected = self.review_explanation(spaced, verdict='unsupported')
+        self.assert_draft_reference(first, supported)
+        issue = self.assert_draft_issue(spaced, 'response-unsupported')
+        self.assertEqual(issue['response_reference'], rejected)
+        self.assert_draft_issue(third, 'response-unbound')
 
         self.update_criteria(self.fixture.criterion('second'))
         self.fixture.record(self.fixture.candidate(units=('second',)))
         for text in (first, spaced, third):
             with self.subTest(text=text):
-                assert_stop_observation(self, self.run_stop(text), issue='review-selection-unavailable')
-        self.review_explanation(third)
-        assert_stop_observation(self, self.run_stop(spaced), issue='response-assessment-required')
-        assert_stop_observation(self, self.run_stop(third))
-        assert_stop_observation(self, self.run_stop(third + '\n'))
+                self.assert_draft_issue(text, 'review-selection-unavailable')
+        _, current = self.review_explanation(third)
+        self.assert_draft_reference(spaced, None)
+        self.assert_draft_reference(third, current)
+        self.assert_draft_reference(third + '\n', current)
 
     def test_an_exact_draft_of_withdrawn_work_blocks_only_another_selections_fallback(self):
         text = 'The report\u2028lists four checks.\u0085'
@@ -246,11 +271,11 @@ class HistoricalResponseReviewTests(unittest.TestCase):
         self.update_criteria(self.fixture.criterion('second'), self.fixture.criterion(
             selectable=False, summary='Report the existing Core checks and their limits.'))
         self.fixture.record(self.fixture.candidate(units=('second',)))
-        self.review_explanation(text + '\n')
-        assert_stop_observation(self, self.run_stop(text), issue='response-assessment-required')
-        assert_stop_observation(self, self.run_stop(text + '\n'))
-        self.review_explanation(text)
-        assert_stop_observation(self, self.run_stop(text))
+        _, fallback = self.review_explanation(text + '\n')
+        self.assert_draft_reference(text, None)
+        self.assert_draft_reference(text + '\n', fallback)
+        _, exact = self.review_explanation(text)
+        self.assert_draft_reference(text, exact)
 
     def test_agreeing_direct_and_reused_reviews_keep_their_own_sources(self):
         self.review_report()
@@ -258,19 +283,16 @@ class HistoricalResponseReviewTests(unittest.TestCase):
         self.observation = prior.with_name('direct.json')
         self.observation.write_bytes(prior.read_bytes())
         _, reference = self.review_explanation(REJECTED_STATUS_REPORT)
-        supported = self.run_stop(REJECTED_STATUS_REPORT)
-        assert_stop_observation(self, supported)
-        self.assertEqual(supported['stop_notice']['response_reference'], reference)
+        self.assert_draft_reference(REJECTED_STATUS_REPORT, reference)
 
-    def test_stop_does_not_let_a_direct_review_override_a_conflicting_reuse_of_the_same_text(self):
+    def test_draft_lookup_rejects_conflicting_direct_and_reused_reviews_of_the_same_text(self):
         self.review_report(verdict='unsupported')
         self.observation.write_text('The user changed this file after the first review.')
         self.review_explanation(REJECTED_STATUS_REPORT)
         for body in (REJECTED_STATUS_REPORT, REJECTED_STATUS_REPORT.replace('\n', '\r\n', 1)):
             with self.subTest(body=body[:80]):
-                conflict = self.run_stop(body)
-                assert_stop_observation(self, conflict, issue='response-unbound')
-                self.assertIsNone(conflict['stop_notice']['response_reference'])
+                conflict = self.assert_draft_issue(body, 'response-unbound')
+                self.assertIsNone(conflict['response_reference'])
 
     def test_ambiguous_drafts_cannot_identify_withdrawal_as_the_only_issue(self):
         text = 'The report lists four checks.\nOne used the installed copy.\nThree used the source.'
@@ -279,10 +301,10 @@ class HistoricalResponseReviewTests(unittest.TestCase):
         self.review_explanation(other, verdict='unsupported')
         self.update_criteria(self.fixture.criterion(selectable=False,
             summary='Report the existing Core checks and their limits.'))
-        assert_stop_observation(self, self.run_stop(text), issue='review-criterion-withdrawn')
+        self.assert_draft_issue(text, 'review-criterion-withdrawn')
         for body in (other, text.replace('\n', '\r\n', 1)):
             with self.subTest(body=body):
-                assert_stop_observation(self, self.run_stop(body), issue='review-selection-unavailable')
+                self.assert_draft_issue(body, 'review-selection-unavailable')
 
     def test_withdrawal_and_unsupported_response_do_not_identify_a_single_cause(self):
         text = 'The replay covers four earlier Stop responses.'
@@ -292,7 +314,7 @@ class HistoricalResponseReviewTests(unittest.TestCase):
             summary='Report the existing Core checks and their limits.'))
         for body in (text, REJECTED_STATUS_REPORT):
             with self.subTest(body=body[:20]):
-                assert_stop_observation(self, self.run_stop(body), issue='review-selection-unavailable')
+                self.assert_draft_issue(body, 'review-selection-unavailable')
 
     def test_unrecorded_candidate_stays_an_ordinary_answer_after_withdrawal(self):
         text = 'The source records an isolated Stop observation.'
@@ -300,17 +322,16 @@ class HistoricalResponseReviewTests(unittest.TestCase):
             source_paths=[str(self.observation)], claim_statements=[text])
         self.update_criteria(self.fixture.criterion(selectable=False,
             summary='Report the existing Core checks and their limits.'))
-        assert_stop_observation(self, self.run_stop(text))
+        self.assert_draft_reference(text, None)
 
     def test_withdrawal_in_another_work_unit_does_not_name_a_criterion_for_the_review(self):
         self.review_report()
         self.update_criteria(self.fixture.criterion('second'))
         self.fixture.record(self.fixture.candidate(units=('first', 'second')))
         self.update_criteria(self.fixture.criterion('second', selectable=False))
-        stopped = self.run_stop(REJECTED_STATUS_REPORT)
-        assert_stop_observation(self, stopped, issue='review-selection-unavailable')
+        self.assert_draft_issue(REJECTED_STATUS_REPORT, 'review-selection-unavailable')
 
-    def test_stop_accounts_for_all_selected_execution_units_in_the_reviewed_registration(self):
+    def test_draft_lookup_accounts_for_all_selected_execution_units_in_the_reviewed_registration(self):
         first = self.fixture.criterion(summary='Report the existing Core checks and their limits.')
         second = self.fixture.criterion('second')
         self.update_criteria(second)
@@ -318,9 +339,9 @@ class HistoricalResponseReviewTests(unittest.TestCase):
         text = 'The original observation covers this work.'
         self.review_explanation(text)
         self.update_criteria(dict(first, selectable=False), dict(second, selectable=False))
-        assert_stop_observation(self, self.run_stop(text), issue='review-selection-unavailable')
+        self.assert_draft_issue(text, 'review-selection-unavailable')
         self.update_criteria(second)
-        assert_stop_observation(self, self.run_stop(text), issue='review-criterion-withdrawn')
+        self.assert_draft_issue(text, 'review-criterion-withdrawn')
 
     def test_changed_review_bytes_cannot_identify_the_withdrawn_selection(self):
         body = 'Four earlier Stop responses were replayed.'
@@ -331,9 +352,8 @@ class HistoricalResponseReviewTests(unittest.TestCase):
             connection.execute('DROP TRIGGER core_completion_responses_update')
             connection.execute("""UPDATE core_completion_responses
                 SET payload_json=json_set(payload_json, '$.judgment.rationale', 'changed bytes')""")
-        stopped = self.run_stop(body)
-        assert_stop_observation(self, stopped, issue='assessment-invalid')
-        self.assertNotIn('no longer selectable', stopped['systemMessage'])
+        issue = self.assert_draft_issue(body, 'assessment-invalid')['body_issue']
+        self.assertNotIn('no longer selectable', issue)
 
     def test_superseded_review_corruption_does_not_hide_the_review_for_the_current_selection(self):
         self.update_criteria(self.fixture.criterion('second'))
@@ -344,14 +364,14 @@ class HistoricalResponseReviewTests(unittest.TestCase):
                 self.fixture.record(self.fixture.candidate(units=('first',)))
                 refs = self.review_explanation(text)
                 self.fixture.record(self.fixture.candidate(units=('second',)))
-                self.review_explanation(text)
+                _, current = self.review_explanation(text)
                 with fixtures.ledger.storage_transaction(self.fixture.root) as connection:
                     connection.execute(f'DROP TRIGGER {table}_update')
                     connection.execute(f"UPDATE {table} SET payload_json=json_set(payload_json, ?, ?) WHERE reference=?",
                                        ('$.' + field, 'changed bytes', refs[index]))
-                assert_stop_observation(self, self.run_stop(text))
+                self.assert_draft_reference(text, current)
                 self.fixture.record(self.fixture.candidate(units=('first',)))
-                assert_stop_observation(self, self.run_stop(text), issue='assessment-invalid')
+                self.assert_draft_issue(text, 'assessment-invalid')
 
 
 class NativeCompletionTests(unittest.TestCase):
@@ -464,14 +484,13 @@ class NativeProofBindingTests(unittest.TestCase):
         proof = self.proof.replace('[completion-check]', '[partial-check]\n- scope: partial').replace(
             '  - none', '  - AC1: Native application remains unverified')
         body = proof + '\n\nThe footer observation is retained. Native application remains unverified.'
-        response_file = Path(self.owner.fixture.tmp.name) / 'answer.txt'
-        response_file.write_text(body, encoding='utf-8')
+        key = self.owner._source_stop(body, unresolved=('AC1',))['reply_key']
         shared = Path(__file__).parent
         env = dict(os.environ, **self.owner.source, PYTHONDONTWRITEBYTECODE='1')
         def cli(*args):
             return subprocess.run([sys.executable, '-B', str(shared / 'completion_assessment.py'), *args],
                 env=env, encoding='utf-8', capture_output=True)
-        prepared = cli('prepare-response', '--response-file', str(response_file),
+        prepared = cli('prepare-response', '--reply-key', key,
             '--verified-at', self.owner.time, '--source', str(self.owner.observation))
         self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
         candidate = json.loads(prepared.stdout)
@@ -482,7 +501,7 @@ class NativeProofBindingTests(unittest.TestCase):
         claims = [dict(binding_id=b['binding_id'], verdict='supported', source_ids=sources,
             rationale='The observed footer result supports only the retained partial claim.')
             for b in candidate['bindings']]
-        judgment_file = response_file.with_suffix('.json')
+        judgment_file = self.owner.observation.with_name('review.json')
         judgment_file.write_text(json.dumps(dict(claims=claims)), encoding='utf-8')
         rejected = cli('record-response', '--candidate', candidate['candidate_reference'],
             '--judgment-file', str(judgment_file))
@@ -498,14 +517,10 @@ class NativeProofBindingTests(unittest.TestCase):
         receipt = json.loads(recorded.stdout)
         self.assertEqual(receipt['status'], 'reviewed')
         self.assertNotIn('response_text', receipt)
-        self.api.lookup_current_response(self.owner.source, body)
-        delivered = body
-        self.assertIsNone(self.assess(delivered)['body_issue'])
-        stopped = subprocess.run([sys.executable, '-B', str(shared / 'claude_stop_verification_hook.py'),
-            '--platform', 'codex'], input=json.dumps(dict(session_id='current', last_assistant_message=delivered)),
-            env=env, text=True, capture_output=True, check=True)
-        assert_stop_observation(self, json.loads(stopped.stdout))
-        self.assertIsNotNone(self.assess(delivered + '\nEverything is now complete.')['body_issue'])
+        reply = self.api.read_reply(self.owner.source, key)
+        self.assertEqual(reply['text'], body)
+        self.assertEqual(reply['reviews'][0]['response_reference'], receipt['response_reference'])
+        self.assertIsNone(self.assess(body)['response_reference'])
 
     def setUp(self):
         from test_completion_assessment import CompletionAssessmentTests
@@ -522,10 +537,11 @@ class NativeProofBindingTests(unittest.TestCase):
     def review(self, verdict='supported'):
         self.review_response(self.proof, claim_verdict=verdict)
 
-    def test_final_cannot_use_syntax_only_proof_without_core_review(self):
+    def test_a_well_formed_block_is_neither_an_approval_nor_a_review_request(self):
         result = self.assess(self.proof)
-        self.assertIsNotNone(result['body_issue'])
-        self.assertIn('assessment-required', result['body_issue'])
+        self.assertIsNone(result['body_issue'])
+        self.assertIsNone(result['response_reference'])
+        self.assertIsNone(result['claim_judgments'])
 
     def test_reviewed_completion_withdrawal_preserves_the_reason_and_never_passes_the_claim(self):
         self.review_response(self.proof)
@@ -539,14 +555,14 @@ class NativeProofBindingTests(unittest.TestCase):
         self.assertIn('AC1', issue)
         self.assertIn('route-stale:', self.assess(self.proof + '\nAn unreviewed addition.')['body_issue'])
 
-    def test_final_rejects_unreviewed_summary_borrowing_valid_proof(self):
+    def test_summary_cannot_borrow_a_proof_only_review(self):
         original = self.owner.prepare(self.proof)
         self.owner.review(original)
         for text in (self.proof,
                      self.proof + '\n\nAll security flaws are fixed and the production rollout is complete.',
                      self.proof + '\n\n설치본과 실제 호스트 적용까지 전부 완료됐습니다.'):
             with self.subTest(text=text):
-                self.assertIn('response-assessment-required', self.assess(text)['body_issue'] or '')
+                self.assertIsNone(self.assess(text)['response_reference'])
 
     def review_response(self, body, *, verdict='supported', claim_verdict='supported', reuse_candidate=None):
         candidate = self.api.prepare_assessment(self.owner.source, proof=self.proof,
@@ -561,14 +577,14 @@ class NativeProofBindingTests(unittest.TestCase):
             response_judgment=response)
         return candidate
 
-    def test_final_accepts_exact_reviewed_response_and_rejects_later_expansion(self):
+    def test_an_expanded_response_does_not_inherit_the_original_review(self):
         body = self.proof + '\n\nThe footer correction is verified.\n'
         self.review_response(body)
         self.assertIsNone(self.assess('\n' + body + '\n')['body_issue'])
         for changed in (body + 'The deployment is complete.', 'The deployment is complete.\n' + body,
                         body.replace('footer correction', 'cloud deployment')):
             with self.subTest(changed=changed):
-                self.assertIsNotNone(self.assess(changed)['body_issue'])
+                self.assertIsNone(self.assess(changed)['response_reference'])
 
     def test_response_review_appends_to_original_proof_without_refreshing_observation(self):
         original = self.owner.prepare(self.proof)
@@ -603,14 +619,21 @@ class NativeProofBindingTests(unittest.TestCase):
                 body = proof + '\n\n' + summary
                 self.review_response(body)
                 self.assertIsNone(self.assess(body)['body_issue'])
-                self.assertIsNotNone(self.assess(body + '\nThe entire task is complete.')['body_issue'])
+                self.assertIsNone(self.assess(body + '\nThe entire task is complete.')['response_reference'])
 
-    def test_final_rejects_unsupported_or_changed_claim_after_review(self):
+    def test_stop_does_not_apply_a_draft_claim_rejection_to_a_new_reply(self):
         self.review('unsupported')
-        self.assertIsNotNone(self.assess(self.proof)['body_issue'])
+        self.assertIn('assessment-unsupported:', self.assess(self.proof)['body_issue'] or '')
+        notice = self.owner._source_stop(self.proof)
+        self.assertIsNone(notice['response_reference'])
+        self.assertIsNone(notice['claims'])
+        self.assertEqual(notice['unsupported_claims'], [])
+        reply = self.api.read_reply(self.owner.source, notice['reply_key'])
+        self.assertEqual(reply['review_status'], 'unreviewed')
+        self.assertEqual(reply['reviews'], [])
         changed = self.proof.replace('폴더 탭의 푸터가 목록을 더 이상 가리지 않습니다.',
                                     'The writing arm is visible.')
-        self.assertIsNotNone(self.assess(changed)['body_issue'])
+        self.assertIsNone(self.assess(changed)['response_reference'])
 
     def test_available_coverage_does_not_turn_source_issues_into_semantic_refutation(self):
         independent = Path(self.owner.fixture.tmp.name) / 'independent-observation.txt'

@@ -424,10 +424,10 @@ SESSION_INTENT_ENTRY = {
 }
 # 2. Work-stop hook: verification-before-completion reminder.
 STOP_HOOK_MARKER = "[completion-reminder] AGENTS.md"
-STOP_HOOK_INTERNAL = "completion-reminder: Core authenticates the response model's review of claims, original sources and the complete response. The response model follows verification-before-completion for new completion claims and retains unchanged evidence at its original source and time. Core returns the rejected requirement and the response delivery target. Printed skill or trace fields do not establish evidence; strict audit remains active."
+STOP_HOOK_INTERNAL = "completion-reminder: Core checks the report format and records the host-supplied reply. The response model follows verification-before-completion for new completion claims and retains unchanged evidence at its original source and time. Printed skill or trace fields do not establish evidence."
 STOP_HOOK_MESSAGE = _localized_bridge(
     STOP_HOOK_INTERNAL,
-    "Core checks the authenticated claim, source and complete-response review.",
+    "Core checks the report format and records the host-supplied reply.",
     "Use verification-before-completion to judge claims against original sources.",
 )
 

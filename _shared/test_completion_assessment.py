@@ -37,7 +37,7 @@ class CompletionAssessmentTests(unittest.TestCase):
         candidate['declared_remaining_work'] = {'decision': 'undecided'}
         return self.fixture.record(candidate)['registration_sequence']
 
-    def test_stored_undeclared_route_allows_old_reviews_but_requires_a_decision_for_new_ones(self):
+    def test_undecided_follow_up_prevents_new_drafts_but_not_review_of_the_delivered_answer(self):
         import stop_notice
         api = completion_assessment
         ledger = fixtures.ledger
@@ -58,12 +58,10 @@ class CompletionAssessmentTests(unittest.TestCase):
             with self.subTest(body=body), self.assertRaisesRegex(api.CompletionAssessmentError, 'declared_remaining_work'):
                 api.prepare_response_review(self.source, response_text=body,
                     source_paths=[str(self.observation)], **options)
-        response = self.observation.with_name('answer.md')
-        response.write_text(text, encoding='utf-8')
-        error = self.assessment_cli('prepare-response', '--response-file', response, '--source', self.observation,
-            '--verified-at', self.time, expected_exit=1)
-        self.assertEqual(error['reason'], 'remaining-work-required')
-        self.assertIn('declared_remaining_work', error['detail'])
+        actual = self.assessment_cli('prepare-response', '--reply-key', notice['reply_key'], '--source', self.observation,
+            '--verified-at', self.time)
+        api.record_response_review(self.source, actual['candidate_reference'], self.response_review(actual))
+        self.assertEqual(api.read_reply(self.source, notice['reply_key'])['review_status'], 'reviewed')
         self.assertEqual(ledger.read_session_state(**self.fixture.coords), before)
         self.fixture.record()
         self._source_stop(text)
@@ -336,49 +334,29 @@ class CompletionAssessmentTests(unittest.TestCase):
         self.assertEqual(run.returncode, expected_exit, (run.stdout, run.stderr))
         return json.loads(run.stdout.decode('utf-8'))
 
-    def test_cli_reads_utf8_response_claims_and_judgment_files(self):
+    def test_cli_reviews_original_prose_by_character_range_and_never_retypes_the_claim(self):
         claim = '폴더 탭의 푸터가 목록을 가리지 않습니다.'
-        body = '관찰 결과\n' + claim
-        folder = Path(self.fixture.tmp.name)
-        response, claims, judgment = (folder / name for name in ('answer.md', 'claims.json', 'review.json'))
-        original = body.replace('\n', '\r\n').encode('utf-8')
-        response.write_bytes(original)
-        claims.write_text(json.dumps([claim], ensure_ascii=False), encoding='utf-8')
-        candidate = self.assessment_cli('prepare-response', '--response-file', response,
-            '--claims-file', claims, '--source', self.observation)
+        body = '관찰 결과 🗂\r\n' + claim + '\r\n'
+        key = self._source_stop(body)['reply_key']
+        start = body.index(claim)
+        end = start + len(claim)
+        candidate = self.assessment_cli('prepare-response', '--reply-key', key,
+            '--claim-span', f'{start}:{end}', '--source', self.observation)
         self.assertNotIn('text', candidate['response_binding'])
         self.assertNotIn('claim', candidate['bindings'][0])
-        self.assertEqual(self.stored_candidate(candidate)['bindings'][0]['claim'], claim)
-        self.assertEqual(self.stored_candidate(candidate)['response_binding']['text'].encode('utf-8'), original)
-
         review = self.response_review(candidate)
         review['response']['rationale'] = '전체 답변이 원본과 일치합니다.'
+        judgment = self.observation.with_name('review.json')
         judgment.write_text(json.dumps(review, ensure_ascii=False), encoding='utf-8')
         recorded = self.assessment_cli('record-response', '--candidate', candidate['candidate_reference'],
             '--judgment-file', judgment)
         self.assertEqual(recorded['status'], 'reviewed')
-        self.assertNotIn('response_text', recorded)
-        stored = completion_assessment.lookup_current_response(self.source, body)
-        self.assertEqual(stored['judgment'], review['response'])
-
-    def test_multiline_claim_retains_the_draft_span_across_line_endings(self):
-        claim = '첫 줄\n둘째 줄'
-        windows = claim.replace('\n', '\r\n')
-        folder = Path(self.fixture.tmp.name)
-        response, claims = folder / 'answer.md', folder / 'claims.json'
-        for raw, selected in ((windows, claim), (claim, windows)):
-            with self.subTest(raw=raw):
-                body = '도입\r\n' + raw + '\r\n결론'
-                response.write_bytes(body.encode('utf-8'))
-                claims.write_bytes(json.dumps([selected]).encode('utf-8'))
-                receipt = self.assessment_cli('prepare-response', '--response-file', response,
-                    '--claims-file', claims, '--source', self.observation)
-                original = self.stored_candidate(receipt)
-                self.assertEqual(original['response_binding']['text'], body)
-                self.assertEqual(original['bindings'][0]['claim'], raw)
-                retry = completion_assessment.prepare_response_review(self.source, response_text=body,
-                    source_paths=[str(self.observation)], claim_statements=[raw])
-                self.assertEqual(receipt, retry)
+        reply = self.assessment_cli('read-reply', '--reply-key', key)
+        self.assertEqual(reply['text'], body)
+        original, = reply['reviews']
+        self.assertEqual(original['response'], review['response'])
+        span, = original['bindings']
+        self.assertEqual(reply['text'][span['start']:span['end']], claim)
 
     def test_multiline_claim_must_identify_one_original_wording(self):
         api = completion_assessment
@@ -490,6 +468,14 @@ class CompletionAssessmentTests(unittest.TestCase):
         self.assertLess(len(json.dumps(stored)), 16000)
         self.assertNotIn(original, json.dumps(stored))
 
+    def _compare_legacy_draft(self, text, *, issues=()):
+        """Explicitly query historical drafts. This is not a delivery."""
+        from native_completion import assess_native_completion
+        result = assess_native_completion(self.source, text=text)
+        issue = result['body_issue']
+        self.assertEqual([issue.split(':', 1)[0]] if issue else [], list(issues))
+        return result
+
     def _source_stop(self, text, *, issues=(), unresolved=()):
         """Run a new Stop process against this test's actual review records."""
         home = self.fixture.tmp.name
@@ -508,6 +494,78 @@ class CompletionAssessmentTests(unittest.TestCase):
         self.assertEqual([item['criterion'] for item in notice['unresolved_criteria']], list(unresolved))
         self.assertEqual(notice['state'], 'notice' if issues or unresolved else 'quiet')
         self.assertEqual('systemMessage' in output, bool(issues or unresolved))
+        return notice
+
+    def test_opposing_reviews_stay_with_one_observation_even_when_text_and_input_repeat(self):
+        api = completion_assessment
+        text = 'The footer is clear. The list is visible.'
+        first, second = [self._source_stop(text)['reply_key'] for _ in range(2)]
+        self.assertNotEqual(first, second)
+        a, b = [api.prepare_reply_review(self.source, key, source_paths=[str(self.observation)],
+                                          claim_spans=[(0, 20), (21, len(text))]) for key in (first, second)]
+        review = self.response_review(a)
+        with self.assertRaises(api.CompletionAssessmentError):
+            api.record_response_review(self.source, b['candidate_reference'], review)
+        api.record_response_review(self.source, a['candidate_reference'], review)
+        # A second reviewer addresses only the last claim, making it first in that review.
+        subset = api.prepare_reply_review(self.source, first, source_paths=[str(self.observation)],
+                                          claim_spans=[(21, len(text))])
+        objection = self.response_review(subset)
+        objection['claims'][0]['verdict'] = 'unsupported'
+        api.record_response_review(self.source, subset['candidate_reference'], objection)
+        self.observation.unlink()
+        old = api.read_reply(self.source, first, include_text=False)
+        self.assertEqual(old['review_status'], 'conflict')
+        self.assertCountEqual([r['claims'][-1]['verdict'] for r in old['reviews']], ['supported', 'unsupported'])
+        self.assertEqual(api.read_reply(self.source, second)['review_status'], 'unreviewed')
+
+    def test_review_the_delivered_block_once_under_its_original_selection(self):
+        api = completion_assessment
+        body = self.proof() + '\n\n실제 답변 원문입니다.  \r\n'
+        event = self.fixture.event
+        fixtures.ledger.record_turn(**self.fixture.coords, expected_input_event_id=event,
+            intent_delta={'current_goal': 'Report the layout check.', 'constraints': ['Do not install.']})
+        self.fixture.record()
+        notice = self._source_stop(body)
+        key = notice['reply_key']
+        self.assertIsNone(notice['response_reference'])
+        self.register_criterion()
+        fixtures.ledger.record_turn(**self.fixture.coords, expected_input_event_id=self.fixture.event,
+            intent_delta={'current_goal': 'Install the update.', 'constraints': []})
+        self.fixture.record()
+        other = self._source_stop(body)
+        self.assertNotEqual(other['reply_key'], key)
+        self.assertEqual(self.assessment_cli('list-replies', '--input-event-id', event), [key])
+        reply = self.assessment_cli('read-reply', '--reply-key', key)
+        self.assertEqual(reply['text'], body)
+        self.assertEqual(reply['intent_at_delivery']['current_goal'], 'Report the layout check.')
+        self.assertEqual(reply['intent_at_delivery']['constraints'], ['Do not install.'])
+        self.assertEqual(reply['route']['registration_sequence'], notice['registration_sequence'])
+        self.assertEqual(reply['route']['input_event_id'], event)
+        self.assertEqual(reply['reviews'], [])
+        candidate = self.assessment_cli('prepare-response', '--reply-key', key, '--source', self.observation,
+            '--verified-at', self.time)
+        self.assertNotIn('text', candidate['response_binding'])
+        self.assertEqual(candidate['bindings'][0]['criterion']['id'], 'AC1')
+        review = self.response_review(candidate)
+        ref = candidate['candidate_reference']
+        recorded = api.record_response_review(self.source, ref, review)
+        self.assertEqual(recorded, api.record_response_review(self.source, ref, review))
+        self.assertEqual(recorded['status'], 'reviewed')
+        self.observation.unlink()
+        result = self.assessment_cli('read-reply', '--reply-key', key, '--without-text')
+        self.assertNotIn('text', result)
+        self.assertEqual(result['reviews'][0]['response'], review['response'])
+        self.assertEqual(api.read_reply(self.source, other['reply_key'])['reviews'], [])
+        with self.assertRaises(ValueError):
+            api.read_reply(dict(self.source, GHOST_ALICE_SESSION_ID='other', CODEX_THREAD_ID='other'), key)
+        core, root, _ = api._coordinates(self.source)
+        with core._read_connection(root) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM core_reply_texts').fetchone()[0], 2)
+            for table in ('core_completion_candidates', 'core_completion_responses'):
+                payload, = db.execute('SELECT payload_json FROM ' + table).fetchone()
+                self.assertNotIn('실제 답변 원문', json.dumps(json.loads(payload), ensure_ascii=False))
+                self.assertNotIn('[completion-check]', payload)
 
     def test_reuse_preserves_original_time_and_names_the_new_input(self):
         api = completion_assessment
@@ -581,7 +639,7 @@ class CompletionAssessmentTests(unittest.TestCase):
             self.fixture.event = self.fixture.intake(prompt)
             self.fixture.record()
             with self.subTest(prompt=prompt, stage='before'):
-                self._source_stop(body, issues=('response-assessment-required',))
+                self.assertIsNone(self._source_stop(body)['response_reference'])
             with self.subTest(prompt=prompt, stage='reviewed'):
                 reuse = api.prepare_response_review(self.source, response_text=body, source_paths=[],
                                                     reuse_candidate=first['candidate_reference'])
@@ -590,10 +648,10 @@ class CompletionAssessmentTests(unittest.TestCase):
                 result = api.record_response_review(self.source, reuse['candidate_reference'], review)
                 self.assertEqual(result['assessment_reference'], original['assessment_reference'])
                 self.assertNotEqual(result['response_reference'], original['response_reference'])
-                self._source_stop(body, issues=('response-unsupported',) if verdict == 'unsupported' else ())
+                self._compare_legacy_draft(body, issues=('response-unsupported',) if verdict == 'unsupported' else ())
         self.fixture.event = first_event
         self.fixture.record()
-        self._source_stop(body)
+        self.assertEqual(self._compare_legacy_draft(body)['response_reference'], original['response_reference'])
 
     def test_completion_review_after_new_input_retains_sources_but_current_application_checks_them(self):
         api = completion_assessment
@@ -611,7 +669,7 @@ class CompletionAssessmentTests(unittest.TestCase):
         self.assertEqual(changed.exception.reason, 'source-changed')
         self.observation.write_text(original)
         self.assertEqual(api.lookup_current_proof(self.source, text).candidate['verified_at'], self.time)
-        self._source_stop(text, issues=('response-assessment-required',))
+        self.assertIsNone(self._source_stop(text)['response_reference'])
         current = api.prepare_response_review(self.source, response_text=text, source_paths=[],
                                               reuse_candidate=candidate['candidate_reference'])
         api.record_response_review(self.source, current['candidate_reference'], self.response_review(current))
@@ -1144,15 +1202,15 @@ class CompletionAssessmentTests(unittest.TestCase):
             self.assertEqual(original['response_binding']['text'], text)
             stored[index] = candidate, original
             if len(stored) == 1:
-                self._source_stop(third, issues=() if index == supported else ('response-unsupported',))
+                self._compare_legacy_draft(third, issues=() if index == supported else ('response-unsupported',))
         for index, text in enumerate(drafts):
             with self.subTest(delivered=index):
-                self._source_stop(text, issues=() if index == supported else ('response-unsupported',))
+                self._compare_legacy_draft(text, issues=() if index == supported else ('response-unsupported',))
                 candidate, original = stored[index]
                 self.assertEqual(self.stored_candidate(candidate), original)
-        self._source_stop(third, issues=(ambiguous,))
+        self._compare_legacy_draft(third, issues=(ambiguous,))
 
-    def test_stop_identifies_complete_drafts_before_comparing_proof_boundaries(self):
+    def test_legacy_lookup_identifies_complete_drafts_before_comparing_proof_boundaries(self):
         for shape in ('proof', 'prose', 'windows'):
             for supported in (0, 1):
                 for order in ((0, 1), (1, 0)):
@@ -1167,7 +1225,7 @@ class CompletionAssessmentTests(unittest.TestCase):
                             ambiguous='response-assessment-required' if shape == 'prose' else 'assessment-required',
                             options=dict(source_paths=[str(self.observation)], verified_at=self.time))
 
-    def test_stop_identifies_direct_and_reused_explanations_by_the_complete_draft(self):
+    def test_legacy_lookup_identifies_direct_and_reused_explanations_by_the_complete_draft(self):
         proof = self.prepare()
         self.review(proof)
         for kind in ('direct', 'reuse'):
@@ -1180,7 +1238,7 @@ class CompletionAssessmentTests(unittest.TestCase):
                         self.check_draft_pair((body, body + '\n'), body + '\n\n',
                             supported=supported, order=order, options=options, ambiguous='response-unbound')
 
-    def test_stop_authenticates_only_the_identified_drafts_whole_answer_judgments(self):
+    def test_legacy_lookup_authenticates_only_the_identified_drafts_whole_answer_judgments(self):
         api = completion_assessment
         proof = self.prepare()
         self.review(proof)
@@ -1212,8 +1270,8 @@ class CompletionAssessmentTests(unittest.TestCase):
                     payload_json, '$.judgment.rationale', 'changed bytes') WHERE reference=?""", (reference,))
         for body, _ in damaged:
             with self.subTest(body=body):
-                self._source_stop(body, issues=('assessment-invalid',))
-                self._source_stop(body + '\n')
+                self._compare_legacy_draft(body, issues=('assessment-invalid',))
+                self._compare_legacy_draft(body + '\n')
         for candidate, review, record in retries:
             with self.subTest(retry=record['response_reference']):
                 self.assertEqual(api.record_response_review(self.source, candidate['candidate_reference'], review),
@@ -1255,15 +1313,15 @@ class CompletionAssessmentTests(unittest.TestCase):
             db.execute('DROP TRIGGER core_completion_responses_update')
             db.execute('UPDATE core_completion_responses SET lookup_key=? WHERE reference=?',
                        (legacy, original['response_reference']))
-        self._source_stop(text)
-        self._source_stop(text.strip(), issues=('response-assessment-required',))
+        self._compare_legacy_draft(text)
+        self.assertIsNone(self._compare_legacy_draft(text.strip())['response_reference'])
         changed = api.prepare_response_review(self.source, response_text=text.strip(), **options)
         rejected = self.response_review(changed)
         rejected['response']['verdict'] = 'unsupported'
         api.record_response_review(self.source, changed['candidate_reference'], rejected)
         self.assertEqual(api.record_response_review(self.source, receipt['candidate_reference'], review), original)
-        self._source_stop(text)
-        self._source_stop(text.strip(), issues=('response-unsupported',))
+        self._compare_legacy_draft(text)
+        self._compare_legacy_draft(text.strip(), issues=('response-unsupported',))
         with self.assertRaises(api.CompletionAssessmentError) as conflict:
             api.record_response_review(self.source, changed['candidate_reference'], self.response_review(changed))
         self.assertEqual(conflict.exception.reason, 'assessment-conflict')
@@ -1303,16 +1361,16 @@ class CompletionAssessmentTests(unittest.TestCase):
                 review['response']['verdict'] = 'supported' if supported else 'unsupported'
                 api.record_response_review(self.source, second['candidate_reference'], review)
                 expected = () if supported else ('response-unsupported',)
-                self._source_stop(body + '\n', issues=expected)
-                self._source_stop(body, issues=('response-assessment-required',))
+                self._compare_legacy_draft(body + '\n', issues=expected)
+                self.assertIsNone(self._compare_legacy_draft(body)['response_reference'])
                 self.fixture.event = self.fixture.intake('Report the same observation.')
                 self.fixture.record(self.fixture.candidate(units=('second',)))
-                self._source_stop(body, issues=('response-assessment-required',))
+                self.assertIsNone(self._compare_legacy_draft(body)['response_reference'])
                 repeated = api.prepare_response_review(self.source, response_text=body + '\n', source_paths=[],
                                                        reuse_candidate=second['candidate_reference'])
                 api.record_response_review(self.source, repeated['candidate_reference'], review)
                 # The other input's exact text cannot block this input's own line-ending substitution.
-                self._source_stop(body, issues=expected)
+                self._compare_legacy_draft(body, issues=expected)
 
     def test_direct_explanation_retry_preserves_unicode_whitespace_and_one_review(self):
         api = completion_assessment
@@ -1324,7 +1382,7 @@ class CompletionAssessmentTests(unittest.TestCase):
                 api.record_response_review(self.source, first['candidate_reference'], self.response_review(first))
                 retry = api.prepare_response_review(self.source, **options)
                 self.assertEqual(retry['candidate_reference'], first['candidate_reference'])
-                self._source_stop(text)
+                self._compare_legacy_draft(text)
 
     def test_field_padding_ends_at_the_proof_boundary_and_survives_internal_blank_lines(self):
         api = completion_assessment
@@ -1342,11 +1400,11 @@ class CompletionAssessmentTests(unittest.TestCase):
                 candidate = api.prepare_response_review(self.source, response_text=body,
                     source_paths=[str(self.observation)], verified_at=self.time)
                 api.record_response_review(self.source, candidate['candidate_reference'], self.response_review(candidate))
-                self._source_stop(body)
+                self._compare_legacy_draft(body)
                 if form == 'prose':
-                    self._source_stop(body.replace('prose  ', 'prose'), issues=('response-assessment-required',))
+                    self.assertIsNone(self._compare_legacy_draft(body.replace('prose  ', 'prose'))['response_reference'])
                 else:
-                    self._source_stop(body.replace('criterion: AC1\n', 'criterion: AC1  \n'))
+                    self._compare_legacy_draft(body.replace('criterion: AC1\n', 'criterion: AC1  \n'))
 
     def test_opposite_reviews_of_prose_line_endings_and_proof_field_padding(self):
         original = 'The footer is clear.\n\n' + self.proof()
@@ -1366,12 +1424,12 @@ class CompletionAssessmentTests(unittest.TestCase):
         receipt = api.prepare_response_review(self.source, response_text=body,
             source_paths=[str(self.observation)], verified_at=self.time)
         api.record_response_review(self.source, receipt['candidate_reference'], self.response_review(receipt))
-        self._source_stop(body)
+        self._compare_legacy_draft(body)
         with self.subTest(field='none'):
-            self._source_stop(body.replace('  none\n', '  none  \n'))
+            self._compare_legacy_draft(body.replace('  none\n', '  none  \n'))
         for token in ('code', 'item'):
             with self.subTest(token=token):
-                self._source_stop(body.replace(token + '  ', token), issues=('response-assessment-required',))
+                self.assertIsNone(self._compare_legacy_draft(body.replace(token + '  ', token))['response_reference'])
         self.assertEqual(self.stored_candidate(receipt)['proof'], proof)
 
     def test_legacy_proof_with_indented_code_is_still_bound_to_the_complete_answer(self):
@@ -1383,8 +1441,8 @@ class CompletionAssessmentTests(unittest.TestCase):
                 source_paths=[str(self.observation)], verified_at=self.time)
             api.record_response_review(self.source, receipt['candidate_reference'], self.response_review(receipt))
         self.assertEqual(self.stored_candidate(receipt)['proof'], body)
-        self._source_stop(body)
-        self._source_stop(body.rstrip(), issues=('response-assessment-required',))
+        self._compare_legacy_draft(body)
+        self.assertIsNone(self._compare_legacy_draft(body.rstrip())['response_reference'])
         self.assertEqual(api.lookup_current_response(self.source, body).candidate['proof_digest'], api.text_digest(body))
 
     def test_independent_verdicts_for_terminal_field_spaces_and_tabs(self):
@@ -1413,8 +1471,8 @@ class CompletionAssessmentTests(unittest.TestCase):
                     if (text == first) != supported:
                         review['response']['verdict'] = 'unsupported'
                     api.record_response_review(self.source, receipt['candidate_reference'], review)
-                    self._source_stop(delivered, issues=expected)
-                self._source_stop(other, issues=('response-unsupported',) if supported else ())
+                    self._compare_legacy_draft(delivered, issues=expected)
+                self._compare_legacy_draft(other, issues=('response-unsupported',) if supported else ())
                 if supported:
                     self.assertEqual(api.lookup_current_response(self.source, delivered).candidate['proof'], proof)
 

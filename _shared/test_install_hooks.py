@@ -579,7 +579,7 @@ class TestMessageLanguage(unittest.TestCase):
         self.assertIn("exclude raw prompts, conversation/tool output, system instructions and secrets", install_hooks.SESSION_INTENT_INTERNAL)
 
     def test_completion_reminder_delegates_evidence_review_and_preserves_original_time(self):
-        self.assertIn("Core authenticates", install_hooks.STOP_HOOK_INTERNAL)
+        self.assertIn("records the host-supplied reply", install_hooks.STOP_HOOK_INTERNAL)
         self.assertIn("follows verification-before-completion", install_hooks.STOP_HOOK_INTERNAL)
         self.assertIn("retains unchanged evidence at its original source and time", install_hooks.STOP_HOOK_INTERNAL)
         self.assertIn("Printed skill or trace fields do not establish evidence", install_hooks.STOP_HOOK_INTERNAL)
@@ -597,17 +597,11 @@ class TestMessageLanguage(unittest.TestCase):
             input_text=json.dumps({"last_assistant_message": WITHOUT_SELF_REPORT}),
             env={**os.environ, "CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, record_review=False)
         self.assertEqual(result.returncode, 0, msg=result.stderr)
-        observed = assert_stop_observation(self, json.loads(result.stdout),
-                                           issue='assessment-required', repair_target='completion_metadata')
-        self.assertNotIn('82 hours 40 minutes', observed['body_issue'])
-
-    def test_claude_stop_matches_the_supplied_answer_to_its_review(self):
-        result = _run_reviewed_stop_command(install_hooks.STOP_HOOK_COMMAND,
-            input_text=json.dumps({"last_assistant_message": WITHOUT_SELF_REPORT}))
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
         payload = json.loads(result.stdout)
         assert_stop_observation(self, payload)
-        self.assertTrue(payload['stop_notice']['response_reference'])
+        self.assertNotIn('82 hours 40 minutes', result.stdout)
+        self.assertIsNone(payload['stop_notice']['response_reference'])
+        self.assertTrue(payload['stop_notice']['reply_key'])
 
     def test_claude_stop_passes_closure_prose_without_a_control_block(self):
         result = _run_reviewed_stop_command(install_hooks.STOP_HOOK_COMMAND,

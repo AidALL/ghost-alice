@@ -14,16 +14,19 @@
 
 ## 검토·출력·계속 작업
 
-응답 모델의 두 판단과 Core의 인증은 [근거와 네이티브 표시](../../../architecture_ko.md#근거와-네이티브-표시)가 설명합니다. 검토 영수증은 상태와 참조를 반환하며 답변 본문을 반복하지 않습니다. 부정적인 검토나 누락된 선행 조건은 [검토 절차](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md)에 따라 미해결로 남습니다.
+[근거와 네이티브 표시](../../../architecture_ko.md#근거와-네이티브-표시)는 응답 모델의 자체 확인과 요청받은 실제 답변 검토를 구분합니다. Core는 검토자에게 판정 상태와 참조를 반환합니다. `reviewed`는 검토자가 개별 주장과 답변 전체를 지지했다는 뜻입니다. `unsupported`는 하나 이상의 판정이 해당 주장이나 답변을 뒷받침하지 못했다는 뜻입니다. 근거가 부족하거나 기록에 실패하면 검토자는 [검토 절차](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md)를 따릅니다.
 
 ```mermaid
-flowchart LR
-  M["응답 모델: 주장과 답변 전체 판단"] --> C["Core: 연결 인증"]
-  C -->|상태와 참조| M
-  M --> H["네이티브 호스트: 답변 표시"]
-  H -->|Stop 이벤트| S["Core Stop 스크립트"]
+flowchart TD
+  M["응답 모델이 주장과 답변 전체를 판단합니다"] -->|한 번 제출| H["호스트가 답변을 표시합니다"]
+  H -->|Stop 이벤트| S["Stop 처리기가 작업 선택과 보고 형식을 확인합니다"]
+  S -->|observation_id, 원문과 확인한 참조| L["원장이 호출별로 답변을 보관합니다"]
+  R["권한을 받은 검토 모델"] -->|reply_key| L
+  L -->|해당 키의 답변과 당시 작업 선택 및 검토 기록| R
+  R -->|주장별 판정과 답변 전체 판정| C["Core가 연결을 확인하고 판정을 기록합니다"]
+  C -->|상태와 참조| R
 ```
 
-인증·기록·기준의 판단은 별개의 결과입니다.
+검토자가 시험 실패를 정확히 보고한 답변을 지지할 수 있습니다. 시험에 실패한 기준은 여전히 미해결로 남습니다.
 
-네이티브 Stop의 실행은 [훅 호출](../../../architecture_ko.md#훅-호출)이 설명합니다. Stop 안내는 답변이 화면에 표시되었음을 입증하거나 누락된 판단을 생성하지 않습니다. 책임은 [세션 게이트 소유자 표](session-gate-matrix.md)를 참조해 주세요.
+네이티브 Stop의 실행은 [훅 호출](../../../architecture_ko.md#훅-호출)이 설명합니다. 안내는 작업 선택이나 형식의 문제, 미해결 기준과 선언된 후속 작업을 알립니다. 검토자는 `reply_key`로 판정을 조회합니다. Stop 기록만으로는 호스트가 답변을 표시했는지 입증할 수 없습니다. 책임은 [세션 게이트 소유자 표](session-gate-matrix.md)를 참조해 주세요.

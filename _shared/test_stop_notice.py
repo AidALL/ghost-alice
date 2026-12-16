@@ -116,19 +116,19 @@ class StopNoticeMessageTests(StopNoticeCase):
         self.assertEqual([item['code'] for item in completion['issues']], ['assessment-unavailable'])
         self.assertNotIn('no current response route is registered', completion['text'])
 
-    def test_losing_a_file_cannot_erase_or_reclassify_a_recorded_rejection(self):
+    def test_storage_failure_keeps_the_notice_and_cannot_issue_a_reply_key(self):
+        import ledger_access
         import stop_notice
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(HOME=tmp, USERPROFILE=tmp)
-            path = evidence.review_format_fixture(Path(tmp), 'codex', COMPLETE, env,
-                review_verdict='unsupported', claim_verdicts=['supported', 'unsupported'])
-            payload = dict(session_id='fixture-stop', last_assistant_message=COMPLETE)
-            original = stop_notice.build_stop_notice('codex', payload, env)
-            path.unlink()
-            missing = stop_notice.build_stop_notice('codex', payload, env)
-        self.assertEqual([item['code'] for item in original['issues']], ['response-unsupported'])
-        self.assertTrue(original['unsupported_claims'])
-        self.assertEqual(missing, original)
+            evidence.review_format_fixture(Path(tmp), 'codex', PARTIAL, env, record_review=False)
+            with patch.object(ledger_access.load_ledger(), 'record_reply_text', side_effect=OSError('disk full')):
+                message = stop_notice.build_stop_notice('codex',
+                    dict(session_id='fixture-stop', last_assistant_message=PARTIAL), env)
+        self.assertEqual(message['reply_error'], 'disk full')
+        self.assertNotIn('reply_key', message)
+        self.assertEqual(message['unresolved_criteria'][0]['criterion'], 'c2')
+        self.assertNotIn('disk full', message['text'])
 
     def test_no_record_and_unreadable_ledger_are_distinct_even_without_display_items(self):
         import stop_notice
@@ -156,7 +156,8 @@ class StopNoticeMessageTests(StopNoticeCase):
             hook = dict(session_id='fixture-stop', last_assistant_message=text)
             current = stop_notice.build_stop_notice('codex', dict(hook, turn_id='turn-22'), env)
             self.assertEqual(current['comparison_scope'], 'turn')
-            self.assertTrue(current['response_reference'])
+            self.assertTrue(current['reply_key'])
+            self.assertIsNone(current['response_reference'])
             self.assertTrue(current['remaining_work']['items'])
             for turn in ('turn-21', None):
                 with self.subTest(turn=turn):
@@ -167,7 +168,7 @@ class StopNoticeMessageTests(StopNoticeCase):
                     for field in ('input_event_id', 'registration_sequence', 'response_reference'):
                         self.assertIsNone(late[field])
 
-    def test_new_intake_leaves_the_rejection_on_the_question_the_model_answered(self):
+    def test_a_prior_draft_cannot_bind_a_turnless_stop_after_a_new_intake(self):
         import stop_notice
         import test_response_route as fixtures
         with tempfile.TemporaryDirectory() as tmp:
@@ -185,21 +186,17 @@ class StopNoticeMessageTests(StopNoticeCase):
             self.assertNotEqual(before['latest_input_event_id'], question)
             self.assertEqual(before['answered_input_event_id'], question)
             older = stop_notice.build_stop_notice('claude', hook, env)
-            self.assertEqual(older['input_event_id'], question)
-            self.assertEqual(older['comparison_scope'], 'input')
-            self.assertEqual(older['response_reference'], current['response_reference'])
-            self.assertTrue(older['text'].startswith('Ghost-ALICE Stop notice: '))
-            self.assertIn('earlier input', older['text'])
-            self.assertIn('turn unconfirmed', older['text'])
-            self.assertIn('the recorded review does not confirm support for the matching draft', older['text'])
-            self.assertNotIn('this answer', older['text'])
-            self.assertEqual([item['code'] for item in older['issues']], ['response-unsupported'])
-            for body in ('Different.', None):
-                other = stop_notice.build_stop_notice('claude', dict(hook, last_assistant_message=body), env)
-                self.assertEqual(other['state'], 'quiet')
-                self.assertIsNone(other['input_event_id'])
-                self.assertIsNone(other['response_reference'])
-                self.assertFalse(other['remaining_work']['declared'])
+            import completion_assessment as api
+            self.assertIsNone(older['input_event_id'])
+            self.assertFalse(older['remaining_work']['declared'])
+            self.assertIsNone(older['response_reference'])
+            unlinked = api.read_reply(env, older['reply_key'])
+            self.assertEqual(unlinked['text'], text)
+            self.assertIsNone(unlinked['route'])
+            self.assertEqual(fixtures.ledger.replies_for_input(**coords, input_event_id=question),
+                             [current['reply_key']])
+            with self.assertRaisesRegex(api.CompletionAssessmentError, 'selection'):
+                api.prepare_reply_review(env, older['reply_key'], source_paths=[], claim_spans=[(0, len(text))])
             self.assertEqual(fixtures.ledger.read_session_state(**coords), before)
 
     def test_missing_stop_text_never_opens_history_or_attaches_a_review(self):
@@ -276,30 +273,17 @@ class StopNoticeMessageTests(StopNoticeCase):
         self.assertEqual(stop_notice.native_session({"session_id": " "}), "")
         self.assertEqual(stop_notice.native_session({}), "")
 
-    def test_supported_completion_with_an_empty_declaration_is_quiet(self):
+    def test_a_well_formed_block_with_an_empty_declaration_is_quiet(self):
         payload = self.run_stop(COMPLETE)
         assert_stop_observation(self, payload)
         message = payload["stop_notice"]
         self.assertEqual(message["state"], "quiet")
         self.assertEqual(message["text"], "")
         self.assertEqual(message["control"], "completion-check")
-        self.assertEqual(message["claims"], {"reviewed": 2, "supported": 2})
+        self.assertIsNone(message["claims"])
         self.assertEqual(message["remaining_work"], dict(declared=True, control="active", items=[]))
         self.assertNotIn("systemMessage", payload)
         self.assertEqual(message["body_digest"], "sha256:" + hashlib.sha256(COMPLETE.encode()).hexdigest())
-
-    def test_unsupported_claim_is_named_with_its_criterion(self):
-        payload = self.run_stop(COMPLETE, claim_verdicts=["supported", "unsupported"])
-        message = payload["stop_notice"]
-        self.assertEqual(message["state"], "notice")
-        self.assertEqual(message["remaining_work"], dict(declared=True, control="active", items=[]))
-        self.assertEqual(payload["systemMessage"], message["text"])
-        self.assertEqual(message["unsupported_claims"], [{"criteria": ["c2"], "claim": "the report was checked"}])
-        self.assertEqual(self.lines(payload), [
-            "Ghost-ALICE Stop notice: the recorded review does not support 1 of 2 claims.",
-            "- Not supported (criterion c2): the report was checked",
-            "- The response model declared that no follow-up is needed in a later call.",
-        ])
 
     def test_partial_completion_on_an_undeclared_stored_route_still_lists_unresolved_criteria(self):
         import stop_notice
@@ -415,30 +399,19 @@ class StopNoticeMessageTests(StopNoticeCase):
             "- Issue: no current response route is registered for this answer",
         ])
 
-    def test_unsupported_whole_answer_is_an_issue(self):
-        payload = self.run_stop(COMPLETE, review_verdict="unsupported")
-        assert_stop_observation(self, payload, issue="response-unsupported")
-        self.assertIn("- Issue: the recorded review does not support this answer", self.lines(payload))
-
-    def test_a_claim_naming_two_criteria_counts_once(self):
-        two = COMPLETE.replace("  - claim: the report was checked\n    criterion: c2",
-                               "  - claim: the report was checked\n    criterion: c1, c2")
-        payload = self.run_stop(two, claim_verdicts=["supported", "unsupported", "unsupported"])
-        message = payload["stop_notice"]
-        self.assertEqual(message["claims"], {"reviewed": 2, "supported": 1})
-        self.assertEqual(message["unsupported_claims"], [{"criteria": ["c1", "c2"], "claim": "the report was checked"}])
-        self.assertIn("- Not supported (criteria c1, c2): the report was checked", self.lines(payload))
-
-    def test_a_completion_block_without_a_recorded_review_names_the_missing_review(self):
-        payload = self.run_stop(COMPLETE, record_review=False)
-        assert_stop_observation(self, payload, issue="assessment-required")
-        self.assertIn("- Issue: no recorded review covers the claims in the completion block", self.lines(payload))
-
-    def test_an_unsupported_whole_answer_still_names_its_unsupported_claims(self):
+    def test_a_rejected_draft_cannot_supply_claim_or_whole_answer_verdicts_at_stop(self):
         payload = self.run_stop(COMPLETE, review_verdict="unsupported", claim_verdicts=["supported", "unsupported"])
-        message = payload["stop_notice"]
-        self.assertEqual(message["claims"], {"reviewed": 2, "supported": 1})
-        self.assertEqual(message["unsupported_claims"], [{"criteria": ["c2"], "claim": "the report was checked"}])
+        assert_stop_observation(self, payload)
+        self.assertIsNone(payload['stop_notice']['claims'])
+        self.assertIsNone(payload['stop_notice']['response_reference'])
+        self.assertNotIn('systemMessage', payload)
+
+    def test_a_completion_block_is_delivered_without_requesting_a_second_copy(self):
+        payload = self.run_stop(COMPLETE, record_review=False)
+        assert_stop_observation(self, payload)
+        self.assertIsNone(payload['stop_notice']['response_reference'])
+        self.assertTrue(payload['stop_notice']['reply_key'])
+        self.assertNotIn('systemMessage', payload)
 
     def test_a_declaration_in_the_route_for_the_answered_input_is_still_shown_after_a_new_input(self):
         # The new input does not make the route stale; the route still answers the input the response model named.
@@ -458,13 +431,13 @@ class StopNoticeMessageTests(StopNoticeCase):
         issues = [dict(code="completion-format", repair_target="completion_metadata",
                        detail="Write verdict: pass or verdict: fail on its own line."),
                   dict(code="route-unavailable", repair_target="response_route",
-                       detail="route-unavailable: A recorded review binds this input but not this exact answer. The response model follows it."),
+                       detail="route-unavailable: Register the work selection."),
                   dict(code="owner-mismatch", repair_target="completion_metadata", detail="owner-mismatch: Exact native owner is required")]
         message = dict(claims=None, unsupported_claims=[], issues=issues, unresolved_criteria=[], remaining_work=dict(declared=False))
         self.assertEqual(stop_notice.render(message).splitlines(), [
             "Ghost-ALICE Stop notice: 3 issues found while checking this answer.",
             "- Issue: the completion block is missing or malformed",
-            "- Issue: the response model's recorded response review covers this input but not this exact answer",
+            "- Issue: no current response route is registered for this answer",
             "- Issue: Core code could not check this answer (owner-mismatch)",
         ])
 
@@ -492,15 +465,14 @@ class StopNoticeFileTests(StopNoticeCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             notice = root / "session" / "stop-notice.json"
-            payload = self.stop(COMPLETE, root, claim_verdicts=["supported", "unsupported"], notice_file=notice)
+            payload = self.stop(PARTIAL, root, notice_file=notice)
             self.assertEqual(json.loads(notice.read_text(encoding="utf-8")), payload["stop_notice"])
 
-    def test_the_same_stop_reuses_the_recorded_message(self):
+    def test_identical_text_in_one_turn_does_not_prove_a_repeated_delivery(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             notice = root / "stop-notice.json"
             first = self.stop(COMPLETE, root, notice_file=notice)
-            written = notice.stat().st_mtime_ns
             env = {key: value for key, value in os.environ.items()
                    if not key.startswith("GHOST_ALICE_") and key not in {"CODEX_THREAD_ID", "CLAUDE_CODE_ENTRYPOINT"}}
             env.update(GHOST_ALICE_CORE_ROOT=str(HOOK.parent.parent), GHOST_ALICE_SESSION_INTENT_ROOT=str(root / "ledger"),
@@ -509,8 +481,11 @@ class StopNoticeFileTests(StopNoticeCase):
             again = json.loads(subprocess.run([sys.executable, "-B", str(HOOK), "--platform", "codex"],
                 input=json.dumps({"session_id": "fixture-stop", "turn_id": "first-turn", "last_assistant_message": COMPLETE}),
                 text=True, capture_output=True, check=True, env=env).stdout)
-            self.assertEqual(notice.stat().st_mtime_ns, written)
-            self.assertEqual(again["stop_notice"], first["stop_notice"])
+            self.assertEqual(json.loads(notice.read_text(encoding="utf-8")), again["stop_notice"])
+            a, b = first['stop_notice'], again['stop_notice']
+            self.assertEqual(a['input_event_id'], b['input_event_id'])
+            self.assertEqual(a['body_digest'], b['body_digest'])
+            self.assertNotEqual(a['reply_key'], b['reply_key'])
 
     def test_another_answer_replaces_the_recorded_message(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -564,7 +539,7 @@ class StopNoticeFileTests(StopNoticeCase):
             root = Path(temporary)
             blocker = root / "not-a-folder"
             blocker.write_text("x", encoding="utf-8")
-            payload = self.stop(COMPLETE, root, claim_verdicts=["supported", "unsupported"],
+            payload = self.stop(PARTIAL, root,
                                 notice_file=blocker / "stop-notice.json")
             self.assertEqual(payload["systemMessage"], payload["stop_notice"]["text"])
             self.assertTrue(payload["stop_notice"]["file_error"])

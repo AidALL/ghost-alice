@@ -56,8 +56,10 @@
 | [boundary-contract/](https://github.com/AidALL/ghost-alice/tree/main/boundary-contract) | 응답 모델이 작업 범위 선언을 작성하는 절차입니다. 인간 사용자의 지시가 정한 목적, 그 지시가 허가한 작업 안에서 응답 모델이 선언한 허용 대상과 행동·단계·자원 한도, 인간 사용자가 금지했거나 프로젝트 지침이 금지했거나 응답 모델이 스스로 정한 더 좁은 한도로 제외한 금지 대상과 행동, 완료 조건·중지 조건을 기록합니다 |
 | [coding-convention/](https://github.com/AidALL/ghost-alice/tree/main/coding-convention) | 개발 작업 절차를 제공하는 스킬 모음 |
 | [skill-catalog/](https://github.com/AidALL/ghost-alice/tree/main/skill-catalog) | 각 `SKILL.md` 머리말에서 생성한 스킬 카탈로그 `skills.json`과 그 스키마 `schema.json`, 애드온 매니페스트 스키마 `addon-schema.json` |
-| [_shared/native_completion.py](https://github.com/AidALL/ghost-alice/blob/main/_shared/native_completion.py) | Stop 스크립트가 호출하는 Core의 단일 평가 |
-| [_shared/stop_notice.py](https://github.com/AidALL/ghost-alice/blob/main/_shared/stop_notice.py) | Core Stop 스크립트가 호출마다 `stop_notice` 한 건을 만들고 같은 결과에서 호스트용 안내 글을 생성합니다. 훅 실행기는 스크립트 출력과 호스트용 출력을 기존 훅 로그 한 행에 함께 기록합니다. |
+| [_shared/stop_notice.py](https://github.com/AidALL/ghost-alice/blob/main/_shared/stop_notice.py) | Stop 처리기는 호출마다 `observation_id`를 부여하고 전달받은 답변을 한 번 추출해 대조 함수와 원장 기록 함수를 각각 호출합니다. 훅 실행기는 처리 결과인 `stop_notice`와 호스트용 출력을 같은 로그 행에 기록합니다. |
+| [_shared/native_completion.py](https://github.com/AidALL/ghost-alice/blob/main/_shared/native_completion.py) | `assess_stop`은 입력과 작업 선택을 읽고 보고 형식을 확인합니다. 확인한 문제와 선언된 후속 작업을 반환합니다. |
+| [session-intent-analyzer/scripts/session_intent_ledger.py](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/scripts/session_intent_ledger.py) | 원장 기록 함수는 호출별로 답변과 확인된 연결을 보관합니다. 조회 함수는 해당 호스트와 세션에서 `reply_key`로 답변을 찾습니다. |
+| [_shared/completion_assessment.py](https://github.com/AidALL/ghost-alice/blob/main/_shared/completion_assessment.py) | Core는 지정한 답변과 그 검토 기록을 조회합니다. 주장별 참조를 준비하고 검토자의 판정을 그 답변과 당시 작업 선택에 연결합니다. |
 
 ## 공식 문서와 정책
 

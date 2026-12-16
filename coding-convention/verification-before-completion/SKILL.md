@@ -7,18 +7,20 @@ compatibility:
 
 # Verification Before Completion
 
-A delegate reviews its assigned evidence and returns the result to its parent. The response model applies task-router to select the work and reviews the answer before sending it. The host displays it.
+A delegate checks its assigned evidence and returns the result to its parent. The response model applies task-router to select the work and verifies the result before reporting it.
 
 The response model decides [what to record](#what-to-record) before it [selects evidence for the first execution](#retain-evidence-on-first-execution). It also applies this skill before a new completion, fix, success, verified-status or material recommendation claim and before rereading an artifact to support a claim. A printed success label, another agent's report or a completion or partial completion block is not proof.
 
 ## What to record
 
-The response model identifies each result the human user or project instructions require. Recording or reporting work alone requires neither a completion block nor a recorded review of the chat answer.
+The response model applies each requirement the human user or project specifies. A reporting format alone requires no recorded review of the chat answer.
 
-- Work result or review of a separate deliverable. Record the findings, evidence and limits where requested. Cite an existing entry there if it already contains those details for the requested run or revision. Otherwise update the record. Keep review notes distinct from the content reviewed.
-- Evidence for the reader. Report criteria, observations, verdicts and limits once in the requested form. A table of results alone is an ordinary answer.
-- Outgoing chat answer. If the instructions require a recorded review of the final chat text, the model uses Core to record its judgments. For a text review alone, use the explanation procedure without a completion block.
-- Completion or partial completion block. Include a [block](#completion-check-format) only when the human user or applicable project instructions require one. The model records its review of the whole answer, including that block. If the block covers all requirements, submit it alone. Include other required content, such as key changes, without repeating the findings. Neither prose nor a quoted example satisfies a required block.
+| Requested result | Action |
+| --- | --- |
+| Results, evidence or a report | The response model reports the findings and limits once in the requested form. It includes a [completion or partial completion block](#completion-check-format) only when required. |
+| Review of a separate deliverable | The reviewer checks the requested revision against its sources and records the findings where requested. It cites an existing review there if it covers the same revision, evidence and requirements. |
+| Recorded review of a chat answer | For an upcoming answer the response model [arranges the review before delivery](references/response-review.md#before-delivery). For a delivered answer the authorized reviewer [records its judgments on that reply](references/response-review.md#prepare-and-record-the-response-review). |
+| Approval of the exact wording before display | The response model first checks that the host can withhold the text and send the approved version unchanged. If so, it obtains the required approval before release. Otherwise it explains the limitation and withholds the text. A later review cannot supply prior approval. |
 
 Quote examples as inline code or inside a closed code fence. If uncertainty about the record or its destination changes the next action, follow the common contract's Session Intent question rule.
 
@@ -52,12 +54,11 @@ Systematic-debugging defines [incident accounting and continuation](../systemati
 
 For a status question, identify the work the user means. If the supplied context lacks the outcome, follow the input or work reference to the original result. If only a prior answer remains, attribute its report to that answer. A claim about the current state needs evidence that still applies.
 
-In either path the response model checks each claim against its acceptance criterion and actual evidence, then judges the whole answer against the human user's objective and constraints. It reports failures, unresolved criteria and limits in the requested form. A failed test supports an accurate report of failure. An unrun test remains unverified.
+Before delivery the response model checks each claim against its acceptance criterion and actual evidence, then judges the whole answer against the human user's objective and constraints. It reports failures, unresolved criteria and limits in the requested form. A failed test supports an accurate report of failure. An unrun test remains unverified.
 
 The response model checks statements about follow-up against its current decision under session-intent-analyzer's `references/ledger-schema.md`, section Core Response Projection. If the decision changes, follow task-router.
 
-- Recorded response review. When [What to record](#what-to-record) requires one, follow [Prepare and record the response review](references/response-review.md#prepare-and-record-the-response-review) and [Deliver](references/response-review.md#deliver). This includes every answer submitted with a completion or partial completion block.
-- Ordinary answer. The model sends the answer once through the host's final answer channel without response review files, review calls or completion blocks. If the user requested only a path, return just that path after recording the requested findings. Report any failure to record them. A quiet Stop supplies no evidence of success.
+The response model sends the answer once through the host's final answer channel. If the user requested only a path, the model returns just that path after recording the requested findings. It reports any failure to record them. For the host's separate Stop notice, see [Deliver](references/response-review.md#deliver).
 
 ## Retain evidence on first execution
 
@@ -65,11 +66,9 @@ When later work needs an original result, the response model preserves the resul
 
 The response model never reruns an action solely to capture or register its result. A storage failure alone does not invalidate an observation. If the original result is lost or incomplete, the model states the gap and applies [verify-or-reuse](references/verify-or-reuse.md) to the affected observation.
 
-To record proof, follow the review reference's [Proof bytes and time](references/response-review.md#proof-bytes-and-time).
-
 ## Completion-Check Format
 
-For a required block, use the [block format and examples](references/response-review.md#completion-blocks). List all `acceptance-criteria` and connect each claim to its criterion, evidence and verdict in `claim-evidence-map`. Use `[completion-check]` with `unverified: none` or `[partial-check]` with a reason for each unresolved criterion in `unverified`.
+For a required block, use the [block format and examples](references/response-review.md#completion-blocks). List all `acceptance-criteria` and connect each claim to its criterion, evidence and verdict in `claim-evidence-map`. Use `[completion-check]` with `unverified: none` or `[partial-check]` with a reason for each unresolved criterion in `unverified`. Add other requested content only when the block does not cover it. A quoted example cannot satisfy a required block.
 
 ## Verified Flaw Propagation
 

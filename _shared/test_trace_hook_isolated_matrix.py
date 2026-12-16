@@ -20,7 +20,6 @@ import tempfile
 import unittest
 
 from stop_hook_testing import review_format_fixture
-import completion_check_validator as proof_validator
 from pathlib import Path
 
 
@@ -97,7 +96,7 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
         return result
 
     def stop(self, platform, text, *, profile="dynamic", host=None,
-             direct_key="last_assistant_message", extra=None, purpose=None):
+             direct_key="last_assistant_message", extra=None):
         env = {**self.env, "GHOST_ALICE_AGENT_VISIBILITY": profile}
         if host is not None:
             env["CLAUDE_CODE_ENTRYPOINT"] = host
@@ -107,7 +106,7 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
         turn = "matrix-turn" if platform == "codex" else None
         if turn:
             payload["turn_id"] = turn
-        self.bind_review(platform, text, env, purpose=purpose, link_key=turn)
+        self.register_selection(platform, env, link_key=turn)
         observed = json.loads(self.run_process([sys.executable, "-B", str(self.shared / "claude_stop_verification_hook.py"),
                                                "--platform", platform], payload, env=env).stdout)
         self.assertEqual(observed['stop_notice']['body_digest'],
@@ -137,46 +136,14 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
         self.assertEqual(payload['stop_notice']['issues'][0]['repair_target'], 'completion_metadata')
         self.assertNotIn('reason', payload)
 
-    def bind_review(self, platform, text, env, *, purpose=None, session='fixture-stop', ledger_root=None,
+    def register_selection(self, platform, env, *, session='fixture-stop', ledger_root=None,
                     link_key=None):
-        """Authenticate synthetic protocol observations; submit defects separately."""
-        root = self.home / ('review-' + str(self.counter))
+        """Prepare only the input and work selection. The host supplies the first answer."""
+        root = self.home / ('selection-' + str(self.counter))
         root.mkdir(exist_ok=True)
-        marked = '[completion-check]' in text.lower() or '[partial-check]' in text.lower()
-        reviewed = text if marked and proof_validator.validate_completion_text(
-            text, require_completion_check=True) is None else valid_text()
-        review_root = ledger_root or root / 'ledger'
-        review_format_fixture(root, platform, reviewed, env,
-            session_id=session, ledger_root=review_root, core_root=self.source,
+        review_format_fixture(root, platform, valid_text(), env, record_review=False,
+            session_id=session, ledger_root=ledger_root or root / 'ledger', core_root=self.source,
             input_text=REQUEST, link_key=link_key)
-        if marked and purpose != 'completion':
-            return
-        import test_response_route as fixtures
-        import completion_assessment as review
-        coords = dict(root=review_root, platform=platform, session_id=session)
-        state = fixtures.ledger.read_session_state(**coords)
-        route = fixtures.ResponseRouteTests.candidate()
-        if purpose == 'completion':
-            route['work_units'][0]['owner'] = dict(platform=platform, session_id=session)
-            route['selected_criteria'][0]['criterion_id'] = 'calculation'
-            fixtures.ledger.record_response_route(**coords, expected_input_event_id=state['latest_input_event_id'],
-                expected_revision=state['ledger_revision'], candidate=route, boundary_ref='synthetic-protocol')
-            return
-        route.update(work_units=[], selected_work_unit_ids=[], selected_criteria=[])
-        fixtures.ledger.record_response_route(**coords, expected_input_event_id=state['latest_input_event_id'],
-            expected_revision=state['ledger_revision'], candidate=route, boundary_ref='synthetic-protocol')
-        observation = root / 'explanation.txt'
-        observation.write_text(text)
-        candidate = review.prepare_response_review(env, response_text=text,
-            source_paths=[str(observation)], claim_statements=[text])
-        source_ids = [candidate['sources'][0]['source_id']]
-        review.record_response_review(env, candidate['candidate_reference'], dict(
-            claims=[dict(binding_id=b['binding_id'], source_ids=source_ids, verdict='supported',
-                rationale='This synthetic observation isolates delivery protocol from semantic review.')
-                for b in candidate['bindings']],
-            response=dict(binding_id=candidate['response_binding']['binding_id'], source_ids=source_ids,
-                verdict='supported', rationale='The complete synthetic explanation matches its declared purpose.')))
-
 
     @contextlib.contextmanager
     def installed(self, platform, profile):
@@ -293,7 +260,7 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
             else:
                 text = text.replace("verdict: pass", "verdict: pass.")
             with self.subTest(platform=platform, profile=profile, host=host, defect=defect):
-                self.assert_diagnostic(self.stop(platform, text, profile=profile, host=host, purpose="completion"))
+                self.assert_diagnostic(self.stop(platform, text, profile=profile, host=host))
 
     def test_repeated_metadata_defect_does_not_request_answer_retry(self):
         for platform, profile in itertools.product(PLATFORMS, PROFILES):
@@ -334,7 +301,7 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
                     self.assert_audit_surface(self.installed_hook(hooks, event, "io-trace", payload, env), profile)
                 good = valid_text()
                 turn = "lifecycle-turn" if platform == "codex" else None
-                self.bind_review(platform, good, env, session=session, ledger_root=self.ledger_root, link_key=turn)
+                self.register_selection(platform, env, session=session, ledger_root=self.ledger_root, link_key=turn)
                 payload = dict(session_id=session, hook_event_name="Stop", last_assistant_message=good, turn_id=turn)
                 self.assert_allow(json.loads(self.installed_hook(hooks, "Stop", "completion", payload, env).stdout))
                 rows = self.strict_rows(home, platform, session)
@@ -364,7 +331,7 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
                 good = valid_text()
                 bad = good.replace("    evidence: synthetic calculation subprocess exited 0\n", "")
                 turn = "completion-turn" if platform == "codex" else None
-                self.bind_review(platform, good, env, session=session, ledger_root=self.ledger_root, link_key=turn)
+                self.register_selection(platform, env, session=session, ledger_root=self.ledger_root, link_key=turn)
                 scenarios = ((True, good), (False, bad), (True, None))
                 for quiet, expected in scenarios:
                     with self.subTest(platform=platform, profile=profile, answer=expected):
@@ -378,8 +345,15 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
                             self.assertEqual(set(envelope), {"continue"})
                         observed = json.loads(self.strict_rows(home, platform, session)[-1]['stdout'])
                         (self.assert_allow if quiet else self.assert_unaccepted)(observed)
-                        self.assertEqual(observed['stop_notice']['body_digest'],
+                        notice = observed['stop_notice']
+                        self.assertEqual(notice['body_digest'],
                                          'sha256:' + hashlib.sha256(expected.encode()).hexdigest() if expected else None)
+                        self.assertEqual('reply_key' in notice, expected is not None)
+                        if expected is not None:
+                            import completion_assessment
+                            reply = completion_assessment.read_reply(env, notice['reply_key'])
+                            self.assertEqual(reply['text'], expected)
+                            self.assertEqual(reply['review_status'], 'unreviewed')
                 rows = self.strict_rows(home, platform, session)
                 self.assertEqual(len(rows), len(scenarios))
                 self.assertTrue(all(row["hook_id"] == "completion" and row["event"] == "Stop" for row in rows))

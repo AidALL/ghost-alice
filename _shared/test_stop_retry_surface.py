@@ -36,17 +36,13 @@ class StopRetrySurfaceTests(unittest.TestCase):
                 payload = run_reviewed_stop(message=historical, platform=platform, record_review=False)
                 assert_stop_observation(self, payload)
 
-    def test_partial_withdrawal_requires_review_and_cannot_supply_false_pass(self):
+    def test_retraction_in_prose_cannot_supply_a_verdict(self):
         partial = ("앞선 [completion-check]의 최종화 형식을 철회합니다. 상태는 부분 완료입니다. "
                    "일반 DBCS 자동 교정과 명시된 미검증 항목이 남아 있으며, 기존 검증 근거·시각·결론은 유지합니다. "
                    "추가 검증은 실행하지 않았습니다.")
-        payload = run_reviewed_stop(message=partial, platform="codex", record_review=False)
+        payload = run_reviewed_stop(message=partial, platform="codex", review_verdict="unsupported")
         assert_stop_observation(self, payload)
-        payload = run_reviewed_stop(message=partial, platform="codex")
-        assert_stop_observation(self, payload)
-        payload = run_reviewed_stop(message=partial + " 수정은 완료했습니다.", platform="codex",
-                                    review_verdict="unsupported")
-        assert_stop_observation(self, payload, issue="response-unsupported:")
+        self.assertIsNone(payload['stop_notice']['response_reference'])
 
     def test_metadata_repair_reports_each_format_defect_once(self):
         malformed = "[completion-check]\n- claim-evidence-map:\n  - claim: report verified\n    verdict: pass (9 checks)\n- unverified:\n  - pending evidence\n"

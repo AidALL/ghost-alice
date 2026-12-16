@@ -62,24 +62,24 @@ class StopNoticeHandoffTests(unittest.TestCase):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp)
                 env = {}
-                source = evidence.review_format_fixture(home, platform, ANSWER, env, session_id=SESSION)
+                evidence.review_format_fixture(home, platform, ANSWER, env, session_id=SESSION)
                 first = self.core(home, platform, ledger=env)
-                source.write_bytes(b'changed')
                 second = self.core(home, platform, ledger=env)
                 third = self.core(home, platform, ledger=env, answer=ANSWER + ' New claim.')
                 observations = self.observations(home, platform)
                 self.assertEqual([host for _, host in observations], [first, second, third])
                 records = [notice for notice, _ in observations]
-                self.assertEqual([m['state'] for m in records], ['quiet', 'quiet', 'notice'])
+                self.assertEqual([m['state'] for m in records], ['quiet', 'quiet', 'quiet'])
                 self.assertEqual({m['body_digest'] for m in records[:2]}, {'sha256:' + hashlib.sha256(ANSWER.encode()).hexdigest()})
-                for field in ('input_event_id', 'registration_sequence', 'response_reference'):
+                for field in ('input_event_id', 'registration_sequence'):
                     self.assertTrue(records[0][field])
                     self.assertEqual({m[field] for m in records[:2]}, {records[0][field]})
                 self.assertEqual(len({m['observation_id'] for m in records}), 3)
                 self.assertNotIn('systemMessage', first)
                 self.assertEqual(first, second)
-                self.assertEqual(records[2]['issues'][0]['code'], 'response-assessment-required')
-                self.assertEqual(records[2]['text'], third['systemMessage'])
+                self.assertTrue(all(m['response_reference'] is None for m in records))
+                self.assertEqual(len({m['reply_key'] for m in records}), 3)
+                self.assertNotIn('systemMessage', third)
                 for _, host in observations:
                     self.assertTrue(host['continue'])
                     self.assertLessEqual(host.keys(), {'continue', 'systemMessage'})

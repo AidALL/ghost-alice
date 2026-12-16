@@ -1,5 +1,6 @@
 """Operating model responsibilities and the procedures that own their detail."""
 from pathlib import Path
+import re
 import sys
 import unittest
 
@@ -9,6 +10,36 @@ from global_rule_blocks import platform_contract_text
 
 
 class OperatingRuleContractTest(unittest.TestCase):
+    def test_stop_diagrams_separate_the_reply_writer_from_the_read_only_check(self):
+        for page in ('architecture.md', 'architecture_ko.md'):
+            with self.subTest(page=page):
+                text = (ROOT / page).read_text(encoding='utf-8')
+                calls = {}
+                for sender, recipient, operation in re.findall(
+                        r'^\s*(\w+)->>(\w+):.*?\b(assess_stop|record_reply_text)\b', text, re.MULTILINE):
+                    calls[operation] = (sender, recipient)
+                self.assertEqual(set(calls), {'assess_stop', 'record_reply_text'})
+                handler, checker = calls['assess_stop']
+                writer_caller, ledger = calls['record_reply_text']
+                self.assertEqual(writer_caller, handler)
+                self.assertNotEqual(checker, ledger)
+                self.assertRegex(text, r'(?a)record_reply_text[^\n]+\bobservation_id\b')
+                self.assertIn('`reply_key`', text)
+                self.assertIn('response-review.md#prepare-and-record-the-response-review', text)
+
+    def test_stop_example_reports_the_unresolved_criterion_without_judging_the_reply(self):
+        from stop_notice import render
+
+        message = dict(comparison_scope='turn', issues=[], unsupported_claims=[],
+                       unresolved_criteria=[dict(criterion='c2', reason='The original test result is missing.')],
+                       remaining_work=dict(declared=True, items=[]))
+        expected = render(message)
+        for page in ('architecture.md', 'architecture_ko.md'):
+            with self.subTest(page=page):
+                text = (ROOT / page).read_text(encoding='utf-8')
+                examples = re.findall(r'```text\n(Ghost-ALICE Stop notice:.*?)\n```', text, re.DOTALL)
+                self.assertIn(expected, examples)
+
     def test_direct_answers_and_clarifications_preserve_authority_and_avoid_governance_work(self):
         common = (ROOT / 'platforms/common-governance.md').read_text()
         intent = common.split('## Session Intent\n', 1)[1].split('\n## ', 1)[0]
