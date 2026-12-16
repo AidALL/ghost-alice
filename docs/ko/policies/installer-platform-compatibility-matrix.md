@@ -2,6 +2,8 @@
 
 [🇺🇸 English](../../policies/installer-platform-compatibility-matrix.md) | [🇰🇷 한국어](./installer-platform-compatibility-matrix.md)
 
+[문서 목록](../README.md)
+
 이 문서는 Ghost-ALICE 인스톨러의 호환성 테스트 계약입니다. 각 행은 요구 동작을 기술하고, 그 동작을 검증하는 테스트나 검증 절차를 지정합니다. 책임과 반환 경로는 [Core 아키텍처](../../../architecture_ko.md)가 설명합니다.
 
 ## 목차
@@ -67,7 +69,7 @@ SessionStart 훅의 병합 대기 알림이 뜻하는 것과, 응답 모델이 �
 
 ### completion-reminder
 
-Core 코드의 Stop 스크립트는 [훅 호출](../../../architecture_ko.md#훅-호출)이, Core가 인증하는 두 판단은 [근거와 네이티브 표시](../../../architecture_ko.md#근거와-네이티브-표시)가 설명합니다.
+Core 코드의 Stop 스크립트는 [훅 호출](../../../architecture_ko.md#훅-호출)이, 제출 전 확인은 [근거와 네이티브 표시](../../../architecture_ko.md#근거와-네이티브-표시)가 설명합니다. 제출 후 누가 어떤 판정을 기록하는지는 [답변 검토 안내](../reference/reply-review.md)를 참고하세요.
 
 훅 실행기는 실행하는 모든 훅의 JSON 출력에서 차단·정지·권한 결정 제어를 제거하고 차단·정지·거부·사용자 확인 요청을 `systemMessage`로 알리며, 훅의 종료 코드 2를 차단하지 않는 종료 코드 1로 변환합니다. 훅 로그는 원래 종료 코드를 보존합니다. [Verification-before-completion](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/SKILL.md)은 주장 범위와 완료 확인 블록의 형식을 정합니다. [검토 참조](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md)는 기록 복구와 전달을, [출력 의미](tool-output-semantics.md#검토출력계속-작업)는 반환 상태를 정의합니다. 인스톨러 테스트는 등록된 훅 항목과 플랫폼 연결을 확인할 뿐 모델 판단이 참인지 검증하지 않습니다.
 

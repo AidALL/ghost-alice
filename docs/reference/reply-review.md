@@ -1,8 +1,10 @@
 # Reply delivery and review
 
-[English](./reply-review.md) | [한국어](../ko/reference/reply-review.md) · [Architecture](../../architecture.md#evidence-and-native-delivery)
+[🇺🇸 English](./reply-review.md) | [🇰🇷 한국어](../ko/reference/reply-review.md)
 
-The response model submits one final answer to the host. The host displays it to the user and sends the same text to Core in the Stop event. When a review is required, the reviewer retrieves the stored reply by key. The response model writes the answer only once.
+[Documentation](../README.md) · [Architecture](../../architecture.md#evidence-and-native-delivery) · [Session rules](../policies/session-gate-matrix.md) · [Review status](../policies/tool-output-semantics.md)
+
+The response model submits its final answer to the host once. The host displays the answer. When the host includes the answer in a Stop event, Core receives that same text. An authorized reviewer can retrieve the stored reply by key when a review is required.
 
 ## Which input does Core link to the reply?
 
@@ -37,7 +39,7 @@ sequenceDiagram
 
 The Stop handler reports issues such as a malformed completion block, unresolved criteria and declared follow-up work. The hook runner forwards the notice to the host when display is permitted. The notice neither changes the answer nor requests a rewrite. Silence does not establish that the answer is correct.
 
-The [Stop handler](../../_shared/stop_notice.py) calls [`assess_stop`](../../_shared/native_completion.py) to check the input and report format. Its `build_stop_notice` function asks [`record_reply_text`](../../session-intent-analyzer/scripts/session_intent_ledger.py) to store the reply.
+The [Stop handler](https://github.com/AidALL/ghost-alice/blob/main/_shared/stop_notice.py) calls [`assess_stop`](https://github.com/AidALL/ghost-alice/blob/main/_shared/native_completion.py) to check the input and report format. Its `build_stop_notice` function asks [`record_reply_text`](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/scripts/session_intent_ledger.py) to store the reply.
 
 ## How does the reviewer select and judge a reply?
 
@@ -73,4 +75,4 @@ For a new review, the reviewer identifies claims by character ranges in prose or
 
 Before recording new support, Core checks the cited files' byte lengths and digests against the references recorded during preparation. The reviewer decides whether the evidence supports the claims. Later file deletion leaves recorded judgments intact. On lookup, Core returns `conflict` as the combined status if the recorded judgments both support and reject the same claim or the same reply as a whole. Judgments never carry over to a different reply key.
 
-The [review code](../../_shared/completion_assessment.py) separates lookup (`read_reply`), preparation (`prepare_reply_review`) and recording (`record_response_review`). See the [response review procedure](../../coding-convention/verification-before-completion/references/response-review.md#prepare-and-record-the-response-review) for permissions and commands.
+The [review code](https://github.com/AidALL/ghost-alice/blob/main/_shared/completion_assessment.py) separates lookup (`read_reply`), preparation (`prepare_reply_review`) and recording (`record_response_review`). See the [response review procedure](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md#prepare-and-record-the-response-review) for permissions and commands.

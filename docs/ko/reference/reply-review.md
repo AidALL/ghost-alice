@@ -1,8 +1,10 @@
 # 답변 제출과 사후 검토
 
-[English](../../reference/reply-review.md) | [한국어](./reply-review.md) · [전체 구조](../../../architecture_ko.md#근거와-네이티브-표시)
+[🇺🇸 English](../../reference/reply-review.md) | [🇰🇷 한국어](./reply-review.md)
 
-응답 모델은 최종 답변을 호스트에 한 번 제출합니다. 호스트는 그 답변을 사용자에게 표시하고 같은 본문을 Stop 이벤트로 Core에 전달합니다. 검토가 필요할 때 검토 모델은 원장에 저장된 답변을 키로 조회합니다. 응답 모델이 검토용 답변을 따로 작성할 필요가 없습니다.
+[문서 목록](../README.md) · [전체 구조](../../../architecture_ko.md#근거와-네이티브-표시) · [세션 규칙](../policies/session-gate-matrix.md) · [판정 상태](../policies/tool-output-semantics.md)
+
+응답 모델은 최종 답변을 호스트에 한 번 제출합니다. 호스트는 답변을 표시하고, Stop 이벤트에 답변을 포함할 때 Core에 같은 본문을 전달합니다. 사후 검토가 필요하면 검토 권한을 받은 모델이 저장된 답변을 키로 조회합니다.
 
 ## Core는 답변을 어떤 입력에 연결하나요?
 
@@ -37,7 +39,7 @@ sequenceDiagram
 
 Stop 처리기는 완료 보고의 형식 오류, 미해결 기준, 선언된 후속 작업 등을 안내합니다. 훅 실행기는 표시가 허용된 안내를 호스트에 전달합니다. 이 안내는 답변을 바꾸거나 재작성을 요청하지 않습니다. 안내가 없어도 답변 내용의 정확성을 보증하지 않습니다.
 
-[Stop 처리기](../../../_shared/stop_notice.py)의 `build_stop_notice`는 [`assess_stop`](../../../_shared/native_completion.py)으로 입력과 보고 형식을 확인하고 [`record_reply_text`](../../../session-intent-analyzer/scripts/session_intent_ledger.py)에 저장을 요청합니다.
+[Stop 처리기](https://github.com/AidALL/ghost-alice/blob/main/_shared/stop_notice.py)의 `build_stop_notice`는 [`assess_stop`](https://github.com/AidALL/ghost-alice/blob/main/_shared/native_completion.py)으로 입력과 보고 형식을 확인하고 [`record_reply_text`](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/scripts/session_intent_ledger.py)에 저장을 요청합니다.
 
 ## 검토 모델은 어떤 답변을 어떻게 판정하나요?
 
@@ -73,4 +75,4 @@ sequenceDiagram
 
 Core는 새 지지 판정을 기록할 때 인용한 파일의 바이트 길이와 지문을 검토 준비 시점의 기록과 대조합니다. 근거가 주장을 뒷받침하는지는 검토 모델이 판단합니다. 나중에 파일을 삭제해도 기록한 판정은 남습니다. 한 답변에서 같은 주장에 대한 판정이나 답변 전체에 대한 판정이 지지와 기각으로 갈리면 Core는 조회 시 종합 상태로 `conflict`를 반환합니다. 다른 키의 답변에는 판정을 옮기지 않습니다.
 
-[검토 코드](../../../_shared/completion_assessment.py)의 `read_reply`, `prepare_reply_review`, `record_response_review`가 각각 조회, 준비, 기록을 맡습니다. 권한과 명령은 [답변 검토 절차](../../../coding-convention/verification-before-completion/references/response-review.md#prepare-and-record-the-response-review)에서 확인할 수 있습니다.
+[검토 코드](https://github.com/AidALL/ghost-alice/blob/main/_shared/completion_assessment.py)의 `read_reply`, `prepare_reply_review`, `record_response_review`가 각각 조회, 준비, 기록을 맡습니다. 권한과 명령은 [답변 검토 절차](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md#prepare-and-record-the-response-review)에서 확인할 수 있습니다.

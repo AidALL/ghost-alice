@@ -2,6 +2,8 @@
 
 [🇺🇸 English](../../reference/repository-structure.md) | [🇰🇷 한국어](./repository-structure.md)
 
+[문서 목록](../README.md)
+
 이 문서는 저장소 지도입니다.
 ## 목차
 
@@ -24,7 +26,8 @@
 | [AGENTS.md](https://github.com/AidALL/ghost-alice/blob/main/AGENTS.md) | 현재 호스트 계약의 프로젝트 로더 |
 | [공통 거버넌스](https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md) | 호스트별 규칙과 결합하는 공통 계약 원본 |
 | [CLAUDE.md](https://github.com/AidALL/ghost-alice/blob/main/CLAUDE.md) | Claude Code 프로젝트 규칙의 진입점 |
-| [index.html](../../../index.html) | GitHub Pages 홈페이지 |
+| [index.html](../../../index.html), [index_ko.html](../../../index_ko.html) | GitHub Pages 영어·한국어 홈페이지 |
+| [답변 제출과 사후 검토](./reply-review.md) | 입력과 작업 선택, 답변 본문과 판정을 연결하는 절차 |
 
 ## 인스톨러와 플랫폼
 
@@ -59,7 +62,7 @@
 | [_shared/stop_notice.py](https://github.com/AidALL/ghost-alice/blob/main/_shared/stop_notice.py) | Stop 처리기는 호출마다 `observation_id`를 부여하고 전달받은 답변을 한 번 추출해 대조 함수와 원장 기록 함수를 각각 호출합니다. 훅 실행기는 처리 결과인 `stop_notice`와 호스트용 출력을 같은 로그 행에 기록합니다. |
 | [_shared/native_completion.py](https://github.com/AidALL/ghost-alice/blob/main/_shared/native_completion.py) | `assess_stop`은 입력과 작업 선택을 읽고 보고 형식을 확인합니다. 확인한 문제와 선언된 후속 작업을 반환합니다. |
 | [session-intent-analyzer/scripts/session_intent_ledger.py](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/scripts/session_intent_ledger.py) | 원장 기록 함수는 호출별로 답변과 확인된 연결을 보관합니다. 조회 함수는 해당 호스트와 세션에서 `reply_key`로 답변을 찾습니다. |
-| [_shared/completion_assessment.py](https://github.com/AidALL/ghost-alice/blob/main/_shared/completion_assessment.py) | Core는 지정한 답변과 그 검토 기록을 조회합니다. 주장별 참조를 준비하고 검토자의 판정을 그 답변과 당시 작업 선택에 연결합니다. |
+| [_shared/completion_assessment.py](https://github.com/AidALL/ghost-alice/blob/main/_shared/completion_assessment.py) | Core는 지정한 답변과 그 검토 기록을 조회합니다. 주장별 참조를 준비하고 검토 모델의 판정을 그 답변과 당시 작업 선택에 연결합니다. |
 
 ## 공식 문서와 정책
 

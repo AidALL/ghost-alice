@@ -2,6 +2,8 @@
 
 [🇺🇸 English](architecture.md) | [🇰🇷 한국어](architecture_ko.md)
 
+[Documentation](docs/README.md)
+
 Ghost-ALICE Core is the collection of how the generative backend works under this philosophy: the common contract, the skills, and the Core code (hooks, ledger and context gateway). An adapter translates Core for one host, such as Claude Code or Codex: the instruction template, hook event names, transcript format and configuration. The host runs the generative backend and its tools, and the response model follows Core's instructions, performs the work that the human user's instructions authorize and judges its results. The [design philosophy](https://github.com/AidALL/ghost-alice/wiki/Design-Principles) makes the human user's purpose the standard for judgment; agreement between procedures or records alone does not prove success.
 
 ## Structure and boundaries
@@ -47,10 +49,10 @@ Each participant makes different decisions during a request.
 | Response model | Follows Core's instructions: on each input, interprets what the human user wants, selects and performs work, compares claims with originals, then judges the complete answer. |
 | Adapter | Translates Core's instructions, hook events, transcripts and configuration for its host. |
 | Host | Executes tools, enforces permissions, constructs model requests, displays answers and manages conversation history. |
-| Core code | Records inputs under the [host's intake rules](session-intent-analyzer/references/ledger-schema.md#canonical-intake-provenance). It stores the reply the host supplies and links it to the input and work selection it can verify. |
+| Core code | Records inputs under the [host's intake rules](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#canonical-intake-provenance). It stores the reply the host supplies and links it to the input and work selection it can verify. |
 | Authorized reviewer | Checks the requested reply against the original sources and the instructions in force when the model answered. It submits its judgments to Core for that reply. |
 
-The host displays the user's words (`user-said`). The response model shows its interpretation (`interpreted-as`) so the user can correct it while work proceeds. [Session Intent](platforms/common-governance.md#session-intent) sets the timing. The [intent procedure](session-intent-analyzer/SKILL.md) identifies the input to record.
+The host displays the user's words (`user-said`). The response model shows its interpretation (`interpreted-as`) so the user can correct it while work proceeds. [Session Intent](https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#session-intent) sets the timing. The [intent procedure](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/SKILL.md) identifies the input to record.
 
 ~~~mermaid
 flowchart TD
@@ -82,7 +84,7 @@ After showing the interpretation, the model proceeds within the user's permissio
 
 If an input ID fails to match, the model checks the relevant receipt. If Core rejects an interpretation update or registration because the revision is stale, the model inspects the changes and reconsiders only the affected decisions. A storage error blocks only work that depends on the missing record.
 
-The response model checks for omissions or distortions of requests, prohibitions and corrections against the user's applicable words. It uses the wording already in context and [retrieves a specific input](session-intent-analyzer/references/ledger-schema.md#routing-input-and-selective-lookup) only if the exact text is needed and missing.
+The response model checks for omissions or distortions of requests, prohibitions and corrections against the user's applicable words. It uses the wording already in context and [retrieves a specific input](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#routing-input-and-selective-lookup) only if the exact text is needed and missing.
 
 ~~~mermaid
 flowchart TD
@@ -101,13 +103,15 @@ flowchart TD
   R -->|Claim and whole-reply judgments| C["Core checks the references and records the review for that reply"]
 ~~~
 
-The response model identifies [what to record](coding-convention/verification-before-completion/SKILL.md#what-to-record) before work begins. A report, a review of that report and a review of the chat reply can each have different requirements. The model includes a completion or partial completion block only when the user or project requires one.
+The response model identifies [what to record](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/SKILL.md) before work begins. A report, a review of that report and a review of the chat reply can each have different requirements. The model includes a completion or partial completion block only when the user or project requires one.
 
-If the upcoming chat reply needs a recorded review, the model [identifies the reviewer and how they will obtain the text](coding-convention/verification-before-completion/references/response-review.md#before-delivery). It includes the review in its [follow-up declaration](#necessary-work-declaration) and leaves the criterion unresolved until the reviewer records a judgment. If the report covers that criterion, the model reports partial completion. The host ends the turn without waiting for a reviewer.
+If the upcoming chat reply needs a recorded review, the model [identifies the reviewer and how they will obtain the text](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md). It includes the review in its [follow-up declaration](#necessary-work-declaration) and leaves the criterion unresolved until Core records the reviewer’s judgment. If the report covers that criterion, the model reports partial completion. The host ends the turn without waiting for a reviewer.
 
 The model chooses the next judgment target: micro for an individual result, meso for a subtask or mapping, macro for the integrated outcome and dependencies, or meta for necessity or premise. The task complexity level follows from the work's verification burden; whether the evidence supports full or partial completion is a separate judgment. A mismatch starts investigation; it does not identify the cause. Unresolved conditions prevent their dependent claims or actions while independent work that the human user's instructions authorize can continue. The wiki page [Verification and Evidence](https://github.com/AidALL/ghost-alice/wiki/Verification-and-Evidence) describes these decisions.
 
 ## Hook calls
+
+On both hosts the input hook records each nonempty prompt and its receipt in the ledger. On Claude Code, Core separately locates the transcript row for that input. This lookup never retrieves an answer for Stop. See [input records and diagnostics](docs/getting-started/troubleshooting.md#input-records-and-diagnostics) for errors.
 
 The host runs the registered command of each Core hook and add-on hook through the hook runner, `_shared/hook_profile_gate.py`, which writes each call to the hook log `~/.ghost-alice/session-logs/<host>/<session>/strict-hook-output.jsonl`. When that write fails, the runner records the failure in the retention failure record `~/.ghost-alice/state-retention-failures.jsonl` when it can, and passes the hook's output to the host as usual. Each registered command carries an installation binding, the value that names the installation's locations, including its ledger root. The figure follows one call of an enabled Core hook whose binding is valid. For an add-on hook, the runner takes the same steps and runs the add-on's own script, which is outside Ghost-ALICE, in place of the Core hook script.
 
@@ -129,7 +133,7 @@ sequenceDiagram
     R-->>H: Exit code 126 without running the hook script
   end
   opt Claude Code PreToolUse or Stop
-    R->>R: Record in the intent ledger the inputs whose transcript rows carry<br/>the host's human-origin markers, from the Claude Code transcript<br/>A failure is recorded in the ledger, or else in the hook log, and the hook still runs
+    R->>R: Link queued input IDs to matching transcript rows<br/>On error, record the failure in the ledger or hook log and continue
   end
   R->>C: Run the Core hook script with the event JSON
   opt The script needs a ledger record or a source binding check
@@ -141,9 +145,6 @@ sequenceDiagram
   C-->>R: Output, diagnostics and exit code
   R->>R: Keep only the fields the host accepts<br/>Remove block, stop and permission-decision fields<br/>Report block, stop, deny and ask in systemMessage
   R->>R: Apply the agent visibility profile to the user-facing output
-  opt Claude Code PreToolUse or Stop, the runner could not find the host's human-origin markers on an input's transcript row, has not warned about that cause in this session, and the output can carry the warning
-    R->>R: Add a systemMessage warning that the response model's interpreted-as record,<br/>response-route and completion records wait for the next input<br/>whose transcript row carries the host's human-origin markers
-  end
   R->>L: The hook's original output, diagnostics and exit code,<br/>the visibility decision and the user-facing output
   R-->>H: Output for the host and an exit code<br/>(exit code 2 becomes 1, and a command registered with || true returns 0)
   H->>H: Read the fields its return protocol supports<br/>from the hook response
@@ -270,17 +271,17 @@ flowchart LR
   O["Original locations"] -->|Explicit retrieval| M
 ```
 
-When resuming work, the response model uses the instructions already in context. If it needs missing wording, it [requests an input or a passage in the same session](session-intent-analyzer/references/ledger-schema.md#routing-input-and-selective-lookup). It can request several passages together. Core returns each requested input once in receipt order, marks gaps and identifies where each passage belongs. The model places corrections before or after the instructions it already has, checks the relevant work record or observation and decides how to proceed.
+When resuming work, the response model uses the instructions already in context. If it needs missing wording, it [requests an input or a passage in the same session](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#routing-input-and-selective-lookup). It can request several passages together. Core returns each requested input once in receipt order, marks gaps and identifies where each passage belongs. The model places corrections before or after the instructions it already has, checks the relevant work record or observation and decides how to proceed.
 
 ## Evidence and native delivery
 
 The [delivery and review diagrams](docs/reference/reply-review.md) show how Core links the text supplied by the host to an input and how an authorized reviewer retrieves that reply by key.
 
-The model identifies [what the user or the project instructions require it to record](coding-convention/verification-before-completion/SKILL.md#what-to-record). Suppose 12 tests passed and two did not run. If the user requests a report and a chat summary, the model records the results and evidence in the report and states both counts once in chat. The model checks its summary against the results. Stop cannot tell if that summary wrongly says all 14 passed.
+The model identifies [what the user or the project instructions require it to record](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/SKILL.md). Suppose 12 tests passed and two did not run. If the user requests a report and a chat summary, the model records the results and evidence in the report and states both counts once in chat. The model checks its summary against the results. Stop cannot tell if that summary wrongly says all 14 passed.
 
-[Before delivery](coding-convention/verification-before-completion/references/response-review.md#before-delivery), the response model checks its claims against original evidence and its complete answer against the user's objective and constraints. If the user requires approval before display, the model first checks whether the host can hold the text and send exactly what the reviewer approves. If it cannot, the model withholds that text and explains the limitation. A later review cannot establish prior approval.
+[Before delivery](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md), the response model checks its claims against original evidence and its complete answer against the user's objective and constraints. If the user requires approval before display, the model first checks whether the host can hold the text and send exactly what the reviewer approves. If it cannot, the model withholds that text and explains the limitation. A later review cannot establish prior approval.
 
-After delivery, an authorized reviewer follows the [response review procedure](coding-convention/verification-before-completion/references/response-review.md#prepare-and-record-the-response-review) in a separate review session or a later invocation. It uses `reply_key` to request the actual reply, the response model's recorded interpretation (`intent_at_delivery`), the work selection at delivery and that reply's recorded judgments. The ledger reader uses the original registration sequence even after another selection. The reviewer checks for rejection, conflicting judgments and damaged records. It leaves the review unresolved if judgments conflict, records are damaged or it cannot confirm the full reply, input, selection and criterion revisions. A judgment on identical wording under another key cannot settle the review.
+After delivery, an authorized reviewer follows the [response review procedure](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md#prepare-and-record-the-response-review) in a separate review session or a later invocation. It uses `reply_key` to request the actual reply, the response model's recorded interpretation (`intent_at_delivery`), the work selection at delivery and that reply's recorded judgments. The ledger reader uses the original registration sequence even after another selection. The reviewer checks for rejection, conflicting judgments and damaged records. It leaves the review unresolved if judgments conflict, records are damaged or it cannot confirm the full reply, input, selection and criterion revisions. A judgment on identical wording under another key cannot settle the review.
 
 The reviewer identifies claims by their indices in a report block or by character ranges in prose. It compares each claim with the original sources and judges the whole reply against the original objective, constraints and criterion revisions. Core checks ownership, references and sources for new supporting judgments. It records `claims` and `response` against the reply without copying its body into the candidate or judgments. A `reviewed` receipt means the reviewer supported the claims and the reply. It does not establish that every work criterion passed.
 
@@ -288,10 +289,10 @@ Supported results retain their original evidence, verification times and correct
 
 ## Necessary-work declaration
 
-The model registers its selection for the input it is answering. It declares known follow-up or an explicit empty list if no later action is necessary. When only the result of a pending check can settle the question, the model [submits that fact](session-intent-analyzer/references/ledger-schema.md#the-response-models-declared-remaining-work). Core records the new selection without a declaration. If the turn ends here, Stop cannot attribute the preceding selection's follow-up to this one.
+The model registers its selection for the input it is answering. It declares known follow-up or an explicit empty list if no later action is necessary. Only when no follow-up is known and a specific pending result determines whether any is needed does the model [submit `undecided`](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#the-response-models-declared-remaining-work). Core records the new selection without a declaration. If the turn ends here, Stop cannot attribute the preceding selection's follow-up to this one.
 
 For example, if the user requests a report next time and a second check only on failure, the model lists the report immediately. If the check fails, the model updates the list to include both actions. When the user later requests a review of a delivered reply, the reviewer uses the verified selection saved with that reply, even if it had no follow-up declaration. Recording the review leaves that selection and its declaration unchanged.
 
 The registration receipt supplies the ledger revision for an update. Core rejects replacement without the expected revision or after an intervening model decision. Intake alone leaves that revision usable. After a conflict the model consults the changed record and reconsiders the affected decision.
 
-Core checks the input, selected criteria, boundary and source references when the response model registers the route. Stop and the route reader return the recorded declaration without opening cited files. If the model needs a cited source to resume one item, it supplies the answered input ID, registration sequence and item index to [check that item](session-intent-analyzer/references/ledger-schema.md#apis-and-cli). Core rejects a changed selection before opening any sources. A source problem affects only the work that depends on it. The model checks its authority to act separately.
+Core checks the input, selected criteria, boundary and source references when the response model registers the route. Stop and the route reader return the recorded declaration without opening cited files. If the model needs a cited source to resume one item, it supplies the answered input ID, registration sequence and item index to [check that item](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#apis-and-cli). Core rejects a changed selection before opening any sources. A source problem affects only the work that depends on it. The model checks its authority to act separately.

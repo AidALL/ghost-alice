@@ -2,6 +2,8 @@
 
 [🇺🇸 English](./skills.md) | [🇰🇷 한국어](../ko/reference/skills.md)
 
+[Documentation](../README.md)
+
 The installable skill catalog is [skill-catalog/skills.json](https://github.com/AidALL/ghost-alice/blob/main/skill-catalog/skills.json); `scripts/build_catalog.py` generates it from each skill's `SKILL.md` frontmatter.
 
 This page is only a pointer for contributors. It should not duplicate the current skill count, skill list, or routing metadata, because those values change in the catalog.

@@ -2,6 +2,8 @@
 
 [🇺🇸 English](architecture.md) | [🇰🇷 한국어](architecture_ko.md)
 
+[문서 목록](docs/ko/README.md)
+
 Ghost-ALICE Core는 생성 백엔드가 이 철학대로 동작하는 방식의 모음입니다. 공통 계약, 스킬, Core 코드(훅, 원장, 문맥 게이트웨이)로 이뤄집니다. 어댑터는 Core를 Claude Code나 Codex 같은 호스트 하나의 형식으로 번역하는 층이며, 지침 틀, 훅 이벤트 이름, 대화 기록 형식, 설정을 담당합니다. 호스트는 생성 백엔드와 도구를 실행하고, 응답 모델은 Core의 지침을 따라 인간 사용자의 지시가 허가한 작업을 수행하고 결과를 판단합니다. [설계 철학](https://github.com/AidALL/ghost-alice/wiki/설계-원칙)은 인간 사용자의 목적을 판단의 기준으로 삼으며, 절차나 기록이 서로 일치한다는 사실만으로 성공을 입증하지 않습니다.
 
 ## 구조와 경계
@@ -47,10 +49,10 @@ Core와 어댑터가 Ghost-ALICE이고, 호스트와 생성 백엔드는 그 밖
 | 응답 모델 | Core의 지침을 따라 모든 입력에서 인간 사용자가 원하는 것을 해석하고, 작업을 선택하고 수행하며, 주장을 원본과 비교한 뒤 답변 전체를 판단합니다. |
 | 어댑터 | Core의 지침, 훅 이벤트, 대화 기록, 설정을 자기 호스트에 맞게 옮깁니다. |
 | 호스트 | 도구를 실행하고 권한 규칙을 적용합니다. 모델 요청을 구성하고 답변을 표시하며 대화 이력을 관리합니다. |
-| Core 코드 | [호스트별 입력 접수 규칙](session-intent-analyzer/references/ledger-schema.md#canonical-intake-provenance)에 따라 입력을 기록합니다. 호스트가 보낸 답변을 보관하고 확인할 수 있는 입력과 작업 선택에 연결합니다. |
+| Core 코드 | [호스트별 입력 접수 규칙](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#canonical-intake-provenance)에 따라 입력을 기록합니다. 호스트가 보낸 답변을 보관하고 확인할 수 있는 입력과 작업 선택에 연결합니다. |
 | 권한을 받은 검토 모델 | 검토를 요청받은 답변을 원본 근거 및 답변 당시 유효한 지시와 대조합니다. 해당 답변에 대한 판정을 Core에 제출합니다. |
 
-호스트는 사용자가 쓴 원문(`user-said`)을 표시합니다. 응답 모델은 사용자가 작업 도중 바로잡을 수 있도록 자신의 해석(`interpreted-as`)을 보여 줍니다. [공통 지침](platforms/common-governance.md#session-intent)이 표시 시점을 정하고 [입력 해석 절차](session-intent-analyzer/SKILL.md)가 기록할 입력을 식별하는 방법을 정합니다.
+호스트는 사용자가 쓴 원문(`user-said`)을 표시합니다. 응답 모델은 사용자가 작업 도중 바로잡을 수 있도록 자신의 해석(`interpreted-as`)을 보여 줍니다. [공통 지침](https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#session-intent)이 표시 시점을 정하고 [입력 해석 절차](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/SKILL.md)가 기록할 입력을 식별하는 방법을 정합니다.
 
 ~~~mermaid
 flowchart TD
@@ -82,7 +84,7 @@ flowchart TD
 
 입력 ID가 맞지 않으면 모델은 해당 수신 기록을 확인합니다. 낡은 개정으로 해석 기록이나 업무 등록이 거부되면 모델은 바뀐 기록을 확인하고 영향받는 결정만 다시 내립니다. 저장 오류가 발생하면 그 기록에 의존하는 일만 보류합니다.
 
-응답 모델은 현재 유효한 사용자 원문과 대조해 요청·금지·정정을 빠뜨리거나 왜곡했는지 확인합니다. 문맥에 있는 원문을 사용하고, 정확한 문구가 필요하고 문맥에 없을 때만 [해당 입력의 원문을 조회합니다](session-intent-analyzer/references/ledger-schema.md#routing-input-and-selective-lookup).
+응답 모델은 현재 유효한 사용자 원문과 대조해 요청·금지·정정을 빠뜨리거나 왜곡했는지 확인합니다. 문맥에 있는 원문을 사용하고, 정확한 문구가 필요하고 문맥에 없을 때만 [해당 입력의 원문을 조회합니다](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#routing-input-and-selective-lookup).
 
 ~~~mermaid
 flowchart TD
@@ -101,13 +103,15 @@ flowchart TD
   R -->|주장별 판정과 답변 전체 판정| C["Core가 참조를 확인하고 해당 답변에 판정을 기록합니다"]
 ~~~
 
-응답 모델은 작업 전에 [무엇을 기록할지](coding-convention/verification-before-completion/SKILL.md#what-to-record) 정합니다. 보고서 작성, 그 보고서의 검토, 채팅 답변의 검토에는 서로 다른 요구가 적용될 수 있습니다. 모델은 사용자나 프로젝트가 요구할 때만 완료·부분 완료 블록을 넣습니다.
+응답 모델은 작업 전에 [무엇을 기록할지](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/SKILL.md) 정합니다. 보고서 작성, 그 보고서의 검토, 채팅 답변의 검토에는 서로 다른 요구가 적용될 수 있습니다. 모델은 사용자나 프로젝트가 요구할 때만 완료·부분 완료 블록을 넣습니다.
 
-이번에 보낼 채팅 답변의 검토 기록이 필수라면 모델은 [검토자와 원문을 확보할 경로를 확인합니다](coding-convention/verification-before-completion/references/response-review.md#before-delivery). 모델은 [남은 작업 선언](#필요한-작업의-선언)에 검토를 포함하고, 검토자가 판정을 기록할 때까지 해당 조건을 미해결로 둡니다. 보고 범위에 이 조건이 있으면 부분 완료로 보고합니다. 호스트는 검토자를 기다리지 않고 턴을 종료합니다.
+이번에 보낼 채팅 답변의 검토 기록이 필수라면 모델은 [검토 모델과 답변 본문을 확보할 경로를 확인합니다](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md). 모델은 [남은 작업 선언](#필요한-작업의-선언)에 검토를 포함하고, Core가 검토 모델의 판정을 기록할 때까지 해당 조건을 미해결로 둡니다. 보고 범위에 이 조건이 있으면 부분 완료로 보고합니다. 호스트는 검토 모델을 기다리지 않고 턴을 종료합니다.
 
 모델은 다음 판단 대상을 선택합니다. micro는 개별 결과, meso는 하위 작업이나 대응 관계, macro는 통합 결과와 의존 관계, meta는 필요성이나 전제를 가리킵니다. 작업 복잡도 수준은 일의 검증 부담에서 정해지며, 근거가 전체 완료나 부분 완료를 뒷받침하는지는 따로 판단합니다. 불일치는 조사의 출발점이며 원인을 확정하지 않습니다. 미해결 조건은 그 조건에 의존하는 주장이나 작업을 막지만, 그 조건에 의존하지 않고 인간 사용자의 지시가 허가한 작업은 계속할 수 있습니다. 위키의 [검증과 증거](https://github.com/AidALL/ghost-alice/wiki/검증과-증거) 페이지가 이 판단을 설명합니다.
 
 ## 훅 호출
+
+두 호스트의 입력 훅은 비어 있지 않은 입력을 받으면 원문과 접수 기록을 원장에 저장합니다. Claude Code에서는 Core가 해당 입력의 대화 기록 행을 나중에 찾아 연결합니다. 이 조회는 답변 복원과 무관합니다. 오류가 발생하면 [입력 기록과 진단](docs/ko/getting-started/troubleshooting.md#입력-기록과-진단)을 참고하세요.
 
 호스트는 Core 훅과 애드온 훅의 등록된 명령을 모두 훅 실행기 `_shared/hook_profile_gate.py`로 실행하고, 실행기는 호출마다 훅 로그 `~/.ghost-alice/session-logs/<host>/<session>/strict-hook-output.jsonl`에 기록합니다. 이 기록이 실패하면 실행기는 가능하면 그 실패를 보존 실패 기록 `~/.ghost-alice/state-retention-failures.jsonl`에 기록하고, 훅의 출력을 평소대로 호스트에 전달합니다. 등록된 명령에는 원장 위치를 비롯한 설치 위치를 담은 값(설치 바인딩)이 들어 있습니다. 그림은 켜져 있고 설치 바인딩이 올바른 Core 훅의 호출 한 번을 따릅니다. 애드온 훅에서도 실행기는 같은 단계를 거치고, Core 훅 스크립트 자리에서 Ghost-ALICE 밖에 있는 애드온 스크립트를 실행합니다.
 
@@ -129,7 +133,7 @@ sequenceDiagram
     R-->>H: 종료 코드 126, 훅 스크립트는 실행하지 않음
   end
   opt Claude Code의 PreToolUse나 Stop
-    R->>R: Claude Code 대화 기록에서 호스트가 대화 기록 행에<br/>사람 입력 표지를 기록한 입력을 의도 원장에 기록<br/>실패하면 원장에, 그렇지 못하면 훅 로그에 실패를 기록하고 훅은 계속 실행
+    R->>R: 접수한 입력의 ID로 해당 대화 기록 행을 찾아 연결<br/>조회 중 예외가 발생하면 원장이나 훅 로그에 실패를 기록하고 훅을 계속 실행
   end
   R->>C: Core 훅 스크립트에 이벤트 JSON을 전달해 실행
   opt 스크립트가 원장 기록이나 출처 연결 확인을 요구함
@@ -141,9 +145,6 @@ sequenceDiagram
   C-->>R: 출력, 진단, 종료 코드
   R->>R: 호스트가 받는 반환 필드만 유지<br/>차단·정지·권한 결정 필드 삭제<br/>차단·정지·거부·사용자 확인 요청은 systemMessage로 알림
   R->>R: 표시 프로필(사용자에게 보일 안내의 양)에 따라 출력 결정
-  opt Claude Code의 PreToolUse나 Stop에서 실행기가 대화 기록 행의 사람 입력 표지를 찾지 못한 입력이 있고, 이 세션에서 그 원인을 아직 경고하지 않았으며, 출력에 경고를 담을 수 있음
-    R->>R: 응답 모델의 입력 해석·응답 경로·완료 기록이<br/>호스트가 사람 입력 표지를 기록한 다음 입력까지 미뤄진다는 경고를<br/>systemMessage에 추가
-  end
   R->>L: 훅의 원래 출력·진단·종료 코드와<br/>표시 프로필 판정·사용자에게 보일 출력 기록
   R-->>H: 호스트에 반환할 출력과 종료 코드<br/>(종료 코드 2는 1로 변환, || true를 붙여 등록한 명령은 0)
   H->>H: 반환 형식이 지원하는 필드를 훅 응답에서 조회
@@ -270,28 +271,28 @@ flowchart LR
   O["원본 위치"] -->|명시적인 조회| M
 ```
 
-응답 모델은 작업을 재개할 때 현재 문맥에 있는 지시를 활용합니다. 필요한 원문이 빠졌으면 [같은 세션에서 입력 한 건이나 한 구간을 요청합니다](session-intent-analyzer/references/ledger-schema.md#routing-input-and-selective-lookup). 여러 구간을 함께 요청할 수도 있습니다. Core는 요청받은 입력을 접수 순서대로 한 번씩 반환하고 원문을 제공할 수 없는 자리와 각 구간의 위치를 표시합니다. 응답 모델은 정정이 이미 알고 있던 지시의 앞에 왔는지 뒤에 왔는지 확인하고, 관련 작업 기록이나 관찰 결과를 대조해 다음 행동을 결정합니다.
+응답 모델은 작업을 재개할 때 현재 문맥에 있는 지시를 활용합니다. 필요한 원문이 빠졌으면 [같은 세션에서 입력 한 건이나 한 구간을 요청합니다](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#routing-input-and-selective-lookup). 여러 구간을 함께 요청할 수도 있습니다. Core는 요청받은 입력을 접수 순서대로 한 번씩 반환하고 원문을 제공할 수 없는 자리와 각 구간의 위치를 표시합니다. 응답 모델은 정정이 이미 알고 있던 지시의 앞에 왔는지 뒤에 왔는지 확인하고, 관련 작업 기록이나 관찰 결과를 대조해 다음 행동을 결정합니다.
 
 ## 근거와 네이티브 표시
 
 [답변 제출과 사후 검토 도식](docs/ko/reference/reply-review.md)은 Core가 호스트에서 받은 답변을 입력에 연결하는 과정과 권한을 받은 검토 모델이 그 답변을 키로 조회하는 과정을 보여 줍니다.
 
-응답 모델은 [사용자나 프로젝트 지침이 무엇을 기록하라고 했는지](coding-convention/verification-before-completion/SKILL.md#what-to-record) 구분합니다. 예를 들어 시험 12건이 통과했고 2건은 실행하지 못했습니다. 사용자가 보고서와 채팅 요약을 요청하면 모델은 보고서에 결과와 근거를 남기고 채팅에서 두 수치를 한 번 알립니다. 요약과 시험 결과가 일치하는지는 모델이 확인합니다. 이때 모델이 채팅에 “14건 전부 통과”라고 잘못 써도 Stop은 그 오류를 알아낼 수 없습니다.
+응답 모델은 [사용자나 프로젝트 지침이 무엇을 기록하라고 했는지](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/SKILL.md) 구분합니다. 예를 들어 시험 12건이 통과했고 2건은 실행하지 못했습니다. 사용자가 보고서와 채팅 요약을 요청하면 모델은 보고서에 결과와 근거를 남기고 채팅에서 두 수치를 한 번 알립니다. 요약과 시험 결과가 일치하는지는 모델이 확인합니다. 이때 모델이 채팅에 “14건 전부 통과”라고 잘못 써도 Stop은 그 오류를 알아낼 수 없습니다.
 
-[답변을 보내기 전](coding-convention/verification-before-completion/references/response-review.md#before-delivery)에 응답 모델은 각 주장을 원본 근거와 대조하고 답변 전체가 사용자의 목적과 제약에 맞는지 판단합니다. 사용자가 표시 전 승인을 요구하면 모델은 먼저 호스트에서 문안을 보류했다가 승인받은 글을 그대로 보낼 수 있는지 확인합니다. 불가능하면 해당 문안을 보류하고 제약을 설명합니다. 사후 검토는 사전 승인을 입증하지 않습니다.
+[답변을 보내기 전](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md)에 응답 모델은 각 주장을 원본 근거와 대조하고 답변 전체가 사용자의 목적과 제약에 맞는지 판단합니다. 사용자가 표시 전 승인을 요구하면 모델은 먼저 호스트에서 문안을 보류했다가 승인받은 글을 그대로 보낼 수 있는지 확인합니다. 불가능하면 해당 문안을 보류하고 제약을 설명합니다. 사후 검토는 사전 승인을 입증하지 않습니다.
 
-답변을 보낸 뒤에는 권한을 받은 검토 모델이 별도 검토 대화나 이후 호출에서 [답변 검토 절차](coding-convention/verification-before-completion/references/response-review.md#prepare-and-record-the-response-review)를 따릅니다. 검토 모델은 `reply_key`로 실제 답변, 응답 모델이 당시 기록한 해석(`intent_at_delivery`), 작업 선택과 그 답변에 기록된 판정을 요청합니다. 이후 선택이 바뀌어도 원장 조회 함수는 원래 등록 순번을 사용합니다. 검토 모델은 기각 판정과 판정 간 충돌, 기록 손상 여부를 확인합니다. 판정이 충돌하거나 기록이 손상됐거나 답변 전문·입력·선택·당시 기준의 판본을 확인할 수 없으면 해당 검토를 미해결로 둡니다. 같은 문안이 다른 키로 보관돼 있어도 그 판정을 가져와 결론을 내리지 않습니다.
+답변을 보낸 뒤에는 권한을 받은 검토 모델이 별도 검토 대화나 이후 호출에서 [답변 검토 절차](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md#prepare-and-record-the-response-review)를 따릅니다. 검토 모델은 `reply_key`로 실제 답변, 응답 모델이 당시 기록한 해석(`intent_at_delivery`), 작업 선택과 그 답변에 기록된 판정을 요청합니다. 이후 선택이 바뀌어도 원장 조회 함수는 원래 등록 순번을 사용합니다. 검토 모델은 기각 판정과 판정 간 충돌, 기록 손상 여부를 확인합니다. 판정이 충돌하거나 기록이 손상됐거나 답변 전문·입력·선택·당시 기준의 판본을 확인할 수 없으면 해당 검토를 미해결로 둡니다. 같은 문안이 다른 키로 보관돼 있어도 그 판정을 가져와 결론을 내리지 않습니다.
 
-검토 모델은 보고 블록에서는 항목 번호로, 산문에서는 글자 구간으로 주장을 지정합니다. 각 주장을 원본 근거와 대조하고 답변 전체를 당시 목적·제약과 해당 기준의 판본에 비추어 판단합니다. Core는 소유자와 참조를 확인하고 새 지지 판정에 쓰인 원본을 확인합니다. Core는 해당 답변에 `claims`와 `response`를 연결하고 후보나 판정에 전문을 복제하지 않습니다. `reviewed`는 검토자가 각 주장과 답변 전체를 지지했다는 뜻입니다. 모든 업무 기준을 충족했다는 근거는 별도로 필요합니다.
+검토 모델은 보고 블록에서는 항목 번호로, 산문에서는 글자 구간으로 주장을 지정합니다. 각 주장을 원본 근거와 대조하고 답변 전체를 당시 목적·제약과 해당 기준의 판본에 비추어 판단합니다. Core는 소유자와 참조를 확인하고 새 지지 판정에 쓰인 원본을 확인합니다. Core는 해당 답변에 `claims`와 `response`를 연결하고 후보나 판정에 전문을 복제하지 않습니다. `reviewed`는 검토 모델이 각 주장과 답변 전체를 지지했다는 뜻입니다. 모든 업무 기준을 충족했다는 근거는 별도로 필요합니다.
 
 근거가 뒷받침하는 결과는 원본 근거·검증 시각·정정 연결을 유지합니다. 검사 대상이나 기준의 변경, 반대 관찰, 인간 사용자가 명시적으로 요청한 재검사 또는 실질적으로 넓어진 주장은 영향받은 근거만 다시 검토하게 합니다. 기록·표시 결함 때문에 변하지 않은 실제 업무를 다시 실행하지 않습니다. 응답 모델은 정확한 부분 답변을 답변으로 전달할 수 있지만 필수 작업은 여전히 미완료일 수 있습니다. 위키의 [판단 범위와 복구](https://github.com/AidALL/ghost-alice/wiki/판단-범위와-복구) 페이지가 미해결 조건과 모델의 다음 판단을 다룹니다.
 
 ## 필요한 작업의 선언
 
-응답 모델은 답하려는 입력에 대해 선택한 업무를 등록합니다. 후속 작업이 정해졌으면 그 목록을, 필요 없다고 판단했으면 빈 목록을 명시합니다. 검사 결과가 나와야 후속 작업이 필요한지 알 수 있으면 [아직 판단할 수 없다고 명시합니다](session-intent-analyzer/references/ledger-schema.md#the-response-models-declared-remaining-work). Core는 새 업무만 기록합니다. 이때 대화가 중단돼도 Stop은 이전 업무의 후속 작업을 새 업무에 붙이지 않습니다.
+응답 모델은 답하려는 입력에 대해 선택한 업무를 등록합니다. 후속 작업이 정해졌으면 그 목록을, 필요 없다고 판단했으면 빈 목록을 명시합니다. 정해진 후속 작업이 없고 특정 결과가 나와야 필요 여부를 판단할 수 있을 때만 [미판정(`undecided`)을 제출합니다](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#the-response-models-declared-remaining-work). 이 경우 Core는 후속 작업 선언 없이 작업 선택만 기록합니다. 이때 대화가 중단돼도 Stop은 이전 업무의 후속 작업을 새 업무에 붙이지 않습니다.
 
-예를 들어 사용자가 다음 호출에서 보고서를 제출하고 검사에 실패한 경우에만 재검사하라고 했다면, 모델은 보고서 제출을 먼저 등록합니다. 검사에 실패하면 두 작업을 함께 등록합니다. 사용자가 이미 전달한 답변의 검토를 나중에 요청하면, 검토자는 당시 후속 작업 선언이 없었더라도 해당 답변에 연결된 업무 선택을 확인해 검토합니다. Core는 판정을 기록할 때 당시 업무 선택과 선언을 변경하지 않습니다.
+예를 들어 사용자가 다음 호출에서 보고서를 제출하고 검사에 실패한 경우에만 재검사하라고 했다면, 모델은 보고서 제출을 먼저 등록합니다. 검사에 실패하면 두 작업을 함께 등록합니다. 사용자가 이미 전달한 답변의 검토를 나중에 요청하면, 검토 모델은 당시 후속 작업 선언이 없었더라도 해당 답변에 연결된 업무 선택을 확인해 검토합니다. Core는 판정을 기록할 때 당시 업무 선택과 선언을 변경하지 않습니다.
 
 Core는 등록 결과에 다음 갱신에 쓸 원장 개정 번호를 담습니다. 모델이 갱신할 때 개정 번호를 빠뜨리거나 그사이에 다른 판단이 기록되면 Core가 갱신을 거부합니다. 새 입력을 수신하기만 했다면 기존 번호를 쓸 수 있습니다. 충돌이 생기면 모델은 바뀐 기록을 확인하고 영향을 받은 판단만 다시 내립니다.
 
-응답 모델이 응답 경로를 등록할 때 Core는 입력, 선택 기준, 작업 경계와 원본 참조를 확인합니다. Stop과 경로 조회 함수는 인용 파일을 열지 않고 저장된 선언을 반환합니다. 모델이 한 항목을 재개할 때 인용 원본이 필요하면 답변 대상 입력 ID, 등록 순번, 항목 번호로 [해당 항목의 확인을 요청합니다](session-intent-analyzer/references/ledger-schema.md#apis-and-cli). 선택이 바뀌었으면 Core는 원본을 열기 전에 요청을 거절합니다. 원본을 확인할 수 없으면 모델은 그 자료에 의존하는 일만 보류합니다. 실행 권한은 모델이 별도로 확인합니다.
+응답 모델이 응답 경로를 등록할 때 Core는 입력, 선택 기준, 작업 경계와 원본 참조를 확인합니다. Stop과 경로 조회 함수는 인용 파일을 열지 않고 저장된 선언을 반환합니다. 모델이 한 항목을 재개할 때 인용 원본이 필요하면 답변 대상 입력 ID, 등록 순번, 항목 번호로 [해당 항목의 확인을 요청합니다](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#apis-and-cli). 선택이 바뀌었으면 Core는 원본을 열기 전에 요청을 거절합니다. 원본을 확인할 수 없으면 모델은 그 자료에 의존하는 일만 보류합니다. 실행 권한은 모델이 별도로 확인합니다.

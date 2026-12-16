@@ -2,6 +2,8 @@
 
 [🇺🇸 English](../../reference/addons.md) | [🇰🇷 한국어](./addons.md)
 
+[문서 목록](../README.md)
+
 애드온은 Ghost-ALICE OS 설치본에 Core 스킬 외의 선택 기능 패키지를 더합니다. 이 문서는 인간 사용자가 저장소, 조직별 패키지, 로컬 개발 체크아웃 중에서 애드온 설치 원본을 선택하도록 안내합니다. 모든 소스는 같은 인스톨러 진입점을 사용합니다.
 
 전체 설치 명령은 [설치 안내](../getting-started/installation.md)에서 확인합니다. 직접 개발하거나 가져온 애드온을 패키지로 구성하는 방법은 [애드온 작성 안내](https://github.com/AidALL/ghost-alice/wiki/애드온-작성)에서 확인합니다.

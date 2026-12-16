@@ -2,6 +2,8 @@
 
 [🇺🇸 English](./installation.md) | [🇰🇷 한국어](../ko/getting-started/installation.md)
 
+[Documentation](../README.md)
+
 ## Quick Install
 
 Save your work. Open **PowerShell 7** from Start on Windows or **Terminal** on Linux or macOS. For WSL, open your Linux distribution.
@@ -64,15 +66,17 @@ The Windows installer needs PowerShell 7.6 or newer. Windows PowerShell 5.1 is n
 
 `bash install.sh` and `.\install.cmd` fetch Core from the remote Git branch `refs/heads/main` and start the downloaded installer for the detected agent platforms. The installer uses this checkout’s `origin`, or the Ghost-ALICE GitHub repository when no remote is configured.
 
-To install v0.6.2 exactly, extract a source archive from the [v0.6.2 release](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.2) or check out its Git tag. From that folder, run `bash install.sh --local-source` or, on Windows, `.\install.cmd --local-source`. The same option installs the local files from a development checkout or saved package. A later `update` fetches remote `main`.
+To install v0.6.4 exactly, extract a source archive from the [v0.6.4 release](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.4) or check out its Git tag. From that folder, run `bash install.sh --local-source` or, on Windows, `.\install.cmd --local-source`. The same option installs the local files from a development checkout or saved package. A later `update` fetches remote `main`.
 
 After a successful installation, use `~/.ghost-alice/bin/ghost-alice` (Windows: `%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd`) for status, update and removal. When an installation does not finish, run the command that a reported error names; when no error names a command, resolve the reported cause and run the same command again. The Core skills this installer places, runtime and management commands execute without the development clone. The installer attempts automatic acquisition of missing Python 3.11+, Git and Node.js and explains package-manager automatic-consent flags before acquiring the first program.
 
-When upgrading an older installation, update every existing Core skill on each installed host before deleting the clone. Selecting only some skills leaves the others unchanged; older Claude skill links can still point into the clone, and older skill instructions can still refer to its policy files. Supply the names of the existing skills that the release still provides, or use [Update](#update) to keep those selections. If existing work records remain inside that folder, complete [moving existing work records](#move-existing-work-records) before moving or deleting the folder.
+Before moving or deleting a checkout, check whether installed skills link to it or rely on its policy files. Use [Update](#update) on every installed host to refresh the selected Core skills. If you name specific skills, the installer only refreshes those skills. If the checkout contains work records, [move the records](#move-existing-work-records) first.
 
-An earlier installer can start this release with its own install request. The release then stops with exit code 1 before it changes an installed file or the install record, and its message names the command to run: the `install.sh` (Windows: `install.cmd`) of the package saved under `~/.ghost-alice/versions/`. Run that command from a terminal. It downloads remote `main`, installs the installed Core selection and keeps the recorded install source; without an installed Core skill, it installs the selection that the stopped command saved. If the stopped command named a host or skills, add the same `--platform` option and skill names. The earlier installer prints its own failure line after this message. An update that finishes without this message needs no further command. If Git still runs the hook in a checkout's `hooks` folder, a pull installs nothing; run `bash install.sh` or `.\install.cmd` once.
+If installation exits with code 1 and names a command under `~/.ghost-alice/versions/`, the installer has rejected an incompatible request before changing installed files or the install record. Run the exact command in a terminal, adding any `--platform` option and skill names from your request. The command fetches remote `main`, keeps the recorded install source and installs the current Core selection. If no Core skill is installed, it uses the selection saved by the interrupted command. If Git runs a hook from the checkout’s `hooks` folder, pulling the repository alone does not install Core. Run `bash install.sh` or `.\install.cmd` once.
 
 ## Close Programs Before Installation
+
+The installer for the selected source asks which programs to close. If you install the `v0.6.4` tag with `--local-source` on Windows, follow the [v0.6.4 shutdown instructions](https://github.com/AidALL/ghost-alice/blob/v0.6.4/docs/getting-started/installation.md#close-programs-before-installation).
 
 Run installation and update commands from a terminal and save your work in the related hosts first. Before changing installed files, the installer checks the selected platforms, every host with an installed Core selection, and hosts involved in unfinished installations. If related host programs or record-writing CLIs are running, it displays their observed program names and process IDs (PIDs) and asks whether to request their normal exit. Answer after the question appears; input entered before each question is discarded. The installer continues only after its process observation confirms their absence.
 
@@ -137,7 +141,7 @@ bash install.sh --status
 
 The healthy target is `overall: ok`.
 
-Doctor also prints informational Core lines: `native-intake-waits`, `native-intake-failures`, `hook-failures` and `intake-hook-degraded`. These lists do not change `overall` or the exit code. They report recorded waits, failures or degradation markers; a degradation marker alone does not establish whether an input was stored. See [intake warning and doctor lists](troubleshooting.md#intake-warning-and-doctor-lists). Doctor and status also report old record paths whose cleanup remains pending in existing move journals. These diagnostics do not move records, retry deletion or decide that the current files may be deleted.
+Doctor reports the failures described in [input records and diagnostics](./troubleshooting.md#input-records-and-diagnostics). These lists do not change `overall` or the exit code. Doctor and status also report old record paths whose cleanup remains pending in existing move journals. These diagnostics do not move records, retry deletion or decide that the current files may be deleted.
 
 ## Update
 
@@ -173,7 +177,7 @@ In PowerShell 7, the combined command is `git pull --ff-only && & "$env:USERPROF
 
 When Git merges new commits in the checkout registered as the install source, the [post-merge hook](#install-source) can run before the second command. The hook attempts to install the default Core skills on every detected host. The subsequent `update` reads the selections recorded at that point. Check Git’s output for the pull result and the installer’s output for the installation result.
 
-Running `bash install.sh` (on Windows, `.\install.cmd`) again from an ordinary checkout installs the default Core skills for the detected hosts from remote `main`. If you installed from a feature branch before [change #167](https://github.com/AidALL/ghost-alice/pull/167) made remote `main` the default, append `--ref refs/heads/main` to the first example’s `update` command for the first update. If the older updater reports `Update needs its acquisition source`, the install record lacks a remote or ref. Supply both for that update. For the official repository, use `update --remote https://github.com/AidALL/ghost-alice.git --ref refs/heads/main`. After a successful update, use `update` alone.
+Running `bash install.sh` (on Windows, `.\install.cmd`) again from an ordinary checkout installs the default Core skills for the detected hosts from remote `main`. If your installation tracks a feature branch and you want to switch to `main`, append `--ref refs/heads/main` to the `update` command once. If the updater reports `Update needs its acquisition source`, the install record lacks a remote or ref. Supply both for that update. For the official repository, use `update --remote https://github.com/AidALL/ghost-alice.git --ref refs/heads/main`. After a successful update, use `update` alone.
 
 If the install record has no remote URL, `update` uses the Ghost-ALICE GitHub repository. Pass `--remote URL` to fetch `main` from another remote. To save local edits in a Git stash before updating the checkout, see [source update recovery](./troubleshooting.md#git-update-recovery). See [installer architecture](../reference/installer-architecture.md#fixed-commands-policies-and-ledger-data) for saved-version reinstallation and ledger locations.
 
@@ -236,7 +240,7 @@ The installer sets the repository's git hook path (`core.hooksPath`, which every
 
 The default profile is `dynamic`. The profile controls how much governance surface is shown to the user; it does not reduce hook installation or execution, the hook log (`~/.ghost-alice/session-logs/<host>/<session>/strict-hook-output.jsonl`), audit records or Work-Impact Projection.
 
-The [Ghost-ALICE intake warning](./troubleshooting.md#intake-warning-and-doctor-lists) appears under every profile.
+The profile affects whether the host receives a [Stop notice](../../architecture.md#hook-calls) for display. Silence cannot establish that a review took place.
 
 | Profile | macOS / Linux / WSL | Windows Command Prompt / PowerShell |
 | --- | --- | --- |

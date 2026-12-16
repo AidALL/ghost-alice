@@ -2,6 +2,8 @@
 
 [🇺🇸 English](./evaluator-artifact-contract.md) | [🇰🇷 한국어](../ko/policies/evaluator-artifact-contract.md)
 
+[Documentation](https://aidall.github.io/ghost-alice/docs/README.html)
+
 This artifact contract applies to claims that adversarial-verification reviewed at level-3-high-stakes, intake of external agent-governance logic, and RAG/evaluator-driven improvement candidates. It requires that promotable evidence and rejected candidates both be preserved.
 ## Contents
 
@@ -33,7 +35,7 @@ The response model that runs the evaluation supplies the scenario, execution tra
 
 ## Promotion Rules
 
-The response model reads an older `accepted` field as `verifier_accepted` and `accepted_candidates` as `verifier_accepted_candidates`. Equal old and new values describe one judgment; conflicting values leave that judgment unresolved and prevent the installed-asset change that depends on it. Neither field records the human user's authorization. Preserve the original result file when reading it.
+The response model reads `accepted` as `verifier_accepted` and `accepted_candidates` as `verifier_accepted_candidates`. If both names appear with the same value, they express one judgment. Conflicting values leave the judgment unresolved and prevent the installed-asset change that depends on it. Neither field records the human user's authorization. Preserve the original result file when reading it.
 
 - During a read-only evaluation pass, neither the response model that runs the evaluation nor any evaluator tool or delegate it runs changes installed assets.
 - The human user, or the response model or a delegate carrying out a promotion that the human user decided, does not promote `candidate-playbook.md` without the verifier's `verifier_accepted: true` judgment in `verifier-result.json`.

@@ -2,6 +2,8 @@
 
 [🇺🇸 English](../README.md) | [🇰🇷 한국어](./README.md)
 
+[프로젝트 소개](../../README_ko.md) · [웹사이트](https://aidall.github.io/ghost-alice/index_ko.html) · [위키](https://github.com/AidALL/ghost-alice/wiki/홈)
+
 ## 빠른 설치
 
 [Windows용 PowerShell 7.6 이상 또는 Linux·macOS·WSL 터미널에서 사용할 명령을 복사하세요.](./getting-started/installation.md#빠른-설치) 어느 폴더에서든 한 줄로 설치하거나 갱신할 수 있습니다.
@@ -9,6 +11,8 @@
 [애드온 설치](./getting-started/installation.md#애드온-설치) · [앱 하나만 선택하기](./getting-started/installation.md#플랫폼-하나만-설치)
 
 ## 시작 안내
+
+[답변을 한 번 제출한 뒤 누가 검토하나요?](./reference/reply-review.md)에서 호스트의 표시, Core의 기록, 검토 모델의 판정을 구분합니다.
 
 1. [처음 설치하기](./getting-started/installation.md#빠른-설치) 또는 [설치본과 로컬 저장소 갱신하기](./getting-started/installation.md#업데이트).
 2. 업데이트가 막히면 [getting-started/troubleshooting.md](./getting-started/troubleshooting.md)를 확인해 주세요.
@@ -24,12 +28,14 @@
 | 목적 | 영어 | 한국어 |
 | --- | --- | --- |
 | 아키텍처와 책임 | [../../architecture.md](../../architecture.md) | [../../architecture_ko.md](../../architecture_ko.md) |
-| 문서 안내 | [../README.md](../README.md) | README.md |
+| 문서 안내 | [../README.md](../README.md) | [README.md](./README.md) |
 | 설치와 업데이트 절차 | [../getting-started/installation.md](../getting-started/installation.md) | [getting-started/installation.md](./getting-started/installation.md) |
 | Git·업데이트 문제 해결 | [../getting-started/troubleshooting.md](../getting-started/troubleshooting.md) | [getting-started/troubleshooting.md](./getting-started/troubleshooting.md) |
 | 설치 제거 | [../getting-started/uninstall.md](../getting-started/uninstall.md) | [getting-started/uninstall.md](./getting-started/uninstall.md) |
 | 저장소 구조 | [../reference/repository-structure.md](../reference/repository-structure.md) | [reference/repository-structure.md](./reference/repository-structure.md) |
+| 답변 제출과 사후 검토 | [../reference/reply-review.md](../reference/reply-review.md) | [reference/reply-review.md](reference/reply-review.md) |
 | 인스톨러 아키텍처 | [../reference/installer-architecture.md](../reference/installer-architecture.md) | [reference/installer-architecture.md](./reference/installer-architecture.md) |
+| 게이트웨이 설치 설계 | [../coding-convention/specs/2026-10-15-gateway-installer-design.md](../coding-convention/specs/2026-10-15-gateway-installer-design.md) | [coding-convention/specs/2026-10-15-gateway-installer-design.md](coding-convention/specs/2026-10-15-gateway-installer-design.md) |
 | 스킬 카탈로그 안내 | [../reference/skills.md](../reference/skills.md) | [reference/skills.md](./reference/skills.md) |
 | 애드온 | [../reference/addons.md](../reference/addons.md) | [reference/addons.md](./reference/addons.md) |
 | 언어 정책 | [../concepts/language-policy.md](../concepts/language-policy.md) | [concepts/language-policy.md](./concepts/language-policy.md) |

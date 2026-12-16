@@ -2,6 +2,8 @@
 
 [🇺🇸 English](./tool-output-semantics.md) | [🇰🇷 한국어](../ko/policies/tool-output-semantics.md)
 
+[Documentation](../README.md)
+
 Tool results distinguish an observation, an authenticated review, and an executed action. Human labels help readers; the documented machine fields govern consumers. Compatibility labels do not replace those fields.
 
 ## Host and hook responsibilities
@@ -14,17 +16,27 @@ Counts retain their declared unit. A unique finding count differs from physical 
 
 ## Review, output and continuation
 
-[Evidence and native delivery](../../architecture.md#evidence-and-native-delivery) separates the response model's checks from a requested review of the actual reply. Core returns the review status and references to the reviewer. A `reviewed` receipt means the reviewer supported the individual claims and the complete reply. An `unsupported` receipt means at least one judgment lacked support. The [review procedure](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md) covers missing evidence and recording failures.
+An authorized reviewer identifies the [stored reply](../reference/reply-review.md) by `reply_key`. Core returns the status of one review when recording it. On lookup, Core combines the judgments recorded for that key.
+
+| Status | What the recorded judgments establish |
+| --- | --- |
+| `unreviewed` | No judgment is recorded. |
+| `conflict` | Reviewers both supported and rejected the same claim or the same whole reply. |
+| `unsupported` | At least one judgment rejects a claim or the reply, with no conflict. |
+| `unavailable` | A reviewer could not decide at least one item and there is no conflict or rejection. |
+| `reviewed` | The reviewer supported the claims and the whole reply. |
 
 ```mermaid
 flowchart TD
-  M["Response model checks claims and the whole answer"] -->|One answer| H["Host displays the answer"]
-  H -->|Stop event| S["Stop handler checks the route and report format"]
-  S -->|observation_id, text and confirmed references| L["Ledger stores each observed reply"]
-  R["Authorized reviewer"] -->|reply_key| L
-  L -->|Reply, original selection and reviews for that key| R
-  R -->|Judgments on claims and reply| C["Core authenticates and records the review"]
-  C -->|Status and references| R
+  M["Response model"] -->|Submits one answer| H["Host displays the answer"]
+  H -->|Text supplied at Stop| S["Core checks the input link and report format"]
+  S -->|Stores text and confirmed links| L["Ledger"]
+  R["Authorized reviewer"] -->|Requests a reply by reply_key| C["Core review API"]
+  C -->|Requests the reply, original selection and judgments| L
+  L -->|Records for that key| C
+  C -->|Returns review material and status| R
+  R -->|Submits claim and whole-reply judgments| C
+  C -->|Checks links and source references, then stores judgments| L
 ```
 
 A review can support an accurate report of a failed test. The failure still leaves the corresponding criterion unresolved.

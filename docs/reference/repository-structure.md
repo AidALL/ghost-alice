@@ -2,6 +2,8 @@
 
 [🇺🇸 English](./repository-structure.md) | [🇰🇷 한국어](../ko/reference/repository-structure.md)
 
+[Documentation](../README.md)
+
 This document is the repository map.
 ## Contents
 
@@ -24,7 +26,8 @@ This document is the repository map.
 | [AGENTS.md](https://github.com/AidALL/ghost-alice/blob/main/AGENTS.md) | Project loader for the current host contract |
 | [Common governance](https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md) | Shared contract source composed with host-specific rules |
 | [CLAUDE.md](https://github.com/AidALL/ghost-alice/blob/main/CLAUDE.md) | Claude Code project rule entrypoint |
-| [index.html](../../index.html) | GitHub Pages homepage |
+| [index.html](../../index.html), [index_ko.html](../../index_ko.html) | English and Korean GitHub Pages entrypoints |
+| [Reply delivery and review](./reply-review.md) | How Core links input, selection, reply text and review judgments |
 
 ## Installer And Platforms
 

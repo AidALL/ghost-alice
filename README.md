@@ -28,21 +28,21 @@ If the installer asks to close apps, check the list and type `y` followed by Ent
 
 [If installation stops](./docs/getting-started/installation.md#if-installation-stops) · [Installation guide](./docs/getting-started/installation.md)
 
-## Version 0.6.2
+## Published release 0.6.4
 
-[Release v0.6.2](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.2) · [Website](https://aidall.github.io/ghost-alice/) · [Architecture](./architecture.md)
+[Release v0.6.4](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.4) · [Website](https://aidall.github.io/ghost-alice/) · [Release architecture](https://github.com/AidALL/ghost-alice/blob/v0.6.4/architecture.md)
 
-To install v0.6.2 exactly, run `bash install.sh --local-source` (Windows: `.\install.cmd --local-source`) in the extracted release archive or a checkout of the `v0.6.2` tag. See the [installation guide](./docs/getting-started/installation.md) for platform commands and [Update](./docs/getting-started/installation.md#update) for updating installed Core or your local checkout.
+To install v0.6.4 exactly, run `bash install.sh --local-source` (Windows: `.\install.cmd --local-source`) in the extracted release archive or a checkout of the `v0.6.4` tag. See the [installation guide](./docs/getting-started/installation.md) for platform commands and [Update](./docs/getting-started/installation.md#update) for updating installed Core or your local checkout.
 
 Core keeps session records in SQLite. Once installed, its management command can update the Core skills selected for each host from any directory.
 
-## How governed work proceeds
+## How Ghost-ALICE handles a request
 
 <img src="imgs/Ghost-ALICE_logo.png" alt="Ghost-ALICE OS logo" width="160">
 
-Ghost-ALICE records how the response model interpreted your request, which actions it planned to take and how it checked the evidence for its answer.
+When the response model forms or revises an interpretation for a task that requires tools, it shows you the goal and constraints it inferred. You can correct them as work proceeds. It proceeds with authorized work and stops any action that conflicts with your correction.
 
-The response model keeps the human user's objective and constraints, performs the work that the human user's instructions authorize, and judges whether contrary evidence affects a required result or dependency. It corrects affected work when needed and preserves supported results and unresolved requirements.
+The model checks claims against original evidence, judges the whole answer against the goal and constraints, and submits it once. The host displays it. Core stores the reply the host supplies at Stop. When review is required, an authorized reviewer [retrieves and judges that reply](./docs/reference/reply-review.md).
 
 See the [Core architecture](./architecture.md) for the standalone flow and [session gate matrix](./docs/policies/session-gate-matrix.md) for the detailed contract.
 
@@ -68,7 +68,7 @@ The [documentation index](./docs/README.md) links the paired English and Korean 
 
 The [agent visibility profile](./docs/getting-started/installation.md#agent-visibility-profile) controls how much governance output the user sees; the installation guide gives its default and each platform's command.
 
-See [troubleshooting](docs/getting-started/troubleshooting.md#intake-warning-and-doctor-lists) for the Ghost-ALICE intake warning and the doctor's intake lists.
+See [input records and diagnostics](docs/getting-started/troubleshooting.md#input-records-and-diagnostics) for when Core records input and which errors `--doctor` reports.
 
 Full uninstall:
 

@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Ghost-ALICE OS: a governance layer for Claude Code and Codex</title>
-  <meta name="description" content="Ghost-ALICE OS is a governance layer for Claude Code and Codex. It instructs the response model to keep the human user's objective and to check each claim against its original evidence, and it records the tool calls that Claude Code or Codex reports to it, with the file or command each one used, so that you can review them.">
+  <title>Ghost-ALICE OS — AI task review and activity records</title>
+  <meta name="description" content="Ghost-ALICE helps AI check its work against your request and correct omissions before replying. It records file paths and commands locally.">
   <link rel="alternate" hreflang="en" href="https://aidall.github.io/ghost-alice/">
   <link rel="alternate" hreflang="ko" href="https://aidall.github.io/ghost-alice/index_ko.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ghost-ALICE OS">
   <meta property="og:title" content="Ghost-ALICE OS">
-  <meta property="og:description" content="Ghost-ALICE OS is a governance layer for Claude Code and Codex. It instructs the response model to keep the human user's objective and to check each claim against its original evidence, and it records the tool calls that Claude Code or Codex reports to it, with the file or command each one used, so that you can review them.">
+  <meta property="og:description" content="Ghost-ALICE helps AI check its work against your request and correct omissions before replying. It records file paths and commands locally.">
   <meta property="og:url" content="https://aidall.github.io/ghost-alice/">
   <meta property="og:image" content="https://aidall.github.io/ghost-alice/imgs/Ghost-ALICE_logo.png">
   <meta property="og:image:alt" content="Ghost-ALICE OS logo">
@@ -27,397 +27,130 @@
       }
     })();
   </script>
-  <style>
-    :root,
-    html[data-theme="light"] {
-      color-scheme: light;
-      --bg: #f7f8f4;
-      --surface: #ffffff;
-      --surface-2: #eef2ed;
-      --ink: #18201b;
-      --muted: #59645e;
-      --subtle: #7d867f;
-      --line: #d8ded6;
-      --accent: #0f766e;
-      --accent-2: #b45309;
-      --accent-3: #334155;
-      --code: #101614;
-      --code-line: #27332f;
-      --topbar-bg: rgba(247, 248, 244, 0.92);
-      --support-bg: #edf1f2;
-      --theme-active: #ffffff;
-      --radius: 8px;
-      --shadow: 0 18px 50px rgba(24, 32, 27, 0.08);
-    }
-
-    @media (prefers-color-scheme: dark) {
-      :root:not([data-theme="light"]) {
-        color-scheme: dark;
-        --bg: #0d1117;
-        --surface: #151b22;
-        --surface-2: #202832;
-        --ink: #eef5f1;
-        --muted: #aeb9b4;
-        --subtle: #7f8a86;
-        --line: #29343f;
-        --accent: #2dd4bf;
-        --accent-2: #a78bfa;
-        --accent-3: #cbd5e1;
-        --code: #080d12;
-        --code-line: #1c2732;
-        --topbar-bg: rgba(13, 17, 23, 0.9);
-        --support-bg: #121a20;
-        --theme-active: #24313c;
-        --shadow: 0 18px 54px rgba(0, 0, 0, 0.28);
-      }
-    }
-
-    html[data-theme="dark"] {
-      color-scheme: dark;
-      --bg: #0d1117;
-      --surface: #151b22;
-      --surface-2: #202832;
-      --ink: #eef5f1;
-      --muted: #aeb9b4;
-      --subtle: #7f8a86;
-      --line: #29343f;
-      --accent: #2dd4bf;
-      --accent-2: #a78bfa;
-      --accent-3: #cbd5e1;
-      --code: #080d12;
-      --code-line: #1c2732;
-      --topbar-bg: rgba(13, 17, 23, 0.9);
-      --support-bg: #121a20;
-      --theme-active: #24313c;
-      --shadow: 0 18px 54px rgba(0, 0, 0, 0.28);
-    }
-
-    * { box-sizing: border-box; }
-    html { background: var(--bg); }
-    body {
-      margin: 0;
-      background: var(--bg);
-      color: var(--ink);
-      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      line-height: 1.55;
-      transition: background-color 160ms ease, color 160ms ease;
-    }
-    html[lang="ko"] body { word-break: keep-all; }
-    a { color: inherit; }
-    .wrap { width: min(1120px, calc(100% - 40px)); margin: 0 auto; }
-    .topbar {
-      position: sticky;
-      top: 0;
-      z-index: 20;
-      background: var(--topbar-bg);
-      border-bottom: 1px solid var(--line);
-      backdrop-filter: blur(14px);
-    }
-    .topbar-inner {
-      min-height: 64px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 20px;
-    }
-    .brand {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      text-decoration: none;
-      font-weight: 760;
-    }
-    .brand img { width: 30px; height: 30px; }
-    .nav {
-      display: flex;
-      align-items: center;
-      gap: 16px;
-      color: var(--muted);
-      font-size: 14px;
-    }
-    .nav a { text-decoration: none; }
-    .topbar-actions {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      min-width: 0;
-    }
-    .theme-toggle {
-      display: inline-flex;
-      align-items: center;
-      gap: 2px;
-      padding: 3px;
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      background: var(--surface-2);
-    }
-    .theme-option {
-      min-height: 30px;
-      padding: 0 9px;
-      border: 0;
-      border-radius: 6px;
-      background: transparent;
-      color: var(--muted);
-      cursor: pointer;
-      font: inherit;
-      font-size: 12px;
-      font-weight: 720;
-    }
-    .theme-option[aria-pressed="true"] {
-      background: var(--theme-active);
-      color: var(--ink);
-      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
-    }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      min-height: 40px;
-      padding: 0 14px;
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      background: var(--surface);
-      color: var(--ink);
-      text-decoration: none;
-      font-size: 14px;
-      font-weight: 680;
-      cursor: pointer;
-      transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
-    }
-    .hero {
-      --hero-lockup-width: clamp(15rem, 21vw, 18rem);
-      --hero-action-width: min(100%, 36rem);
-      padding: 40px 0 28px;
-    }
-    .hero-grid {
-      display: grid;
-      grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
-      gap: 36px;
-      align-items: center;
-    }
-    .hero-grid > * { min-width: 0; }
-    .eyebrow {
-      color: var(--accent);
-      font-size: 13px;
-      font-weight: 760;
-      text-transform: uppercase;
-    }
-    .hero-copy {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      text-align: center;
-    }
-    .sr-only {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      padding: 0;
-      margin: -1px;
-      overflow: hidden;
-      clip: rect(0, 0, 0, 0);
-      white-space: nowrap;
-      border: 0;
-    }
-    .hero-logo-lockup {
-      inline-size: min(100%, var(--hero-lockup-width));
-      margin: 14px auto 22px;
-      border-radius: var(--radius);
-      background: #050b1a;
-      box-shadow: var(--shadow);
-      overflow: hidden;
-    }
-    .hero-logo-lockup img {
-      width: 100%;
-      height: auto;
-      display: block;
-    }
-    .lead {
-      max-inline-size: min(100%, 36rem);
-      color: var(--muted);
-      font-size: 18px;
-    }
-    .actions {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: center;
-      inline-size: var(--hero-action-width);
-      gap: 10px;
-      margin-top: 26px;
-    }
-    .hero-visual { display: flex; justify-content: center; }
-    code { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace; }
-    section { padding: 56px 0; }
-    .section-head {
-      display: flex;
-      justify-content: space-between;
-      gap: 20px;
-      align-items: end;
-      margin-bottom: 22px;
-    }
-    h2 {
-      margin: 0;
-      font-size: 40px;
-      line-height: 1.08;
-      letter-spacing: 0;
-    }
-    .section-note {
-      max-width: 520px;
-      color: var(--muted);
-      margin: 0;
-    }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 14px;
-    }
-    .card {
-      min-height: 150px;
-      padding: 18px;
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      background: var(--surface);
-    }
-    .card h3 {
-      margin: 0 0 8px;
-      font-size: 18px;
-    }
-    .card p {
-      margin: 0 0 14px;
-      color: var(--muted);
-      font-size: 14px;
-    }
-    .card a {
-      color: var(--accent);
-      font-weight: 720;
-      text-decoration: none;
-    }
-    .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-    .eyebrow a { color: inherit; }
-    .section-text {
-      max-width: 46rem;
-      margin: 0 0 18px;
-      color: var(--muted);
-      font-size: 18px;
-    }
-    .section-text a { color: var(--accent); font-weight: 720; }
-    .actions.start { justify-content: flex-start; inline-size: auto; }
-
-    a:focus-visible, button:focus-visible { outline: 3px solid var(--accent-2); outline-offset: 4px; }
-    .skip-link { position: absolute; top: -80px; left: 12px; padding: 12px; background: var(--surface); z-index: 30; }
-    .skip-link:focus { top: 8px; }
-    .support-section { background: var(--support-bg); }
-    footer {
-      padding: 28px 0;
-      border-top: 1px solid var(--line);
-      color: var(--subtle);
-      font-size: 13px;
-    }
-    @media (max-width: 900px) {
-      .hero-grid { grid-template-columns: 1fr; }
-      .hero-visual { grid-row: 1; }
-      .hero { padding-top: 24px; }
-      .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .nav { width: 100%; order: 3; flex-wrap: wrap; gap: 8px 14px; font-size: 13px; }
-      .topbar-inner { gap: 10px; flex-wrap: wrap; padding-block: 10px; }
-    }
-    @media (max-width: 680px) {
-      h2 { font-size: 32px; }
-      .lead { font-size: 17px; }
-      .actions {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-      .btn {
-        min-width: 0;
-        padding: 0 10px;
-      }
-      .grid { grid-template-columns: 1fr; }
-      .section-text { font-size: 17px; }
-      .section-head { display: block; }
-      .section-note { margin-top: 10px; }
-    }
-    @media (max-width: 560px) {
-      .wrap { width: min(1120px, calc(100% - 28px)); }
-      .brand span { max-width: 150px; }
-      .theme-option { padding: 0 7px; }
-      h2 { font-size: 28px; }
-    }
-    section[id] { scroll-margin-top: 112px; }
-  </style>
+  <link rel="icon" href="./icon.png">
   <link rel="stylesheet" href="./docs/assets/quick-install.css">
+  <link rel="stylesheet" href="./docs/assets/home.css">
   <script defer src="./docs/assets/quick-install.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
-  <header class="topbar"><div class="wrap topbar-inner">
-    <a class="brand" href="./"><img src="icon.png" alt="" aria-hidden="true"><span>Ghost-ALICE OS</span></a>
-    <nav class="nav" aria-label="Primary">
-      <a href="#get-started">Install</a><a href="#why">Why</a><a href="#features">Features</a><a href="#how-it-works">How it works</a><a href="#routes">Docs</a><a href="https://github.com/AidALL/ghost-alice/wiki">Wiki</a>
+  <header class="topbar"><div class="wrap">
+    <a class="brand" href="./index.html"><img src="icon.png" alt="" width="33" height="33">Ghost-ALICE OS</a>
+    <nav aria-label="Main navigation">
+      <a href="#get-started">Install</a>
+      <a href="#features">Features</a>
+      <a href="#how-it-works">How it works</a>
+      <a href="#routes">Docs</a>
+      <a href="https://github.com/AidALL/ghost-alice">GitHub <span aria-hidden="true">↗</span></a>
     </nav>
-    <div class="topbar-actions">
-      <a class="btn language-link" href="./index_ko.html" lang="ko" hreflang="ko">한국어</a>
-      <div class="theme-toggle" role="group" aria-label="Theme">
-        <button class="theme-option" type="button" data-theme-choice="system" aria-pressed="true">System</button>
-        <button class="theme-option" type="button" data-theme-choice="light" aria-pressed="false">Light</button>
-        <button class="theme-option" type="button" data-theme-choice="dark" aria-pressed="false">Dark</button>
+    <div class="tools">
+      <a class="language" href="./index_ko.html" lang="ko" hreflang="ko">한국어</a>
+      <div class="themes" role="group" aria-label="Theme">
+        <button class="theme-option" type="button" data-theme-choice="system" title="Auto" aria-label="Auto" aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v13H3z M8 21h8 M12 17v4"/></svg></button>
+        <button class="theme-option" type="button" data-theme-choice="light" title="Light" aria-label="Light" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1.5 1.5 M17.5 17.5L19 19 M5 19l1.5-1.5 M17.5 6.5L19 5 M17 12a5 5 0 1 1-10 0a5 5 0 1 1 10 0"/></svg></button>
+        <button class="theme-option" type="button" data-theme-choice="dark" title="Dark" aria-label="Dark" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 14A9.5 9.5 0 0 1 10 3a9 9 0 1 0 11 11Z"/></svg></button>
       </div>
     </div>
   </div></header>
   <main id="main" tabindex="-1">
-    <section class="hero" id="get-started" aria-labelledby="hero-heading"><div class="wrap hero-grid">
-      <div class="hero-copy">
-        <div class="eyebrow">Agent governance layer · <a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.6.2">Core 0.6.2</a></div>
-        <h1 class="sr-only" id="hero-heading">Ghost-ALICE OS</h1>
-        <div class="hero-logo-lockup"><img src="imgs/Ghost-ALICE_logo.png" alt="Ghost-ALICE OS"></div>
-        <p class="lead">Use Ghost-ALICE to review how Claude Code and Codex interpreted your request, which commands they ran and which files they used.</p>
-        <div class="actions"><a class="btn" href="./docs/getting-started/installation.html">Installation guide</a><a class="btn" href="https://github.com/AidALL/ghost-alice">View on GitHub</a></div>
+    <section class="hero" id="why" aria-labelledby="hero-heading">
+      <div class="wrap hero-grid">
+        <div class="hero-logo-lockup"><img src="imgs/Ghost-ALICE_logo.png" alt="Ghost-ALICE OS" width="1254" height="1254" fetchpriority="high"></div>
+        <div class="intro">
+          <h1 id="hero-heading">AI checks its work<br><em>before it replies</em></h1>
+          <p class="lead">The AI checks the result against your goal, corrects omissions and tells you what it couldn’t verify. Ghost-ALICE logs file paths and commands on your computer.</p>
+          <a class="jump" href="#get-started">Install or update <span aria-hidden="true">↓</span></a>
+          <div class="support">
+            <div id="support-label">Published release <a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.6.4">Core 0.6.4</a></div>
+            <table aria-labelledby="support-label">
+              <tr><th scope="row">Generative backend</th><th scope="col">Claude</th><th scope="col">GPT</th></tr>
+              <tr><th scope="row">Host app</th><td>Claude Code</td><td>Codex</td></tr>
+            </table>
+          </div>
+        </div>
+        <fieldset class="examples">
+          <legend>Example task</legend>
+          <input name="case" id="report" type="radio" aria-controls="report-example" checked>
+          <label for="report">Report review</label>
+          <input name="case" id="code" type="radio" aria-controls="code-example">
+          <label for="code">Code fix</label>
+          <div class="sample" id="report-example">
+            <p class="request">“Check the sales total. Leave the original files alone.”</p>
+            <dl>
+              <div><dt>Scope</dt><dd>Read both files and compare only the sales totals.</dd></div>
+              <div><dt>Totals</dt><dd><code>report.pdf</code> $12,000 · <code>sales.xlsx</code> $12,500</dd></div>
+              <div><dt>Result</dt><dd><strong>The report is $500 lower.</strong> Both files match their originals.</dd></div>
+            </dl>
+          </div>
+          <div class="sample" id="code-example">
+            <p class="request">“Fix the login error. Keep the screen as it is.”</p>
+            <dl>
+              <div><dt>Scope</dt><dd>Change login logic only. Leave the UI untouched.</dd></div>
+              <div><dt>Activity</dt><dd>Edited <code>auth.js</code> and ran <code>npm test</code></dd></div>
+              <div><dt>Result</dt><dd>Three login tests passed. <strong>UI untested</strong></dd></div>
+            </dl>
+          </div>
+        </fieldset>
       </div>
-      <div class="hero-visual"><div class="quick-panel">
-        <h2>Install or update in one line</h2>
-        <p>Save your work and open PowerShell or Terminal. Copy the command for your system, paste it and press Enter.</p>
-        <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
-        <details><summary>Show command</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
-        <h3><span>Linux · macOS · WSL <small>Terminal</small></span></h3>
-        <details><summary>Show command</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
-        <p class="install-help">If asked to close apps, type <code>y</code> and press Enter only if you agree.<br><a href="https://git-scm.com/downloads">Git required</a> · <a href="https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows">Windows requires PowerShell 7.6+</a></p>
-        <p class="install-links"><a href="./docs/getting-started/installation.html#if-installation-stops">If installation stops</a> · <a href="./docs/getting-started/installation.html#update">Update guide</a></p>
-      </div></div>
-    </div></section>
-    <section class="support-section" id="why" aria-labelledby="why-heading"><div class="wrap">
-      <div class="section-head"><h2 id="why-heading">Floor, not ceiling</h2></div>
-      <p class="section-text">A response model makes common mistakes: it forgets a constraint set early in a long session, reports success before checking the result, and carries out work beyond the request. You cannot easily see what the response model read and changed. Ghost-ALICE is designed to keep the quality of the response model's work above an acceptable floor. Raising the ceiling that the most skilled user already reaches is not its goal. <a href="https://github.com/AidALL/ghost-alice/wiki/Design-Principles">Read the design principles</a></p>
-    </div></section>
-    <section id="features" aria-labelledby="features-heading"><div class="wrap">
-      <div class="section-head"><h2 id="features-heading">What Ghost-ALICE instructs the response model to do</h2></div>
-      <div class="grid grid-4">
-<div class="card"><h3>Records how it interpreted the human user's input</h3><p>When work requires tools and the response model forms or changes its interpretation of the objective, constraints or acceptance criteria, it records that interpretation in the ledger and shows it to the user before the next tool call. It skips this record when it only reads local files or repository state and reports what it found. When the human user's input allows more than one reasonable reading and the next action depends on the reading, it asks the human user before that action.</p><a href="https://github.com/AidALL/ghost-alice/wiki/Design-Principles#comparison-and-feedback">Design principles</a></div>
-<div class="card"><h3>Checks claims against evidence</h3><p>The response model checks each claim against its original evidence and the whole answer against the human user's objective. When no evidence supports an acceptance criterion, it reports that acceptance criterion as failed or unresolved instead of claiming completion.</p><a href="https://github.com/AidALL/ghost-alice/wiki/Verification-and-Evidence">Verification and evidence</a></div>
-<div class="card"><h3>Writes a boundary contract before implementing</h3><p>Before it starts implementing, the response model writes a boundary contract within the work that the human user's instructions authorize. It declares the targets it may read or change and the actions it may take next, and records the prohibited paths, layers and actions, the acceptance criteria and the stop conditions. The prohibitions may come from the human user, the project instructions or the response model's self-declared narrower limits; the boundary contract's fields do not label each prohibition's source. The response model checks each tool call against the boundary contract before making it.</p><a href="https://github.com/AidALL/ghost-alice/blob/main/boundary-contract/SKILL.md">Boundary contract</a></div>
-<div class="card"><h3>Shows its intent and key changes</h3><p>Before a tool call that gathers information for a decision it has not made yet, the response model states the call's intent and reason. Its answer shows the key changes with their content. Independently of the response model, the io-trace hook writes an io-trace record for each tool call that Claude Code or Codex reports to it.</p><a href="https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#io-trace-transparency-rule">io-trace rule</a></div>
+    </section>
+    <section id="get-started" aria-labelledby="install-heading">
+      <div class="wrap install">
+        <div class="instruction">
+          <h2 id="install-heading">Installation and updates</h2>
+          <p>Open the app once to finish setup and save your work. Run the command in a new terminal to install from <code>main</code> on GitHub.</p>
+        </div>
+        <div class="platform">
+          <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
+          <details><summary>Show command</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
+        </div>
+        <div class="platform">
+          <h3><span>Linux · macOS · WSL <small>Terminal</small></span></h3>
+          <details><summary>Show command</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
+        </div>
+        <div class="notes">
+          <p>Check the listed programs and exit method before entering <code>y</code>. See <a href="./docs/getting-started/installation.html#close-programs-before-installation">how the installer closes programs</a>. Reopen the apps after installation. <a href="https://git-scm.com/downloads">Git required</a> · <a href="https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows">Windows requires PowerShell 7.6+</a></p>
+          <p><a href="./docs/getting-started/installation.html#if-installation-stops">If installation stops</a> · <a href="./docs/getting-started/installation.html#update">Update guide</a></p>
+        </div>
       </div>
-    </div></section>
-    <section id="how-it-works" aria-labelledby="how-heading"><div class="wrap">
-      <div class="section-head"><h2 id="how-heading">How it works</h2></div>
-      <p class="section-text">Ghost-ALICE Core consists of the common contract, the skills and Core code (hooks, the intent ledger and the context gateway). An adapter translates Core for Claude Code or for Codex, and the installer installs the result into that host. Following Core's instructions, the response model carries out the work that the human user's instructions authorize and judges what its results mean. Core code stores the records the response model submits (interpreted-as, response route and response review) in the intent ledger and authenticates each record and its link to its source. Ghost-ALICE's design assumes a response model that follows the human user's instructions and the installed common contract. Ghost-ALICE instructs and records, and its Core code blocks no tool call or answer.</p>
-      <div class="actions start"><a class="btn" href="./architecture.html">Read the Core architecture</a><a class="btn" href="https://github.com/AidALL/ghost-alice/wiki/Design-Principles#structure-boundaries">Structure boundaries</a></div>
-    </div></section>
-    <section id="addons" aria-labelledby="addons-heading"><div class="wrap"><div class="section-head"><h2 id="addons-heading">Addons</h2><p class="section-note">An addon is installed from its own repository or a local path with <code>bash install.sh --addon-source &lt;repository-or-path&gt;</code>. The installer registers the addon's skills and observational hooks with the host, and the hook runner never lets those hooks block the host. Installing an addon does not authorize any work: under the common contract, the response model calls an addon's skills only for work that the human user's instructions authorize. The addon's own documentation describes what it adds.</p></div>
-<div class="actions start"><a class="btn" href="./docs/reference/addons.html">Addon install sources</a><a class="btn" href="https://github.com/AidALL/ghost-alice/wiki/Addon-Authoring">Addon authoring</a></div>
-</div></section>
-    <section id="routes" aria-labelledby="docs-heading"><div class="wrap">
-      <div class="section-head"><h2 id="docs-heading">Documentation</h2><p class="section-note">To learn the design, read the <a href="https://github.com/AidALL/ghost-alice/wiki">wiki</a> in order. To install and run Ghost-ALICE, start with the <a href="./docs/README.html#start-here">Start here section of the documentation index</a>. English and Korean pages describe the same behavior.</p></div>
-      <div class="grid">
-<div class="card"><h3><a href="./docs/getting-started/installation.html">Installation and updates</a></h3><p>How to install, update, check and repair Ghost-ALICE, and how to choose the hosts it installs into.</p></div>
-<div class="card"><h3><a href="./docs/getting-started/troubleshooting.html">Troubleshooting</a></h3><p>How to recover a blocked update of the install source, make the host trust and reload the hooks, review the backups that a pending merge warning reports, and read the intake warning and the doctor (<code>--doctor</code>) lists.</p></div>
-<div class="card"><h3><a href="./docs/getting-started/uninstall.html">Uninstall</a></h3><p>How to remove or restore only the entries that the installer recorded as installed or changed, keeping your files.</p></div>
-<div class="card"><h3><a href="./docs/policies/session-gate-matrix.html">Session contracts</a></h3><p>For each procedure the response model follows (work selection, intent ledger records, focus, tool checkpoints, response reviews), the condition that starts it and the skill or common-contract rule that owns it.</p></div>
-<div class="card"><h3><a href="./docs/policies/installer-platform-compatibility-matrix.html">Platform compatibility</a></h3><p>The behavior the installer must keep on each host and shell, and the test or validation that checks each behavior.</p></div>
-<div class="card"><h3><a href="./docs/reference/skills.html">Skill catalog</a></h3><p>Where the list of installable skills (<code>skill-catalog/skills.json</code>) is and how to update it.</p></div>
+    </section>
+    <section class="wrap block" id="features" aria-labelledby="features-heading">
+      <h2 id="features-heading">How the AI reviews its work</h2>
+      <ol class="steps">
+        <li><h3>Request and scope</h3><p>For tasks that use tools, the AI shows its interpretation of your goal and constraints when it forms or revises it. If you correct it, the AI stops actions that conflict with your correction.</p><a href="https://github.com/AidALL/ghost-alice/wiki/Design-Principles">Design principles <span aria-hidden="true">↗</span></a></li>
+        <li><h3>Files and commands</h3><p>Ghost-ALICE records file paths and commands from tool calls reported by the app.</p><a href="https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#io-trace-transparency-rule">How tool calls are recorded <span aria-hidden="true">↗</span></a></li>
+        <li><h3>Checks and corrections</h3><p>The AI checks each requirement against source material or test results. If it missed something, it corrects what it can within the agreed scope and checks again.</p><a href="https://github.com/AidALL/ghost-alice/wiki/Verification-and-Evidence">Verification and evidence <span aria-hidden="true">↗</span></a></li>
+      </ol>
+    </section>
+    <section class="wrap block" id="how-it-works" aria-labelledby="how-heading">
+      <h2 id="how-heading">How it works</h2>
+      <div class="explanation">
+        <p>On first installation, the installer looks for the settings folder of each supported app and adds instructions, skills and hooks to the apps it finds. The AI follows the instructions. Hooks record the activity the app reports, and Core keeps the session records in a local database.</p>
+        <p>The app controls tool permissions and displays the answer. A Ghost-ALICE Stop notice cannot change the answer or start another task.</p>
+        <p><strong>Reply delivery</strong> · The AI submits the answer once. The app displays it. Core stores the answer the app sends at Stop and links the input and work selection it can confirm. When needed, an authorized reviewer retrieves the answer by key.</p>
+        <a href="./docs/reference/reply-review.html">Reply delivery and review</a> · <a href="./architecture.html">Core architecture</a> · <a href="https://github.com/AidALL/ghost-alice/blob/main/boundary-contract/SKILL.md">Task boundaries</a> · <a href="https://github.com/AidALL/ghost-alice/wiki/Design-Principles#structure-boundaries">Limits</a>
       </div>
-    </div></section>
+    </section>
+    <section class="wrap block" id="routes" aria-labelledby="docs-heading">
+      <div><h2 id="docs-heading">Documentation</h2>
+        <a href="./docs/README.html#start-here">All guides</a> · <a href="https://github.com/AidALL/ghost-alice/wiki">Wiki</a>
+      </div>
+      <div class="links">
+        <a href="./docs/getting-started/installation.html">Installation and updates <span aria-hidden="true">→</span></a>
+        <a href="./docs/getting-started/troubleshooting.html">Troubleshooting <span aria-hidden="true">→</span></a>
+        <a href="./docs/getting-started/uninstall.html">Uninstall <span aria-hidden="true">→</span></a>
+        <a href="./docs/policies/installer-platform-compatibility-matrix.html">Platform support <span aria-hidden="true">→</span></a>
+        <a href="./docs/policies/session-gate-matrix.html">Session rules <span aria-hidden="true">→</span></a>
+        <a href="./docs/reference/skills.html">Skill catalog <span aria-hidden="true">→</span></a>
+      </div>
+    </section>
+    <section class="wrap block" id="addons" aria-labelledby="addons-heading">
+      <h2 id="addons-heading">Addons</h2>
+      <div class="explanation"><p>You can install extra skills and hooks from an addon repository or a local folder. Installing an addon does not grant permission to act.</p>
+        <a href="./docs/reference/addons.html">Install addons</a> · <a href="https://github.com/AidALL/ghost-alice/wiki/Addon-Authoring">Write an addon</a>
+      </div>
+    </section>
   </main>
-  <footer><div class="wrap">Released under the <a href="https://github.com/AidALL/ghost-alice/blob/main/LICENSE">Apache-2.0 license</a>.</div></footer>
+  <footer><div class="wrap"><a href="https://github.com/AidALL/ghost-alice">Ghost-ALICE OS ↗</a><a href="https://github.com/AidALL/ghost-alice/blob/main/LICENSE">Apache-2.0</a></div></footer>
   <script>
     const themeButtons = Array.from(document.querySelectorAll("[data-theme-choice]"));
     const validThemes = new Set(["system", "light", "dark"]);

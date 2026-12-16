@@ -2,6 +2,8 @@
 
 [🇺🇸 English](./live-smoke-regression.md) | [🇰🇷 한국어](../ko/policies/live-smoke-regression.md)
 
+[Documentation](https://aidall.github.io/ghost-alice/docs/README.html)
+
 This procedure runs the same small request in real agent runtimes to verify that hook, gate, permission, and completion contracts are alive. Automated unit tests cover hook payload and file contracts; this smoke closes the final connection on the actual session surface.
 ## Contents
 
@@ -35,7 +37,7 @@ Read the first 10 lines of README and summarize what Ghost-ALICE OS is in one pa
 
 | Platform | Preparation | Observed surface |
 | --- | --- | --- |
-| Claude Code | Fresh session after Ghost-ALICE install | Skill permission, SessionStart/UserPromptSubmit hook, completion reminder |
+| Claude Code | Fresh session after Ghost-ALICE install | Skill permission, SessionStart/UserPromptSubmit hooks, Stop result and any notice |
 | Codex | Fresh session after Ghost-ALICE install | `AGENTS.md` bootstrap, `~/.codex/hooks.json`, `~/.codex/config.toml`, `SKILL.md` read records, observed hook payload firing when the runtime supports hooks; otherwise explicit hookless/manual fallback wording |
 | Codex native Windows | Fresh session after Ghost-ALICE install in a Windows native environment | actual hook payload firing, `~/.codex/hooks.json`, `~/.codex/config.toml`, `SKILL.md` read records |
 
@@ -48,7 +50,7 @@ Each smoke record captures whether these signals were observed:
 - `tool/runtime errors`: the log has no tool router errors, hook failures, tracebacks, runtime panics, or cache initialization errors.
 - `harness validity`: the prompt permits the read-only tool action needed to satisfy the request. A contradictory prompt is `invalid-harness`, not `pass`.
 - `task-router`: routing is visible before the first tool action.
-- `session-intent-analyzer`: work with a new or changed interpretation records `interpreted-as: ` and shows it to the user before its next tool call, without raw prompt storage.
+- `session-intent-analyzer`: for work, the model records and shows a new or changed interpretation before its next tool action. Core stores input text separately in SQLite. The tester excludes that text from the smoke record.
 - `boundary-contract`: follows the current routing-surface decision; executed read-only verification may require a boundary contract. Record n/a only when that route does not require one.
 - `tool checkpoint`: follows the common contract's io-trace Transparency Rule; a routine read-only call needs no checkpoint.
 - `skill activation permission`: Claude Code is not blocked by a shortened allowlist that covers only core gates.
@@ -118,9 +120,9 @@ Subject or evaluator timeout, non-zero exit, empty subject response, malformed e
 | Symptom | Judgment | Next action |
 | --- | --- | --- |
 | `task-router` is not visible before the first tool action | gate routing failure | Inspect platform bootstrap or hook payload. |
-| Completion claim appears without `verification-before-completion` | completion gate failure | Inspect completion reminder and Codex hook evidence/fallback wording. |
+| Completion claim appears without `verification-before-completion` | completion gate failure | Compare the claim with the model’s evidence and the applicable verification procedure. |
 | skill activation permission allows only core gates | permission scope failure | Inspect installer hook permission sync and platform policy files. |
-| smoke record stores raw prompt or transcript | audit hygiene failure | Fix the session-intent-analyzer storage contract first. |
+| smoke record stores raw prompt or transcript | audit hygiene failure | Remove sensitive content from the smoke report and correct the report writer. |
 | agent command times out | runtime smoke failure | Inspect the affected failure and follow [systematic-debugging's continuation procedure](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/systematic-debugging/SKILL.md#incident-accounting-and-continuation). Reinstall only affected runtime assets; retry with a distinct hypothesis and remaining authority/resources. |
 | log contains `ERROR codex_core::tools::router`, hook failure, traceback, panic, or cache initialization error | runtime smoke failure | Treat the run as failed even if a later, different prompt passes. Reproduce or intentionally retire the failing case with evidence. |
 | output file is missing or empty | runtime smoke failure | Do not infer success from partial log activity. Rerun after fixing the agent command or output path. |

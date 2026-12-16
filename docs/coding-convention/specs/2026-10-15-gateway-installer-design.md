@@ -2,26 +2,17 @@
 
 [🇺🇸 English](./2026-10-15-gateway-installer-design.md) | [🇰🇷 한국어](../../ko/coding-convention/specs/2026-10-15-gateway-installer-design.md)
 
-Status: implemented in the source checkout; local verification (the stage in which the project's tests and local CI pass on the checkout) and remote publication are separate stages. No installer deployment or native-service restart has targeted the actual user HOME during this restructuring. Existing source links continue to expose this checkout's installer files.
+[Documentation](../../README.md)
+
+This design describes the gateway installer lifecycle and module responsibilities. For supported commands and requirements see the [installation guide](../../getting-started/installation.md). The [installer architecture](../../reference/installer-architecture.md) describes the current operations and ownership.
 
 ## Scope
 
-Restructure installation, refresh, removal and recovery for the optional context gateway, including the general installer's replacement of gateway dependencies and Core cleanup's deletion of those dependencies. Core response processing, context selection, native hooks and addon logic are outside this change. Their installer callers may change; their feature behavior must remain unchanged. Subscription authentication, model selection and native thinking settings remain unchanged.
+Gateway installation, refresh, detachment and recovery coordinate changes to the files the service uses. The Core installer checks how replacing the shared runtime, updating managed sources or uninstalling components affects the service.
 
-Publication remains one sole-author commit per repository. This design adds no release, remote review request, persistent installation backup or new checkout. Existing recovery material and local changes that this work did not make remain intact; those changes were already present in the checkout, and git does not record who made them. Removal of obsolete generated files follows the same ownership and transaction rules as other mutations.
+## Callers and responsibilities
 
-## Current callers and structural cause
-
-The observations below describe the source inspected for this design, before production restructuring.
-
-- `_shared/context_gateway_install.py:install` combines source inspection, ownership checks, provider rendering, filesystem preparation, native service control, receipt publication and rollback.
-- Its `detach_for_uninstall` separately implements discovery, dependency checks, service control and another rollback loop. Missing registration has a separate native discovery branch that can confuse unavailable discovery with confirmed absence and checks argv without the ledger dependency in state.
-- `_shared/uninstall_cleanup.py:build_report` previews actual removal targets and invokes detachment before its own destructive cleanup. This ordering must be retained.
-- `_shared/installer/transaction.py:install_shared` can replace the installed skills `_shared` tree and `sync_runtime_shared` can replace the runtime `_shared` tree. These are additional gateway dependency mutation routes; restructuring only the gateway's explicit install function would leave them outside service coordination.
-- `_shared/installer/source.py:update_source` performs the managed source checkout update. When installed runtime directories link into that checkout, this route can also change live gateway dependencies and must enter the same coordination before changing affected source files. Arbitrary external edits to a source checkout are not made transactional by the installer.
-- `_shared/install_transaction.py` already stages filesystem replacement. A new service coordinator must reuse its filesystem mechanisms where applicable, with explicit reversible results, rather than establish a second independent rollback owner around a completed opaque operation.
-
-The source implementation now uses `ReplacementBatch` in `_shared/install_transaction.py` for reversible file-tree swaps and `SourceUpdate` in `_shared/installer_source_update.py` for reversible Git updates. The gateway transaction invokes their `publish` and `restore` operations. Unrelated operations retain their own filesystem/Git transaction without gateway service changes. Shell/PowerShell entrypoints delegate these effects; they do not implement another gateway recovery loop. The bootstrap updater's old-checkout rescue path is allowed only after gateway absence is established when the coordination helper is missing.
+`ReplacementBatch` in `_shared/install_transaction.py` owns reversible file replacement. `SourceUpdate` in `_shared/installer_source_update.py` owns reversible Git updates. The gateway transaction calls their `publish` and `restore` operations. Unrelated changes proceed without stopping the service. The uninstaller detaches the gateway before removing files it depends on.
 
 ## Required behavior
 
@@ -239,18 +230,3 @@ flowchart TD
 ```
 
 An uncertain stop before file replacement has its own held result and never claims restoration. If a stop was positively established and a later observation fails, recovery may restore the prior service only after validating its artifacts. A concurrently edited runtime is never restarted as a certified prior runtime.
-
-## Sequence review and implementation gates
-
-| Ordering constraint | Design judgment |
-| --- | --- |
-| Inspect and plan before installed-artifact mutation. | All routes use inventory → policy/plan → transaction. Lock acquisition is control coordination, not deployment. |
-| Confirm absence before replacing active dependencies. | Explicit gate before the shared apply phase, including general installer payload replacement. |
-| Readiness before enabling a newly configured provider. | Candidate readiness precedes provider application. |
-| Installation receipt before matching registration. | Registration is the final ownership publication token; interrupted pairs fail authentication. |
-| Gateway detachment before Core dependency deletion. | Cleanup consumes a successful detach or proven independence; held/restored results block dependent deletion. |
-| Candidate absence before rollback, restored runtime validation before restart. | Both precede their dependent effects in the recovery flow. |
-| Artifact cleanup after ownership publication; first-install cleanup after safe recovery. | Retirement is journaled; failure uses the same recovery owner. |
-| Exactly one recovery owner, with downward module dependencies. | Transaction owns the phase machine; platform and filesystem primitives expose effects/results without hidden whole-operation recovery. |
-
-The sequence table records design judgments. Executable coverage is in `_shared/test_context_gateway_install.py`, `_shared/test_context_gateway_uninstall.py`, `_shared/test_gateway_payload_update.py` and `_shared/test_gateway_installer_faults.py`. The subprocess fixture uses a private HOME/config/state, a private launchctl simulator and an actual loopback gateway process. It exercises native discovery/stop/start failures, partial writes, readiness failure, concurrent edits and uncertain recovery, including exit codes. General payload replacement and a linked checkout update have their own participant/recovery coverage. Local observations do not establish actual user-installation adoption, remote CI acceptance or whole-upgrade completion. Intermediate remote automatic review remains stopped during local development; final publication, which the human user decides, follows the existing CI and remote automatic-review conditions.
