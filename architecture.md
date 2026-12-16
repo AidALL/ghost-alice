@@ -135,7 +135,6 @@ On Stop, Core code's Stop script compares the answer with its recorded review an
 ```text
 Ghost-ALICE Stop notice: the recorded review does not support 1 of 2 claims.
 - Not supported (criterion c2): the report was checked
-- Remaining work: unknown; the response model made no declaration for this input
 ```
 
 Before an add-on Stop hook runs, the runner builds this Stop's message with the same Core code and records it in the file unless the file already holds the same message. The runner then runs the add-on's script with the file's full path in `GHOST_ALICE_STOP_NOTICE_FILE`. The host does not order the Stop hooks of one event; Claude Code runs them in parallel. Core code's Stop script and the add-on hook's runner build the message from the same Stop event JSON and ledger. When that JSON carries the answer text, the two messages are the same: whichever runs first records the message, and the other finds it in the file and leaves the file unchanged. The add-on installer registers add-on hooks only for PostToolUse and SessionStart, so an installation has no add-on Stop hook.
@@ -222,4 +221,8 @@ Supported results retain their original evidence, verification times and correct
 
 ## Necessary-work declaration
 
-The response model declares current necessary unprocessed work, its reason and the next needed information in the route that Core code stores. Core code authenticates the selected criteria, the current input that Core code recorded, declared boundary and original-source references without copying their bodies. When originals change, Core code holds only the dependent items of the remaining work that the response model declared while preserving work and proof. Core code records this declaration and schedules none of the work it names; only a later prompt that the host delivers under the user role starts that work. Core code's Stop script writes the declared rows into the Stop notice message; the host shows them in the notice text, and anyone can read them in `stop-notice.json`.
+The model registers its selection for the input it is answering. It declares known follow-up or an explicit empty list if no later action is necessary. When only the result of a pending check can settle the question, the model [submits that fact](session-intent-analyzer/references/ledger-schema.md#the-response-models-declared-remaining-work). Core records the new selection without a declaration. If the turn ends here, Stop cannot attribute the preceding selection's follow-up to this one.
+
+The registration receipt supplies the ledger revision for an update. Core rejects replacement without the expected revision or after an intervening model decision. Intake alone leaves that revision usable. After a conflict the model consults the changed record and reconsiders the affected decision.
+
+Core checks the input, selected criteria, boundary and source references when the response model registers the route. Reading the follow-up declaration does not reopen the sources it cites. If the model needs a cited source to resume one item, it supplies the answered input ID, registration sequence and item index to [check that item](session-intent-analyzer/references/ledger-schema.md#apis-and-cli). Core rejects a changed selection before opening any sources. A source problem affects only the work that depends on it. The model checks its authority to act separately.

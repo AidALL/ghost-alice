@@ -6,6 +6,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import completion_assessment as assessment
 import test_response_route as fixtures
@@ -45,10 +46,94 @@ class ContinuationFeedbackTests(unittest.TestCase):
     def read(self):
         return self.fixture.api.read_response_route(**self.fixture.coords)
 
-    def test_explicitly_declared_no_remaining_work_is_distinct_from_absence(self):
-        self.assertNotIn('declared_remaining_work', self.read())
-        self.fixture.record(self.candidate())
-        self.assertEqual(self.read()['declared_remaining_work']['items'], [])
+    def check_item(self, route, index):
+        return self.fixture.api.check_remaining_work_item(**self.fixture.coords,
+            expected_input_event_id=route['input_event_id'],
+            registration_sequence=route['registration_sequence'], item_index=index)
+
+    def test_delayed_declaration_cannot_restore_or_clear_work_without_a_fresh_decision(self):
+        f = self.fixture
+        pending = self.candidate([self.required()])
+        empty = self.candidate()
+        for old, new in ((pending, empty), (empty, pending)):
+            with self.subTest(previously_pending=bool(old['declared_remaining_work']['items'])):
+                f.record(old)
+                revision = f.revision()
+                f.record(new)
+                before = ledger.read_session_state(**f.coords)
+                events = ledger.read_session_events(**f.coords)
+                request = dict(**f.coords, expected_input_event_id=f.event, candidate=old, boundary_ref='boundary-1')
+                with self.assertRaisesRegex(f.api.RouteBindingError, 'expected-revision'):
+                    ledger.record_response_route(**request)
+                with self.assertRaisesRegex(f.api.RouteBindingError, 'stale ledger revision'):
+                    ledger.record_response_route(**request, expected_revision=revision)
+                self.assertEqual(ledger.read_session_state(**f.coords), before)
+                self.assertEqual(ledger.read_session_events(**f.coords), events)
+                self.assertEqual(self.read()['declared_remaining_work'], before['response_route']['declared_remaining_work'])
+                # The same contents can be a deliberate new decision.
+                current = ledger.record_response_route(**request, expected_revision=before['ledger_revision'])
+                self.assertEqual(len(current['declared_remaining_work']['items']), len(old['declared_remaining_work']['items']))
+
+    def test_switching_work_before_the_check_result_replaces_the_selection_only(self):
+        from stop_notice import build_stop_notice
+
+        f = self.fixture
+        first = f.record(self.candidate([self.required()]))
+        second = f.candidate(units=('second',))
+        pending = f.record(dict(second, declared_remaining_work={'decision': 'undecided'}))
+        event = dict(session_id='current', last_assistant_message='Checking the second unit.')
+        notice = build_stop_notice('codex', event, self.source)
+        self.assertEqual(notice['registration_sequence'], pending['registration_sequence'])
+        self.assertEqual(notice['remaining_work'], {'declared': False})
+        history = f.api.read_response_route_at(**f.coords, registration_sequence=first['registration_sequence'])
+        self.assertEqual(history['declared_remaining_work'], first['declared_remaining_work'])
+
+        f.record(second, expected_revision=pending['ledger_revision'])
+        notice = build_stop_notice('codex', event, self.source)
+        self.assertEqual(notice['remaining_work'], {'declared': True, 'control': 'active', 'items': []})
+
+    def test_omitting_a_decision_cannot_clear_held_work_or_reuse_an_empty_list(self):
+        self.fixture.record(self.candidate([self.required()]))
+        self.original.write_text('The original changed after registration.')
+        for held in (True, False):
+            before = self.read()
+            if held:
+                self.assertEqual(self.check_item(before, 0)['source_issue'], 'source-changed')
+            else:
+                self.assertEqual(before['declared_remaining_work']['items'], [])
+            events = ledger.read_session_events(**self.fixture.coords)
+            original = self.original.read_bytes()
+            for unit in ('first', 'second'):
+                candidate = self.fixture.candidate(units=(unit,))
+                del candidate['declared_remaining_work']
+                with self.subTest(held=held, unit=unit), self.assertRaisesRegex(
+                        self.fixture.api.RouteSchemaError, 'declared_remaining_work'):
+                    self.fixture.record(candidate)
+                self.assertEqual(self.read(), before)
+                self.assertEqual(ledger.read_session_events(**self.fixture.coords), events)
+                self.assertEqual(self.original.read_bytes(), original)
+            if held:
+                self.fixture.record(self.candidate())
+
+    def test_invalid_or_missing_items_cannot_mean_an_empty_decision(self):
+        self.fixture.record(self.candidate([self.required()]))
+        before = self.read()
+        incomplete = dict(schema_version='declared-remaining-work.v1', control='active')
+        for value in (None, {}, incomplete, dict(incomplete, items=None), dict(incomplete, items=False)):
+            candidate = self.fixture.candidate()
+            candidate['declared_remaining_work'] = value
+            with self.subTest(value=value), self.assertRaises(self.fixture.api.RouteSchemaError):
+                self.fixture.record(candidate)
+            self.assertEqual(self.read(), before)
+
+    def test_legacy_declaration_alone_supplies_the_decision(self):
+        candidate = self.fixture.candidate()
+        del candidate['declared_remaining_work']
+        candidate['continuation_feedback'] = dict(schema_version='continuation-feedback.v1',
+            control='active', required_unprocessed=[self.required()])
+        recorded = self.fixture.record(candidate)
+        self.assertNotIn('continuation_feedback', recorded)
+        self.assertEqual(len(recorded['declared_remaining_work']['items']), 1)
 
     def test_legacy_mixed_declarations_write_once_and_conflicts_roll_back(self):
         current = self.candidate([self.required()], control='model-reported-human-stop')
@@ -66,6 +151,7 @@ class ContinuationFeedbackTests(unittest.TestCase):
         candidate['declared_remaining_work'] = legacy
         again = self.fixture.record(candidate)
         self.assertGreater(again.pop("registration_sequence"), recorded.pop("registration_sequence"))
+        self.assertGreater(again.pop("ledger_revision"), recorded.pop("ledger_revision"))
         self.assertEqual(again, recorded)
         before = ledger.read_session_state(**self.fixture.coords)
         events = ledger.read_session_events(**self.fixture.coords)
@@ -85,7 +171,7 @@ class ContinuationFeedbackTests(unittest.TestCase):
             self.assertEqual(ledger.read_session_state(**self.fixture.coords), before)
             self.assertEqual(ledger.read_session_events(**self.fixture.coords), events)
 
-    def test_stored_legacy_declaration_keeps_original_and_holds_only_changed_source_row(self):
+    def test_imported_declaration_without_registration_remains_readable(self):
         first, second = self.required(), self.required()
         second['criterion_refs'] = [dict(self.ref, work_unit_id='second')]
         second['source_refs'] = []
@@ -104,11 +190,10 @@ class ContinuationFeedbackTests(unittest.TestCase):
         self.original.write_text('Only the first original changed.')
         route = self.read()
         self.assertEqual(route['continuation_feedback'], legacy)
-        self.assertEqual(route['declared_remaining_work_issues'], [dict(
-            pointer='/declared_remaining_work/items/0', issue='source-changed')])
-        import stop_notice
-        work = stop_notice._remaining_work(dict(response_route=route, completion_route=dict(route_binding='current')))
-        self.assertEqual([row.get('source_issue') for row in work['items']], ['source-changed', None])
+        self.assertNotIn('declared_remaining_work_issues', route)
+        self.assertIsNone(route['registration_sequence'])
+        with self.assertRaises(self.fixture.api.RouteBindingError):
+            self.check_item(route, 0)
         self.assertEqual(ledger.read_session_state(**self.fixture.coords)['response_route'], state['response_route'])
 
     def test_current_needed_work_resolves_existing_original_without_another_body_copy(self):
@@ -156,19 +241,23 @@ class ContinuationFeedbackTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.fixture.record(self.candidate([self.required()]))
         self.assertEqual(ledger.read_session_state(**self.fixture.coords), before)
 
-    def test_changed_source_suppresses_only_feedback_and_preserves_work_and_proof(self):
+    def test_stop_reports_the_declaration_and_resumption_checks_its_original(self):
         self.fixture.record(self.candidate([self.required()]))
         before = ledger.read_session_state(**self.fixture.coords)
         self.original.write_text('Changed original after its feedback declaration.')
+        from native_completion import assess_native_completion
+        recorded = assess_native_completion(self.source, text='The work is pending.')['response_route']
+        self.assertEqual(recorded['declared_remaining_work'], before['response_route']['declared_remaining_work'])
+        self.assertNotIn('declared_remaining_work_issues', recorded)
         route = self.read()
         self.assertEqual(route['status'], 'ready')
         self.assertEqual(route['selected_work_unit_ids'], ['first'])
         self.assertEqual(route['declared_remaining_work'], before['response_route']['declared_remaining_work'])
-        self.assertEqual(route['declared_remaining_work_issues'], [dict(
-            pointer='/declared_remaining_work/items/0', issue='source-changed')])
+        self.assertNotIn('declared_remaining_work_issues', route)
+        self.assertEqual(self.check_item(route, 0)['source_issue'], 'source-changed')
         self.assertEqual(ledger.read_session_state(**self.fixture.coords), before)
 
-    def test_changed_original_holds_only_its_group_and_keeps_original_event_coordinates(self):
+    def test_only_the_selected_item_reads_its_sources_and_only_in_its_registration(self):
         first = self.required()
         second = self.required()
         second['criterion_refs'] = [dict(self.ref, work_unit_id='second')]
@@ -178,15 +267,16 @@ class ContinuationFeedbackTests(unittest.TestCase):
         self.fixture.record(candidate)
         before = ledger.read_session_state(**self.fixture.coords)
         self.original.write_text('First group original changed; second group is independent.')
-        route = self.read()
-        self.assertEqual(route['declared_remaining_work']['items'],
-            before['response_route']['declared_remaining_work']['items'])
-        self.assertEqual(route['declared_remaining_work_issues'], [dict(
-            pointer='/declared_remaining_work/items/0', issue='source-changed')])
-        projected = {k:v for k,v in route.items()
-            if k not in {'current_input_event_id', 'declared_remaining_work_issues'}}
+        with patch('source_reference.verify_source', side_effect=AssertionError('unselected source opened')):
+            route = self.read()
+            self.assertIsNone(self.check_item(route, 1)['source_issue'])
+        self.assertEqual(self.check_item(route, 0)['source_issue'], 'source-changed')
+        projected = {k:v for k,v in route.items() if k != 'current_input_event_id'}
         self.assertEqual(ledger.json_digest(projected), ledger.json_digest(before['response_route']))
         self.assertEqual(ledger.read_session_state(**self.fixture.coords), before)
+        self.fixture.record(self.candidate([dict(self.required(), source_refs=[])]))
+        with self.assertRaises(self.fixture.api.RouteBindingError):
+            self.check_item(route, 0)
 
     def test_structured_controls_are_rejected_as_schema_errors_without_mutation(self):
         before = ledger.read_session_state(**self.fixture.coords)
@@ -209,6 +299,7 @@ class ContinuationFeedbackTests(unittest.TestCase):
 
     def test_direct_canonical_writer_authenticates_sources_and_matches_original_event_digest(self):
         route = ledger.record_response_route(**self.fixture.coords,
+            expected_revision=self.fixture.revision(),
             expected_input_event_id=self.fixture.event, candidate=self.candidate([self.required()]),
             boundary_ref='test-boundary')
         self.assertIn('source', route['declared_remaining_work']['items'][0]['source_refs'][0])

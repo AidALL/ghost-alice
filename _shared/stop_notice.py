@@ -78,8 +78,11 @@ def build_stop_notice(platform: str, hook_payload: Mapping[str, Any], env: Mappi
     source = ledger_access.source_environment(platform, session, environment=env)
     # An empty answer has no claims or block to compare; the declaration in the current route still stands.
     assessment = assess_native_completion(source, text=text, hook_payload=dict(hook_payload))
+    current = assessment['completion_route']['route_binding'] == 'current'
+    route = assessment['response_route'] or {}
     message = dict(schema_version=SCHEMA_VERSION, platform=platform, session_id=session, input_event_id=None,
                    body_digest=assessment['body_digest'], state='quiet', control=None,
+                   registration_sequence=route.get('registration_sequence') if current else None,
                    claims=None, unsupported_claims=[], issues=[], unresolved_criteria=[],
                    remaining_work={'declared': False}, text='')
     control = _control(text) if assessment['body_digest'] is not None else None
@@ -161,9 +164,8 @@ def render(message: Mapping[str, Any]) -> str:
             lines.append('  Prerequisite: not available yet')
         if item.get('source_issue'):
             lines.append('  On hold: ' + HELD_ROW_LABELS.get(item['source_issue'], item['source_issue']))
-    if not items:
-        lines.append('- Remaining work: ' + ('none, as the response model declared' if work.get('declared')
-                                             else 'unknown; the response model made no declaration for this input'))
+    if work.get('declared') and not items:
+        lines.append('- The response model declared that no follow-up is needed in a later call.')
     return '\n'.join(lines)
 
 
@@ -181,9 +183,11 @@ def _claim(entries: list[dict[str, Any]], index: int) -> str:
 def _remaining_work(assessment: Mapping[str, Any]) -> dict[str, Any]:
     """Only the rows the response model declared in the current route; a selected criterion alone is not one."""
     route = assessment.get('response_route')
-    if (not route or route.get('status') != 'ready'
-            or (assessment.get('completion_route') or {}).get('route_binding') != 'current'):
-        return {'declared': False}
+    binding = (assessment.get('completion_route') or {}).get('route_binding')
+    if binding != 'current':
+        return dict(declared=False, route_binding=binding or 'missing')
+    if not route or route.get('status') != 'ready':
+        return dict(declared=False, route_binding='invalid')
     from response_route import declared_work_view
     feedback, issues = declared_work_view(route)
     if not feedback:

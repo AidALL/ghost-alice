@@ -995,12 +995,14 @@ class NamedInputTests(unittest.TestCase):
             expected_revision=state["ledger_revision"] if expected_revision is None else expected_revision,
             expected_criteria=[dict(state["acceptance_criteria"][0])])
 
-    def route(self, coordinates, event_id):
+    def route(self, coordinates, event_id, expected_revision=None):
         """Record a work selection without work units for the named input."""
         candidate = dict(schema_version="response-route.v2", routing_surface=dict(
             response_mode="normal", boundary_contract="n/a", reason="Answer the named input"),
+            declared_remaining_work=dict(schema_version="declared-remaining-work.v1", control="active", items=[]),
             work_units=[], selected_work_unit_ids=[], selected_criteria=[])
         self.ledger.record_response_route(**coordinates, expected_input_event_id=event_id,
+                                          expected_revision=expected_revision,
                                           candidate=candidate, boundary_ref=None)
 
     def read(self, coordinates, *arguments):
@@ -1107,6 +1109,7 @@ class NamedInputTests(unittest.TestCase):
 
     def test_hook_inputs_after_a_read_revision_keep_it_current_for_writes_that_name_the_earlier_input(self):
         writers = dict(interpretation=(self.interpret, "intent-updated"),
+                       route=(self.route, "response-route-recorded"),
                        ownership=(self.bind, "acceptance-criteria-ownership-bound"))
         for platform in self.PLATFORMS:
             for name, (write, event) in writers.items():
@@ -1126,6 +1129,8 @@ class NamedInputTests(unittest.TestCase):
                     before = self.ledger.read_session_state(**coordinates), self.ledger.read_session_events(**coordinates)
                     with self.assertRaisesRegex(ValueError, "revision"):
                         self.interpret(coordinates, first, expected_revision=revision)
+                    with self.assertRaisesRegex(ValueError, "revision"):
+                        self.route(coordinates, first, expected_revision=revision)
                     with self.assertRaisesRegex(SystemExit, "State revision changed"):
                         self.read(coordinates, "--read-state", "--expected-revision", str(revision))
                     self.assertEqual((self.ledger.read_session_state(**coordinates),

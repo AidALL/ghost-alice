@@ -175,7 +175,7 @@ class StopNoticeMessageTests(StopNoticeCase):
         self.assertEqual(stop_notice.native_session({"session_id": " "}), "")
         self.assertEqual(stop_notice.native_session({}), "")
 
-    def test_supported_completion_with_nothing_declared_is_quiet(self):
+    def test_supported_completion_with_an_empty_declaration_is_quiet(self):
         payload = self.run_stop(COMPLETE)
         assert_stop_observation(self, payload)
         message = payload["stop_notice"]
@@ -183,30 +183,33 @@ class StopNoticeMessageTests(StopNoticeCase):
         self.assertEqual(message["text"], "")
         self.assertEqual(message["control"], "completion-check")
         self.assertEqual(message["claims"], {"reviewed": 2, "supported": 2})
-        self.assertEqual(message["remaining_work"], {"declared": False})
+        self.assertEqual(message["remaining_work"], dict(declared=True, control="active", items=[]))
+        self.assertNotIn("systemMessage", payload)
         self.assertEqual(message["body_digest"], "sha256:" + hashlib.sha256(COMPLETE.encode()).hexdigest())
 
     def test_unsupported_claim_is_named_with_its_criterion(self):
         payload = self.run_stop(COMPLETE, claim_verdicts=["supported", "unsupported"])
         message = payload["stop_notice"]
         self.assertEqual(message["state"], "notice")
+        self.assertEqual(message["remaining_work"], dict(declared=True, control="active", items=[]))
+        self.assertEqual(payload["systemMessage"], message["text"])
         self.assertEqual(message["unsupported_claims"], [{"criteria": ["c2"], "claim": "the report was checked"}])
         self.assertEqual(self.lines(payload), [
             "Ghost-ALICE Stop notice: the recorded review does not support 1 of 2 claims.",
             "- Not supported (criterion c2): the report was checked",
-            "- Remaining work: unknown; the response model made no declaration for this input",
+            "- The response model declared that no follow-up is needed in a later call.",
         ])
 
-    def test_partial_completion_lists_unresolved_criteria_as_progress(self):
-        payload = self.run_stop(PARTIAL)
-        assert_stop_observation(self, payload)
-        message = payload["stop_notice"]
-        self.assertEqual(message["unresolved_criteria"], [{"criterion": "c2", "reason": "the checker is not installed"}])
-        self.assertEqual(message["remaining_work"], {"declared": False})
-        self.assertEqual(self.lines(payload), [
+    def test_partial_completion_on_an_undeclared_stored_route_still_lists_unresolved_criteria(self):
+        import stop_notice
+        route = dict(status="ready", selected_criteria=[dict(criterion_id="c2")])
+        work = stop_notice._remaining_work(dict(response_route=route, completion_route=dict(route_binding="current")))
+        self.assertEqual(work, {"declared": False})
+        message = dict(claims=None, unsupported_claims=[], issues=[], remaining_work=work,
+                       unresolved_criteria=[dict(criterion="c2", reason="the checker is not installed")])
+        self.assertEqual(stop_notice.render(message).splitlines(), [
             "Ghost-ALICE Stop notice: partial completion with 1 unresolved criterion.",
             "- Unresolved (criterion c2): the checker is not installed",
-            "- Remaining work: unknown; the response model made no declaration for this input",
         ])
 
     def test_declared_remaining_work_is_listed_as_declared(self):
@@ -270,23 +273,46 @@ class StopNoticeMessageTests(StopNoticeCase):
         with self.assertRaises(RouteSchemaError):
             stop_notice._remaining_work(context)
 
-    def test_an_empty_declaration_says_none_remains(self):
-        import stop_notice
-        message = dict(claims=None, unsupported_claims=[], issues=[], remaining_work=dict(declared=True, control="active", items=[]),
-                       unresolved_criteria=[dict(criterion="c2", reason="the checker is not installed")])
-        self.assertEqual(stop_notice.render(message).splitlines()[-1], "- Remaining work: none, as the response model declared")
+    def test_an_empty_declaration_preserves_the_unresolved_criterion(self):
+        payload = self.run_stop(PARTIAL, declared_remaining_work=dict(declared(), items=[]))
+        assert_stop_observation(self, payload)
+        message = payload["stop_notice"]
+        self.assertEqual(message["remaining_work"], dict(declared=True, control="active", items=[]))
+        self.assertEqual(message["unresolved_criteria"], [{"criterion": "c2", "reason": "the checker is not installed"}])
+        self.assertEqual(self.lines(payload), [
+            "Ghost-ALICE Stop notice: partial completion with 1 unresolved criterion.",
+            "- Unresolved (criterion c2): the checker is not installed",
+            "- The response model declared that no follow-up is needed in a later call.",
+        ])
 
-    def test_selected_criteria_alone_are_not_remaining_work(self):
-        # The route selects both criteria; only a declaration names remaining work.
-        payload = self.run_stop(COMPLETE)
-        self.assertEqual(payload["stop_notice"]["remaining_work"], {"declared": False})
-        self.assertNotIn("systemMessage", payload)
+    def test_selected_criteria_do_not_extend_the_declared_list(self):
+        payload = self.run_stop(PARTIAL, declared_remaining_work=declared(criterion="c1"))
+        message = payload["stop_notice"]
+        self.assertEqual([row["criteria"] for row in message["remaining_work"]["items"]], [["c1"]])
+        self.assertEqual([row["criterion"] for row in message["unresolved_criteria"]], ["c2"])
+
+    def test_unavailable_route_cannot_establish_that_no_work_was_declared(self):
+        import stop_notice
+        for binding in ('stale', 'invalid', 'missing'):
+            with self.subTest(binding=binding):
+                route = None if binding == 'missing' else dict(status=binding, declared_remaining_work=declared())
+                work = stop_notice._remaining_work(dict(response_route=route, completion_route=dict(route_binding=binding)))
+                message = dict(claims=None, unsupported_claims=[], issues=[], remaining_work=work,
+                               unresolved_criteria=[dict(criterion='c2', reason='Waiting for the checker.')])
+                self.assertEqual(work, dict(declared=False, route_binding=binding))
+                self.assertEqual(stop_notice.render(message).splitlines(), [
+                    "Ghost-ALICE Stop notice: partial completion with 1 unresolved criterion.",
+                    "- Unresolved (criterion c2): Waiting for the checker.",
+                ])
 
     def test_completion_claim_without_a_route_is_an_issue(self):
         payload = self.run_stop(COMPLETE, ledger=False)
         assert_stop_observation(self, payload, issue="route-unavailable", repair_target="response_route")
-        self.assertIn("- Issue: no current response route is registered for this answer",
-                      self.lines(payload))
+        self.assertEqual(payload["stop_notice"]["remaining_work"], dict(declared=False, route_binding="missing"))
+        self.assertEqual(self.lines(payload), [
+            "Ghost-ALICE Stop notice: 1 issue found while checking this answer.",
+            "- Issue: no current response route is registered for this answer",
+        ])
 
     def test_unsupported_whole_answer_is_an_issue(self):
         payload = self.run_stop(COMPLETE, review_verdict="unsupported")
@@ -339,7 +365,6 @@ class StopNoticeMessageTests(StopNoticeCase):
             "- Issue: the completion block is missing or malformed",
             "- Issue: the response model's recorded response review covers this input but not this exact answer",
             "- Issue: Core code could not check this answer (owner-mismatch)",
-            "- Remaining work: unknown; the response model made no declaration for this input",
         ])
 
     def test_empty_answer_with_nothing_declared_is_quiet(self):

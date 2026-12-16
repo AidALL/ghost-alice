@@ -408,7 +408,7 @@ class ContextLifecycleTests(unittest.TestCase):
         choice = dict(kind='output', locate_text='consumed navigation body',
                       summary='Source selection established.', next_need='Reopen when source selection changes.')
         result = f.api.record_response_route(**f.coords, expected_input_event_id=f.event,
-            candidate=f.candidate(), boundary_ref='test-boundary',
+            expected_revision=f.revision(), candidate=f.candidate(), boundary_ref='test-boundary',
             context_selection=[choice], context_source=self.source)
         self.assertEqual(result['status'], 'ready')
         self.assertEqual(result['context_disposition']['selected_count'], 1)
@@ -426,7 +426,7 @@ class ContextLifecycleTests(unittest.TestCase):
             return dict(status='recorded', references=['judgment'])
         with patch('response_context_use.record_use_judgments', record, create=True):
             result = f.api.record_response_route(**f.coords, expected_input_event_id=f.event,
-                candidate=f.candidate(), boundary_ref='test-boundary',
+                expected_revision=f.revision(), candidate=f.candidate(), boundary_ref='test-boundary',
                 context_use_judgments=judgments, context_source=self.source)
         self.assertEqual(received, [(f.event, judgments)])
         self.assertEqual(result['context_use_judgments']['status'], 'recorded')
@@ -439,7 +439,7 @@ class ContextLifecycleTests(unittest.TestCase):
         with patch('response_context_use.record_use_judgments', side_effect=ValueError('unobserved source'), create=True):
             with self.assertRaisesRegex(ValueError, 'unobserved'):
                 f.api.record_response_route(**f.coords, expected_input_event_id=f.event,
-                    candidate=f.candidate(), boundary_ref='new-boundary',
+                    expected_revision=f.revision(), candidate=f.candidate(), boundary_ref='new-boundary',
                     context_use_judgments=[], context_source=self.source)
         self.assertEqual(f.api.read_response_route(**f.coords), before)
 
@@ -450,7 +450,7 @@ class ContextLifecycleTests(unittest.TestCase):
         invalid = dict(kind='output', locate_text='consumed navigation body', summary='', next_need='Retain locator')
         with self.assertRaises(ValueError):
             f.api.record_response_route(**f.coords, expected_input_event_id=f.event,
-                candidate=candidate, boundary_ref='test-boundary',
+                expected_revision=before['ledger_revision'], candidate=candidate, boundary_ref='test-boundary',
                 context_selection=[invalid], context_source=self.source)
         self.assertEqual(f.api.ledger.read_session_state(**f.coords), before)
         self.assertEqual(self.select()[1], [])

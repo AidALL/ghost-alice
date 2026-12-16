@@ -112,6 +112,7 @@ class CriteriaStorageTests(unittest.TestCase):
         self.assertEqual(criteria.selectable_execution_units(self.db, *self.owner, [("X", 2)]), {("X", 2)})
         unit = {k: v for k, v in self.unit.items() if k != "criteria"}
         candidate = dict(schema_version="response-route.v2",
+                         declared_remaining_work=dict(schema_version="declared-remaining-work.v1", control="active", items=[]),
                          routing_surface=dict(response_mode="normal", boundary_contract="n/a"),
                          work_units=[unit], selected_work_unit_ids=["X"],
                          selected_criteria=[dict(work_unit_id="X", contract_revision=2, criterion_id="AC1")])

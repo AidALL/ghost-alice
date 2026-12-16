@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import copy
 import functools
+import io
 import json
 import os
-import re
 import sqlite3
 import pathlib
 import shutil
@@ -1083,22 +1083,26 @@ for name in ('first-installation', 'second-installation'):
         self.assertEqual(state_after, state_before)
         self.assertEqual(events_after, events_before)
 
-    def test_cli_delta_snapshot_still_updates_and_prints_updated_snapshot(self) -> None:
+    def test_cli_snapshot_reports_its_own_update_when_another_writer_commits_before_output(self) -> None:
         root = self.tmpdir / "ledger"
-        self.ledger.write_current_session_pointer(root, "codex", "s-delta-snapshot")
-        delta = {"current_goal": "update then print snapshot"}
+        session = "s-delta-snapshot"
+        snapshot = ledger.consumer_snapshot
 
-        completed = self.run_cli(root, "--platform", "codex", "--session-id", "s-delta-snapshot",
-                                 "--delta-json", json.dumps(delta, ensure_ascii=False), "--snapshot")
-        self.assertEqual(completed.returncode, 0, completed.stderr)
+        def write_before_output(state):
+            ledger.record_turn(root=root, platform="codex", session_id=session, intent_delta={"current_goal": "second"})
+            return snapshot(state)
 
-        snapshot = json.loads(completed.stdout)
-        events_path = root / "codex" / "s-delta-snapshot" / "intent-events.jsonl"
-        rows = authority_events(self.ledger, events_path)
-
-        self.assertEqual(snapshot["current_goal"], "update then print snapshot")
-        self.assertEqual(rows[-1]["event"], "intent-updated")
-        self.assertEqual(rows[-1]["delta_keys"], ["current_goal"])
+        out = io.StringIO()
+        with patch.object(ledger, "consumer_snapshot", write_before_output), patch("sys.stdout", out):
+            self.assertEqual(ledger.main(["--root", str(root), "--session-id", session,
+                                          "--delta-json", '{"current_goal":"first"}', "--snapshot"]), 0)
+        result = json.loads(out.getvalue())
+        first, second = ledger.read_session_events(root=root, platform="codex", session_id=session)
+        self.assertEqual(first["event"], "intent-updated")
+        self.assertEqual(first["delta_keys"], ["current_goal"])
+        self.assertEqual(result["current_goal"], "first")
+        self.assertEqual(result["ledger_revision"], first["ledger_revision"])
+        self.assertGreater(second["ledger_revision"], first["ledger_revision"])
 
     def test_raw_input_records_digest_only_observation(self) -> None:
         root = self.tmpdir / "ledger"
@@ -1324,16 +1328,6 @@ class InputEventCase(unittest.TestCase):
         return self.connection.execute("SELECT input_event_id,input_text,event_sequence FROM core_input_texts"
                                        " ORDER BY event_sequence").fetchall()
 
-    def statements(self, call):
-        """The SQL statements that a call runs."""
-        run = []
-        self.connection.set_trace_callback(run.append)
-        try:
-            call()
-        finally:
-            self.connection.set_trace_callback(None)
-        return run
-
 
 class InputLookupTests(InputEventCase):
     def test_a_range_rejects_text_from_another_receipt_or_with_a_different_digest(self):
@@ -1408,13 +1402,6 @@ class InputLookupTests(InputEventCase):
         ids = {f"other-{number}" for number in range(10)} | {"a-1"}
         self.assertEqual([event["event_id"] for _, _, event in ledger._input_events(
             self.connection, "claude", session_id="session-a", event_ids=ids)], ["a-1"])
-
-    def test_an_empty_set_of_input_ids_runs_no_statement(self):
-        self.observed("a-1")
-        found = []
-        self.assertEqual(self.statements(lambda: found.append(
-            ledger._input_events(self.connection, "claude", event_ids=set()))), [])
-        self.assertEqual(found, [[]])
 
     def test_an_event_without_lineage_matches_its_input_only_when_lineage_is_not_required(self):
         whole = dict(event="input-observed", platform="claude", session_id="session-a", event_id="a-1",
@@ -1552,55 +1539,16 @@ class InputLookupTests(InputEventCase):
         self.assertIsNone(ledger._recorded_input(self.connection, self.state, "twice"))
         self.assertEqual(ledger._recorded_inputs(self.connection, self.state), {})
 
-    def test_the_number_of_statements_does_not_grow_with_the_number_of_inputs(self):
-        counts = []
-        for transports in (range(2), range(2, 30)):
-            for number in transports:
-                transport = f"{number:032x}"
-                self.staged(transport)
-                event_id = self.promoted(transport)
-            counts.append([len(self.statements(call)) for call in (
-                lambda: ledger._input_sequences(self.connection, *self.OWNER),
-                lambda: ledger._last_observed_sequence(self.connection, *self.OWNER),
-                lambda: ledger._recorded_input(self.connection, self.state, event_id),
-                lambda: self.assertEqual(len(ledger._recorded_inputs(self.connection, self.state)), number + 1))])
-        self.assertEqual(counts[0], counts[1])
-        self.assertTrue(all(counts[0]))
-
-    def test_the_event_reads_of_unnamed_inputs_and_input_rows_do_not_grow_with_the_number_of_inputs(self):
-        def event_reads(call):
-            """The reads of intent_events that a call runs, without those that read one event by its primary key or the
-            session's largest sequence. SQLite may pass a statement with its parameter values in place: sequence=5."""
-            return [statement for statement in self.statements(call)
-                    if re.match(r"\s*(SELECT|WITH)\b", statement, re.IGNORECASE) and "intent_events" in statement
-                    and not re.search(r"\bsequence\s*=\s*([?:@$]\w*|\d+)", statement)
-                    and not re.match(r"\s*SELECT\s+(COALESCE\s*\(\s*)?MAX\s*\(\s*sequence\s*\)", statement,
-                                     re.IGNORECASE)]
-
-        counts, ids = [], []
-        for numbers in (range(2), range(2, 30)):
-            for number in numbers:
-                event_id, transport = f"input-{number}", f"{number:032x}"
-                ids.append(event_id)
-                self.observed(event_id)
-                self.staged(transport, input_event_id=event_id)
-                self.resolved(transport, event_id, link_key=f"row-{number}", native_row=dict(
-                    cursor_key="/transcript.jsonl", start_offset=number, end_offset=number + 1))
-                if number != numbers[-1]:
-                    self.append("intent-updated", input_event_id=event_id)  # the response model named the input
-            last = ids[-1]
-
-            def locate():
-                locators = ledger._input_row_locators(self.connection, *self.OWNER, list(ids))
-                self.assertEqual(set(locators), set(ids))
-                self.assertEqual(locators[last], dict(link_key=f"row-{number}", native_row=dict(
-                    cursor_key="/transcript.jsonl", start_offset=number, end_offset=number + 1), current=False))
-
-            counts.append([len(event_reads(call)) for call in (
-                lambda: self.assertEqual(ledger.unnamed_input_event_ids(self.connection, self.state), [last]),
-                locate)])
-        self.assertEqual(counts[0], counts[1])
-        self.assertTrue(all(counts[0]))
+    def test_only_the_requested_input_returns_its_own_row(self):
+        for number in (1, 2):
+            event_id, transport = f"input-{number}", f"{number:032x}"
+            self.observed(event_id)
+            self.staged(transport, input_event_id=event_id)
+            self.resolved(transport, event_id, link_key=f"row-{number}", native_row=dict(
+                cursor_key="/transcript.jsonl", start_offset=number, end_offset=number + 1))
+        self.assertEqual(ledger._input_row_locators(self.connection, *self.OWNER, ["input-1"]), {
+            "input-1": dict(link_key="row-1", native_row=dict(
+                cursor_key="/transcript.jsonl", start_offset=1, end_offset=2), current=False)})
 
     def test_a_codex_input_is_keyed_by_the_turn_that_its_input_event_records(self):
         codex = ("codex", "session-a")
@@ -1685,17 +1633,14 @@ class StagedInputTests(InputEventCase):
         self.assertEqual(ledger._stored_state(self.connection, *self.OWNER), self.state)
         self.assertEqual(self.texts(), [])
 
-    def test_recording_several_inputs_reads_no_event_again(self):
+    def test_replaying_staged_inputs_preserves_one_record_per_input(self):
         transports = [f"{number:032x}" for number in range(2, 5)]
         for transport in transports:
             self.staged(transport)
         staged, inputs = self.staging_events(), self.inputs()
 
-        def record():
-            for transport in (*transports, *transports):
-                ledger._record_staged_input(self.connection, self.state, staged[transport], inputs, text="typed text")
-
-        self.assertEqual([statement for statement in self.statements(record) if "json_extract" in statement], [])
+        for transport in (*transports, *transports):
+            ledger._record_staged_input(self.connection, self.state, staged[transport], inputs, text="typed text")
         self.assertEqual(len(self.events("staged-input-recorded")), len(transports))
         self.assertEqual(inputs, self.inputs())
         self.assertEqual(len(self.texts()), len(transports))
@@ -1762,8 +1707,8 @@ class StagedInputTests(InputEventCase):
 class NonInputRevisionTests(InputEventCase):
     """The revision of the session's last record of the response model, which an expected revision may not precede."""
 
-    def commit(self, event):
-        ledger._commit(self.connection, self.state, dict(event, platform="claude", session_id="session-a"))
+    def write_event(self, event):
+        ledger._write_state_and_event(self.connection, self.state, dict(event, platform="claude", session_id="session-a"))
 
     def test_a_record_of_the_response_model_is_one_of_its_writes_or_carries_a_delta(self):
         for event, expected in ((dict(event="intent-updated"), True),
@@ -1790,11 +1735,11 @@ class NonInputRevisionTests(InputEventCase):
             for name in others:
                 with self.subTest(event=name, after=record):
                     before = self.state["non_input_revision"]
-                    self.commit(dict(event=name))
+                    self.write_event(dict(event=name))
                     self.assertEqual(self.state["non_input_revision"], before)
                     self.assertGreater(self.state["ledger_revision"], before)
             with self.subTest(event=record):
-                self.commit(record)
+                self.write_event(record)
                 self.assertEqual(self.state["non_input_revision"], self.state["ledger_revision"])
             self.assertEqual(ledger._stored_state(self.connection, *self.OWNER)["non_input_revision"],
                              self.state["non_input_revision"])

@@ -208,11 +208,11 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
             route['work_units'][0]['owner'] = dict(platform=platform, session_id=session)
             route['selected_criteria'][0]['criterion_id'] = 'calculation'
             fixtures.ledger.record_response_route(**coords, expected_input_event_id=state['latest_input_event_id'],
-                candidate=route, boundary_ref='synthetic-protocol')
+                expected_revision=state['ledger_revision'], candidate=route, boundary_ref='synthetic-protocol')
             return
         route.update(work_units=[], selected_work_unit_ids=[], selected_criteria=[])
         fixtures.ledger.record_response_route(**coords, expected_input_event_id=state['latest_input_event_id'],
-            candidate=route, boundary_ref='synthetic-protocol')
+            expected_revision=state['ledger_revision'], candidate=route, boundary_ref='synthetic-protocol')
         observation = root / 'explanation.txt'
         observation.write_text(text)
         candidate = review.prepare_response_review(env, response_text=text,
@@ -530,6 +530,7 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
                 candidate = dict(schema_version="response-route.v2", routing_surface={
                     "response_mode":"normal", "boundary_contract":"required",
                     "reason":"Focus cannot grant resource authority"},
+                    declared_remaining_work=dict(schema_version="declared-remaining-work.v1", control="active", items=[]),
                     work_units=[dict(work_unit_id="protected-unit", contract_revision=1, kind="execution", selectable=True,
                                      owner=dict(platform=platform, session_id=session))],
                     selected_work_unit_ids=["protected-unit"],

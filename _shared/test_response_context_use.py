@@ -925,7 +925,7 @@ class _ClaudeUseFixture(unittest.TestCase):
         start, end = self.row_span(record) if span is None else span
         core, root, owner = use.core_api._coordinates(self.source)
         with core._transaction(root) as connection:
-            core._commit(connection, core._stored_state(connection, **owner), dict(
+            core._write_state_and_event(connection, core._stored_state(connection, **owner), dict(
                 ts=core.utc_now(), event='native-input-resolved', **owner,
                 transport_observation_id=f'{record:032x}',
                 actor=native_transcript.native_input_actor(self.rows[record - 1]) or 'unknown',

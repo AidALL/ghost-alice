@@ -146,6 +146,7 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
         ledger_api.record_turn(**coords, raw_input='Do the authorized work.', recording_path='hook')
         before = ledger_api.read_session_state(**coords)
         candidate = dict(schema_version='response-route.v2',
+            declared_remaining_work=dict(schema_version='declared-remaining-work.v1', control='active', items=[]),
             routing_surface=dict(response_mode='normal', boundary_contract='n/a', reason='Existing human request'),
             work_units=[], selected_work_unit_ids=[], selected_criteria=[])
         ledger_api.record_response_route(**coords, expected_input_event_id=before['latest_input_event_id'],
@@ -935,14 +936,19 @@ raise SystemExit(hook.main())
         # The interpreted-as record names the first input and passes the revision read before the hook recorded
         # the second input.
         goal = 'Summarize the open items in the plan file'
-        ledger_command('--expected-input-event-id', first,
-                       '--expected-revision', str(read_before_second['ledger_revision']),
-                       '--delta-json', json.dumps({'current_goal': goal}))
-        self.assertEqual(self.state(session)['current_goal'], goal)
+        written = json.loads(ledger_command(
+            '--expected-input-event-id', first, '--expected-revision', str(read_before_second['ledger_revision']),
+            '--delta-json', json.dumps({'current_goal': goal})))
+        state = self.state(session)
+        self.assertEqual(state['current_goal'], goal)
+        self.assertEqual(written['answered_input_event_id'], first)
+        self.assertEqual(written['ledger_revision'], state['ledger_revision'])
         candidate = dict(schema_version='response-route.v2',
+            declared_remaining_work=dict(schema_version='declared-remaining-work.v1', control='active', items=[]),
             routing_surface=dict(response_mode='normal', boundary_contract='n/a', reason='Answer the first input'),
             work_units=[], selected_work_unit_ids=[], selected_criteria=[])
-        ledger_api.record_response_route(**coords, expected_input_event_id=first, candidate=candidate, boundary_ref=None)
+        ledger_api.record_response_route(**coords, expected_input_event_id=written['answered_input_event_id'],
+            expected_revision=written['ledger_revision'], candidate=candidate, boundary_ref=None)
         route = ledger_api.read_response_route(**coords)
         self.assertEqual((route['status'], route['input_event_id']), ('ready', first))
 

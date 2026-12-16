@@ -135,7 +135,6 @@ Stop에서 Core 코드의 Stop 스크립트는 답변을 기록된 검토와 대
 ```text
 Ghost-ALICE Stop notice: the recorded review does not support 1 of 2 claims.
 - Not supported (criterion c2): the report was checked
-- Remaining work: unknown; the response model made no declaration for this input
 ```
 
 실행기는 애드온 Stop 훅을 실행하기 전에 같은 Core 코드로 이번 Stop의 메시지를 생성하고, 파일에 같은 메시지가 기록되어 있지 않으면 그 메시지를 기록합니다. 이어서 실행기는 파일의 전체 경로를 환경 변수 `GHOST_ALICE_STOP_NOTICE_FILE`에 담아 애드온의 스크립트를 실행합니다. 호스트는 한 이벤트의 Stop 훅들의 실행 순서를 보장하지 않습니다. Claude Code는 이 훅들을 병렬로 실행합니다. Core 코드의 Stop 스크립트와 애드온 훅의 실행기는 같은 Stop 이벤트 JSON과 같은 원장으로 메시지를 생성합니다. 그 JSON에 답변 글이 들어 있으면 두 메시지가 같으므로, 먼저 실행된 쪽이 메시지를 기록하고, 나중에 실행된 쪽은 파일에서 같은 메시지를 조회하고 파일을 변경하지 않습니다. 애드온 인스톨러는 애드온 훅을 PostToolUse와 SessionStart에만 등록하므로, 설치된 Ghost-ALICE에는 애드온 Stop 훅이 없습니다.
@@ -222,4 +221,8 @@ flowchart LR
 
 ## 필요한 작업의 선언
 
-응답 모델은 현재 요구되는 미처리 작업, 그 이유, 다음에 요구되는 정보를 Core 코드가 저장하는 작업 선택 기록에 선언합니다. Core 코드는 선택된 기준·Core 코드가 현재 입력으로 기록한 입력·선언된 경계·원본 참조를 인증하며 원문을 복사하지 않습니다. 원본이 변경되면 Core 코드는 응답 모델이 작업 선택 기록에 선언한 남은 작업의 항목 가운데 그 원본에 의존하는 항목만 보류하고, 작업과 근거는 보존합니다. Core 코드는 이 선언을 기록할 뿐 선언된 작업을 예약하지 않습니다. 그 작업은 이후에 호스트가 `user` 역할로 전달한 프롬프트로만 시작됩니다. Core 코드의 Stop 스크립트는 선언된 항목을 Stop 안내 메시지에 작성합니다. 호스트는 안내 글로 그 항목을 표시하고, 누구나 `stop-notice.json`에서 그 항목을 조회할 수 있습니다.
+응답 모델은 답하려는 입력에 대해 선택한 업무를 등록합니다. 후속 작업이 정해졌으면 그 목록을, 필요 없다고 판단했으면 빈 목록을 명시합니다. 검사 결과가 나와야 후속 작업이 필요한지 알 수 있으면 [아직 판단할 수 없다고 명시합니다](session-intent-analyzer/references/ledger-schema.md#the-response-models-declared-remaining-work). Core는 새 업무만 기록합니다. 이때 대화가 중단돼도 Stop은 이전 업무의 후속 작업을 새 업무에 붙이지 않습니다.
+
+Core는 등록 결과에 다음 갱신에 쓸 원장 개정 번호를 담습니다. 모델이 갱신할 때 개정 번호를 빠뜨리거나 그사이에 다른 판단이 기록되면 Core가 갱신을 거부합니다. 새 입력을 수신하기만 했다면 기존 번호를 쓸 수 있습니다. 충돌이 생기면 모델은 바뀐 기록을 확인하고 영향을 받은 판단만 다시 내립니다.
+
+응답 모델이 응답 경로를 등록할 때 Core는 입력, 선택 기준, 작업 경계와 원본 참조를 확인합니다. Core는 후속 작업 선언을 조회할 때 그 선언이 인용한 파일을 다시 열지 않습니다. 모델이 한 항목을 재개할 때 인용 원본이 필요하면 답변 대상 입력 ID, 등록 순번, 항목 번호로 [해당 항목의 확인을 요청합니다](session-intent-analyzer/references/ledger-schema.md#apis-and-cli). 선택이 바뀌었으면 Core는 원본을 열기 전에 요청을 거절합니다. 원본을 확인할 수 없으면 모델은 그 자료에 의존하는 일만 보류합니다. 실행 권한은 모델이 별도로 확인합니다.

@@ -39,6 +39,7 @@ RETIRED_RESPONSE_MODES = {"clarification-only", "direct-response"}
 ROUTING_TEXT = {"reason"}
 ROUTING_CONTROLS = {"response_mode", "boundary_contract"}
 CANDIDATE_KEYS = {"schema_version", "routing_surface", "work_units", "selected_work_unit_ids", "selected_criteria"}
+DECLARATION_KEYS = ('declared_remaining_work', 'continuation_feedback')
 UNIT_KEYS = {"work_unit_id", "contract_revision", "kind", "selectable", "owner"}
 REFERENCE_KEYS = {"work_unit_id", "contract_revision", "criterion_id"}
 CRITERION_KEYS = {"id", "summary", "source", "selectable", "work_unit_id", "contract_revision"}
@@ -97,8 +98,7 @@ def route_comparison_view(route):
     for key in ('work_units', 'selected_criteria'):
         if isinstance(result.get(key), list):
             result[key] = [selection_view(row) for row in result[key]]
-    declarations = [_declared_work_view(result[key]) for key in
-                    ('declared_remaining_work', 'continuation_feedback') if key in result]
+    declarations = [_declared_work_view(result[key]) for key in DECLARATION_KEYS if key in result]
     if declarations:
         if (len(declarations) == 2 and json.dumps(declarations[0], sort_keys=True)
                 != json.dumps(declarations[1], sort_keys=True)):
@@ -319,28 +319,31 @@ def authenticate_declared_remaining_work(projection, root, connection):
     return result
 
 
-def refresh_declared_remaining_work(projection, root, connection):
-    """Unavailable originals hold only dependent declared work, retaining proof."""
-    if projection.get('status') != 'ready':
-        return projection
-    declaration, _ = declared_work_view(projection)
-    if declaration is None:
-        return projection
-    owner = {key:projection[key] for key in ('platform', 'session_id')}
-    issues = []
-    for index, row in enumerate(declaration['items']):
+def check_remaining_work_item(root, platform, session_id, *, expected_input_event_id,
+                              registration_sequence, item_index, transaction=None):
+    """Check the sources of one item in the exact registration the caller selected."""
+    if not expected_input_event_id or type(registration_sequence) is not int or registration_sequence < 1:
+        raise RouteBindingError('Select work from an identified input and registration')
+    if type(item_index) is not int or item_index < 0:
+        raise RouteSchemaError('Expected a zero-based remaining work item index')
+    owner = dict(platform=platform, session_id=session_id)
+    with ledger._read_connection(Path(root), transaction) as connection:
+        route = read_response_route(root, **owner, expected_input_event_id=expected_input_event_id,
+                                    transaction=connection) if connection is not None else None
+        if not route or route['status'] != 'ready' or route['registration_sequence'] != registration_sequence:
+            raise RouteBindingError('The selected registration is no longer current')
+        declaration, _ = declared_work_view(route)
+        if not declaration or item_index >= len(declaration['items']):
+            raise RouteBindingError('The registration does not declare that item')
+        result = dict(input_event_id=expected_input_event_id, registration_sequence=registration_sequence,
+                      item_index=item_index, source_issue=None)
         try:
-            for selector in row['source_refs']:
+            for selector in declaration['items'][item_index]['source_refs']:
                 if _continuation_original(selector, root, owner, connection) != selector['source']:
                     raise RouteBindingError('source-unverified')
         except RouteBindingError as error:
-            issues.append(dict(pointer='/declared_remaining_work/items/'+str(index),
-                               issue=str(error)))
-    if issues:
-        result = deepcopy(projection)
-        result['declared_remaining_work_issues'] = issues
+            result['source_issue'] = str(error)
         return result
-    return projection
 
 
 def validate_response_route(state: dict[str, Any], candidate: dict[str, Any],
@@ -351,7 +354,7 @@ def validate_response_route(state: dict[str, Any], candidate: dict[str, Any],
     The projection records input_event_id, the input that the caller names as the one this selection answers.
     """
     candidate = route_comparison_view(candidate)
-    _object(candidate, CANDIDATE_KEYS, "candidate", optional={"declared_remaining_work"})
+    _object(candidate, CANDIDATE_KEYS | {"declared_remaining_work"}, "candidate")
     if candidate["schema_version"] != SCHEMA_VERSION:
         raise RouteSchemaError("unsupported response route schema")
     surface = validate_routing_surface(candidate["routing_surface"])
@@ -431,9 +434,10 @@ def validate_response_route(state: dict[str, Any], candidate: dict[str, Any],
         "work_units": list(units.values()), "selected_work_unit_ids": deepcopy(selected_ids),
         "selected_criteria": resolved,
     }
-    if 'declared_remaining_work' in candidate:
-        projection['declared_remaining_work'] = deepcopy(_validate_declared_remaining_work(
-            candidate['declared_remaining_work'], resolved))
+    # A selection can change before the model knows the result that determines follow-up.
+    declaration = candidate['declared_remaining_work']
+    if declaration != {'decision': 'undecided'}:
+        projection['declared_remaining_work'] = _validate_declared_remaining_work(declaration, resolved)
     return projection, registry
 
 
@@ -554,15 +558,16 @@ def record_response_route(root, platform, session_id, expected_input_event_id, c
     if legacy_criteria_binding is not None:
         _object(legacy_criteria_binding, {"work_unit_id", "contract_revision", "expected_criteria"}, "ownership binding")
         with ledger._transaction(Path(root), transaction) as connection:
-            ledger.bind_legacy_acceptance_criteria(root=Path(root), platform=platform, session_id=session_id,
+            bound = ledger.bind_legacy_acceptance_criteria(root=Path(root), platform=platform, session_id=session_id,
                 expected_input_event_id=expected_input_event_id, expected_revision=expected_revision,
                 transaction=connection, **legacy_criteria_binding)
+            # Binding checked the caller's revision and advanced it within this same transaction.
             return ledger.record_response_route(root=Path(root), platform=platform, session_id=session_id,
-                expected_input_event_id=expected_input_event_id, candidate=candidate, boundary_ref=boundary_ref, transaction=connection)
-    if expected_revision is not None:
-        raise RouteBindingError("expected-revision belongs to explicit ownership binding")
+                expected_input_event_id=expected_input_event_id, expected_revision=bound["ledger_revision"],
+                candidate=candidate, boundary_ref=boundary_ref, transaction=connection)
     return ledger.record_response_route(root=Path(root), platform=platform, session_id=session_id,
-        expected_input_event_id=expected_input_event_id, candidate=candidate, boundary_ref=boundary_ref, transaction=transaction)
+        expected_input_event_id=expected_input_event_id, expected_revision=expected_revision,
+        candidate=candidate, boundary_ref=boundary_ref, transaction=transaction)
 
 
 def read_response_route(root, platform, session_id, *, expected_input_event_id=None, transaction=None):
@@ -583,9 +588,10 @@ def main(argv=None):
     parser.add_argument("--session-id", required=True)
     parser.add_argument("--expected-input-event-id")
     parser.add_argument("--registration-sequence", type=int,
-                        help="With --read, return the selection at this positive registration event sequence")
+                        help="Read a past registration with --read or identify the current one with --check-remaining-item")
     parser.add_argument("--boundary-ref")
-    parser.add_argument("--expected-revision", type=int, help="Current ledger revision required for ownership binding")
+    parser.add_argument("--expected-revision", type=int,
+                        help="ledger_revision used for the decision, required for route replacement or ownership binding")
     parser.add_argument("--bind-legacy-criteria-json",
         help="Core code binds existing selectable criterion snapshots to frozen ownership, records the candidate atomically, and returns the ready route")
     parser.add_argument('--context-selection-json',
@@ -596,17 +602,23 @@ def main(argv=None):
         help='Post-use keep or replace judgments, committed with this work selection')
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--read", action="store_true")
-    group.add_argument("--candidate-json", help="compressed route candidate, never answer text")
+    group.add_argument("--check-remaining-item", type=int, metavar="INDEX",
+                        help="Check one zero-based item of the current input and registration")
+    group.add_argument("--candidate-json", help="route candidate including declared_remaining_work, never answer text")
     args = parser.parse_args(argv)
     try:
         if ledger is None:
             ledger = _load_installed_ledger(args.platform)
-        if args.read:
+        if args.read or args.check_remaining_item is not None:
             if (args.bind_legacy_criteria_json is not None or args.expected_revision is not None
                 or args.context_selection_json is not None or args.context_use_judgments_json is not None
                 or args.context_selection_mode != 'replace'):
-                raise RouteBindingError("read cannot bind criterion ownership")
-            if args.registration_sequence is not None:
+                raise RouteBindingError("read cannot accept route mutation arguments")
+            if args.check_remaining_item is not None:
+                result = check_remaining_work_item(args.root, args.platform, args.session_id,
+                    expected_input_event_id=args.expected_input_event_id,
+                    registration_sequence=args.registration_sequence, item_index=args.check_remaining_item)
+            elif args.registration_sequence is not None:
                 if args.expected_input_event_id is not None:
                     raise RouteBindingError("historical lookup does not check the answered input")
                 result = read_response_route_at(args.root, args.platform, args.session_id, args.registration_sequence)
@@ -615,7 +627,7 @@ def main(argv=None):
                                              expected_input_event_id=args.expected_input_event_id)
         else:
             if args.registration_sequence is not None:
-                raise RouteBindingError("registration-sequence requires --read")
+                raise RouteBindingError("registration-sequence requires --read or --check-remaining-item")
             from session_identity import host_bound_session
             bound = host_bound_session(args.platform, os.environ)
             if bound and bound != args.session_id:

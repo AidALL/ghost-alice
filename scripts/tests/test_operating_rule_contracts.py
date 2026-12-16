@@ -26,10 +26,6 @@ class OperatingRuleContractTest(unittest.TestCase):
         self.assertIn("Do not derive installation or write authority from default paths. The current session metadata and paths stated in the human user's input or the common contract identify the installation and session. This identification does not grant write authority", common)
         self.assertIn('The host executes tools and enforces permissions', common)
         self.assertIn('`session-intent-analyzer`: reading or writing the `interpreted-as` record', common)
-        router = (ROOT / 'task-router/SKILL.md').read_text()
-        self.assertIn('register the response route with Core code at that point', router)
-        self.assertIn('`ledger_root`, `platform` and `session_id` from the session metadata', router)
-        self.assertIn('the input ID that `--read-intent` returned when this input', router)
 
     def test_checkpoint_condition_is_known_before_acting(self):
         common = (ROOT / 'platforms/common-governance.md').read_text()

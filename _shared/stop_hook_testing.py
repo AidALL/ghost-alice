@@ -124,8 +124,8 @@ def review_format_fixture(root, platform, text, env, review_verdict="supported",
     These cases isolate host protocol, not semantic review quality. Missing,
     unsupported and changed reviews are exercised by NativeProofBindingTests.
     No original application checks or real session records are touched.
-    claim_verdicts sets each claim's verdict in binding order; declared_remaining_work
-    is stored with the route as the response model's declared remaining work.
+    claim_verdicts sets each claim's verdict in binding order. The synthetic model
+    declares no follow-up unless the test supplies a different decision.
     """
     try:
         proof = validator.extract_original_proof(text)
@@ -152,9 +152,11 @@ def review_format_fixture(root, platform, text, env, review_verdict="supported",
                          selectable=True, owner=owner)], selected_work_unit_ids=['first'])
     route['selected_criteria'] = [dict(work_unit_id='first', contract_revision=1,
                                       criterion_id=key) for key in ids]
-    if declared_remaining_work is not None:
-        route['declared_remaining_work'] = declared_remaining_work
+    if declared_remaining_work is None:
+        declared_remaining_work = dict(schema_version='declared-remaining-work.v1', control='active', items=[])
+    route['declared_remaining_work'] = declared_remaining_work
     ledger.record_response_route(**coords, expected_input_event_id=event,
+        expected_revision=ledger.read_session_state(**coords)['ledger_revision'],
         candidate=route, boundary_ref='synthetic-protocol')
     source = dict(GHOST_ALICE_CORE_ROOT=str(core_root or HOOK.parent.parent),
         GHOST_ALICE_SESSION_INTENT_ROOT=str(coords['root']),

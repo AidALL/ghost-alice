@@ -194,7 +194,7 @@ class ClaudeContextIntakeTests(unittest.TestCase):
         core.record_turn(**self.coords, expected_input_event_id=sdk, intent_delta={'current_goal':'Compare the next source'})
         self.assertEqual(core.read_response_route(**self.coords)['status'], 'stale')
         route = core.record_response_route(**self.coords, expected_input_event_id=sdk, candidate=candidate,
-                                           boundary_ref='boundary-1')
+            expected_revision=core.read_session_state(**self.coords)['ledger_revision'], boundary_ref='boundary-1')
         self.assertEqual((route['input_event_id'], route['status']), (sdk, 'ready'))
 
     def test_later_inputs_keep_the_original_sdk_binding_available(self):
@@ -395,7 +395,7 @@ class ClaudeContextIntakeTests(unittest.TestCase):
             paths = core.session_paths(self.fixture.root, **owner)
             state = core._load_state_for_update(connection, paths, **owner)
             state.update(pending_native_inputs=[observation], intake_status='pending-native-origin')
-            staged = core._commit(connection, state,
+            staged = core._write_state_and_event(connection, state,
                 dict(**transport, **fingerprint, event='native-input-staged', ts=observation['observed_at'],
                      recording_path='hook'))
             if pending:
@@ -404,7 +404,7 @@ class ClaudeContextIntakeTests(unittest.TestCase):
             state.update(pending_native_inputs=[], current_context_input_event_id=event_id, intake_status='context-only')
             cursor = hashlib.sha256(json.dumps([path, stat.st_dev, stat.st_ino]).encode()).hexdigest()
             row = dict(cursor_key=cursor, start_offset=len(before), end_offset=self.log.stat().st_size)
-            resolved = core._commit(connection, state, dict(**transport, event='native-input-resolved', ts=core.utc_now(),
+            resolved = core._write_state_and_event(connection, state, dict(**transport, event='native-input-resolved', ts=core.utc_now(),
                 actor='sdk', native_row=row, input_event_id='', context_input_event_id=event_id))
             payload = dict(**owner, schema_version='context-input.v1', intent_root=str(self.fixture.root.resolve()),
                 input_event_id=event_id, actor='sdk', observation=observation, native_row=row,

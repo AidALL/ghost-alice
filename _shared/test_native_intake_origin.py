@@ -57,7 +57,7 @@ class IntakeOriginQueueTests(unittest.TestCase):
         with ledger.storage_transaction(self.root) as connection:
             state = ledger._load_state_for_update(connection, ledger.session_paths(**self.coords), 'claude', SESSION)
             state['pending_native_inputs'].append(entry)
-            ledger._commit(connection, state, dict(event='native-input-staged', ts=entry['observed_at'],
+            ledger._write_state_and_event(connection, state, dict(event='native-input-staged', ts=entry['observed_at'],
                 recording_path='hook', **{k: entry[k] for k in ('platform', 'session_id', 'transport_observation_id',
                                                                'input_digest', 'input_char_count')}))
         return entry['transport_observation_id']
@@ -304,7 +304,7 @@ class IntakeOriginQueueTests(unittest.TestCase):
                 with ledger.storage_transaction(self.root) as connection:
                     state = ledger._load_state_for_update(connection, ledger.session_paths(**self.coords), 'claude', SESSION)
                     state['pending_native_inputs'] = []
-                    ledger._commit(connection, state, dict(event=kind, ts=ledger.utc_now(), platform='claude',
+                    ledger._write_state_and_event(connection, state, dict(event=kind, ts=ledger.utc_now(), platform='claude',
                         session_id=SESSION, transport_observation_id=transport, native_row=row, actor='unknown'))
                 self.log.write_bytes(prefix)
                 self.legacy('old')
@@ -383,6 +383,7 @@ class IntakeOriginQueueTests(unittest.TestCase):
                  work_unit_id='publish', contract_revision=1)]})
         candidate = {
             'schema_version': 'response-route.v1',
+            'declared_remaining_work': dict(schema_version='declared-remaining-work.v1', control='active', items=[]),
             'routing_surface': {'response_mode': 'normal', 'boundary_contract': 'required',
                                 'reason': 'authorized publication'},
             'work_units': [dict(work_unit_id='publish', contract_revision=1, kind='execution', selectable=True,
@@ -398,7 +399,7 @@ class IntakeOriginQueueTests(unittest.TestCase):
         self.assertEqual(state['response_route']['status'], 'ready')
         self.assertEqual(ledger.read_response_route(**self.coords)['status'], 'ready')
         ledger.record_response_route(**self.coords, expected_input_event_id=event, candidate=candidate,
-                                     boundary_ref='boundary-1')
+                                     expected_revision=state['ledger_revision'], boundary_ref='boundary-1')
 
     def test_a_new_input_is_recorded_where_the_number_of_copied_events_is_unknown(self):
         copied = dict(event='input-observed', platform='claude', session_id=SESSION, event_id='copied',
