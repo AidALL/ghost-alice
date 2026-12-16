@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import uuid
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from contextlib import closing, contextmanager
 from copy import deepcopy
@@ -438,6 +439,12 @@ def _initialize_database(connection: sqlite3.Connection) -> None:
         FOREIGN KEY(platform, session_id) REFERENCES sessions(platform, session_id))""")
     connection.execute("""CREATE UNIQUE INDEX IF NOT EXISTS intent_mutations
         ON intent_events(platform, session_id, mutation_id) WHERE mutation_id IS NOT NULL""")
+    connection.execute("""CREATE INDEX IF NOT EXISTS intent_input_id
+        ON intent_events(platform, session_id, json_extract(event_json, '$.event_id'))""")
+    connection.execute("""CREATE INDEX IF NOT EXISTS intent_legacy_stages
+        ON intent_events(platform, session_id, sequence)
+        WHERE json_extract(event_json,'$.event')='native-input-staged'
+        AND json_type(event_json,'$.input_event_id') IS NULL""")
     connection.execute("""CREATE TABLE IF NOT EXISTS canonical_intakes (
         platform TEXT NOT NULL, session_id TEXT NOT NULL, input_event_id TEXT NOT NULL,
         input_digest TEXT NOT NULL, input_char_count INTEGER NOT NULL CHECK(input_char_count >= 0),
@@ -2258,32 +2265,46 @@ def _resolved_input_id(platform, session_id, event, input_ids):
     return _staged_input_id(platform, session_id, transport, input_ids) if transport is not None else None
 
 
+def _legacy_stages(connection, platform, session_id):
+    """Only earlier Claude releases staged inputs without an input ID."""
+    if platform != 'claude':
+        return {}
+    return {transport: sequence for sequence, transport in connection.execute('''
+        SELECT sequence, json_extract(event_json,'$.transport_observation_id') FROM intent_events
+        WHERE platform=? AND session_id=? AND json_extract(event_json,'$.event')='native-input-staged'
+        AND json_type(event_json,'$.input_event_id') IS NULL ORDER BY sequence''', (platform, session_id))
+        if isinstance(transport, str) and transport}
+
+
 def _input_sequences(connection, platform, session_id):
     """Each input ID of the session with the input's sequence: the place in the event order where the input was received.
 
     That place is the staging event for an input that an earlier release staged, and the input event for any other.
     """
-    inputs = [(sequence, event) for _, sequence, event in _input_events(connection, platform, session_id=session_id)
-              if isinstance(event.get('event_id'), str)]
-    input_ids = {event['event_id'] for _, event in inputs}
-    staged, received = {}, {}
-    for sequence, raw in connection.execute('''SELECT sequence,event_json FROM intent_events
-            WHERE platform=? AND session_id=?
-            AND json_extract(event_json,'$.event') IN ('native-input-staged','native-input-resolved')
-            ORDER BY sequence''', (platform, session_id)):
-        event = json.loads(raw)
-        transport = _transport_id(event)
-        if transport is None:
-            continue
-        if event['event'] == 'native-input-resolved':
-            if transport in staged:
-                received[_resolved_input_id(platform, session_id, event, input_ids)] = staged[transport]
-        elif 'input_event_id' not in event:
-            staged[transport] = sequence
+    inputs = connection.execute('''SELECT sequence, json_extract(event_json, '$.event_id'),
+        json_extract(event_json, '$.staged_sequence') FROM intent_events
+        WHERE platform=? AND session_id=? AND json_extract(event_json,'$.event') IN (?,?,?)
+        AND json_type(event_json, '$.event_id')='text' ORDER BY sequence''',
+        (platform, session_id, *INPUT_EVENT_NAMES)).fetchall()
+    return _receipt_positions(connection, platform, session_id, inputs, _legacy_stages(connection, platform, session_id))
+
+
+def _receipt_positions(connection, platform, session_id, inputs, staged):
+    """Map input IDs to their first receipt, including inputs linked after they arrived."""
+    received = {}
+    if staged:
+        input_ids = {event_id for _, event_id, _ in inputs}
+        for sequence, raw in connection.execute('''SELECT sequence,event_json FROM intent_events
+                WHERE platform=? AND session_id=? AND json_extract(event_json,'$.event')='native-input-resolved'
+                AND json_extract(event_json,'$.transport_observation_id') IN (SELECT value FROM json_each(?))
+                ORDER BY sequence''', (platform, session_id, json.dumps(list(staged)))):
+            event = json.loads(raw)
+            start = staged.get(_transport_id(event))
+            if start is not None and start < sequence:
+                received[_resolved_input_id(platform, session_id, event, input_ids)] = start
     sequences = {}
-    for sequence, event in inputs:
-        event_id = event['event_id']
-        sequences.setdefault(event_id, event.get('staged_sequence', received.get(event_id, sequence)))
+    for sequence, event_id, staged_sequence in inputs:
+        sequences.setdefault(event_id, staged_sequence if staged_sequence is not None else received.get(event_id, sequence))
     return sequences
 
 
@@ -2766,6 +2787,193 @@ def consumer_snapshot(state_or_path: dict[str, Any] | Path) -> dict[str, Any]:
     }
 
 
+class InputTextError(ValueError):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _read_input_texts(connection, platform, session_id, event_sequences):
+    """Check the text against its intake event. Only an ID-only lookup leaves the sequence unspecified."""
+    if not event_sequences:
+        return {}
+    if connection is None or not _has_table(connection, 'core_input_texts'):
+        return {key: dict(input_event_id=key, reason='input-text-unavailable') for key in event_sequences}
+    rows = connection.execute('''SELECT requested.key, t.input_text, e.event_json FROM json_each(?) requested
+        LEFT JOIN core_input_texts t ON t.platform=? AND t.session_id=? AND t.input_event_id=requested.key
+        LEFT JOIN intent_events e ON e.platform=t.platform AND e.session_id=t.session_id AND e.sequence=t.event_sequence
+            AND (requested.value IS NULL OR requested.value=t.event_sequence)''',
+        (json.dumps(event_sequences), platform, session_id))
+    result = {}
+    for key, text, event in rows:
+        if text is None:
+            result[key] = dict(input_event_id=key, reason='input-text-unavailable')
+        elif not isinstance(text, str) or event is None or not _observation_matches(
+                json.loads(event), platform, session_id, key, text_digest(text), len(text), lineage_required=False):
+            result[key] = dict(input_event_id=key, reason='input-text-mismatch')
+        else:
+            result[key] = dict(input_event_id=key, text=text)
+    return result
+
+
+def read_input_text(*, root, platform, session_id, input_event_id):
+    """Read the named text and its original intake event in one snapshot."""
+    validate_identity(platform, session_id)
+    with _read_connection(root) as connection:
+        item = _read_input_texts(connection, platform, session_id, {input_event_id: None})[input_event_id]
+        if 'reason' in item:
+            raise InputTextError(item['reason'])
+        return dict(platform=platform, session_id=session_id, **item)
+
+
+def _receipt_spans(ranges, positions):
+    """Resolve endpoints in request order. Adjacent receipts can enclose an empty span."""
+    spans = []
+    for left, first, right, last in ranges:
+        if left not in ('from', 'after') or right not in ('through', 'before'):
+            raise InputTextError('invalid-input-range')
+        start, end = positions[first], positions[last]
+        if start > end or (start == end and (left != 'from' or right != 'through')):
+            raise InputTextError('invalid-input-range')
+        spans.append((start + (left == 'after'), end - (right == 'before')))
+    return spans
+
+
+def _merged_spans(spans):
+    """Read overlapping spans once, without restoring endpoints excluded on both sides."""
+    merged = []
+    for start, end in sorted(spans):
+        if start > end:
+            continue
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+class _InputReceipt(NamedTuple):
+    """A legacy input can arrive before Core records the event that identifies its text."""
+    position: int
+    input_event_id: str | None
+    event_sequence: int | None
+    ts: str | None = None
+    input_char_count: int | None = None
+
+
+def _check_receipt_ids(rows):
+    """Check individual receipts before any lookup could collapse duplicate IDs."""
+    seen = set()
+    for row in rows:
+        key = row[1]
+        if not isinstance(key, str) or not key or key in seen:
+            raise InputTextError('input-identity-unavailable')
+        seen.add(key)
+
+
+def _input_history(connection, platform, session_id, staged):
+    """List receipt metadata. A pending legacy delivery has no input ID until Claude resolves it."""
+    rows = connection.execute('''SELECT sequence, json_extract(event_json,'$.event_id'),
+        json_extract(event_json,'$.staged_sequence'), json_extract(event_json,'$.ts'),
+        json_extract(event_json,'$.input_char_count') FROM intent_events WHERE platform=? AND session_id=?
+        AND json_extract(event_json,'$.event') IN (?,?,?) ORDER BY sequence''',
+        (platform, session_id, *INPUT_EVENT_NAMES)).fetchall()
+    _check_receipt_ids(rows)
+    if not staged:
+        return [_InputReceipt(seq, key, seq, ts, count) for seq, key, _, ts, count in rows]
+    positions = _receipt_positions(connection, platform, session_id, [row[:3] for row in rows], staged)
+    receipts = [_InputReceipt(positions[key], key, seq, ts, count) for seq, key, _, ts, count in rows]
+    state = _session_header(connection, platform, session_id, fields=('pending_native_inputs',))
+    for entry in _pending_native_inputs(state):
+        if 'input_event_id' not in entry:
+            sequence = staged.get(entry['transport_observation_id'])
+            if sequence is None:
+                raise InputTextError('input-identity-unavailable')
+            receipts.append(_InputReceipt(sequence, None, None, entry.get('observed_at'), entry['input_char_count']))
+    receipts.sort(key=lambda receipt: receipt.position)
+    return receipts
+
+
+def _range_receipts(connection, platform, session_id, ranges):
+    """Read only the requested sequence intervals when every input was recorded on receipt."""
+    keys = {key for _, first, _, last in ranges for key in (first, last)}
+    staged = _legacy_stages(connection, platform, session_id)
+    if staged:
+        history = _input_history(connection, platform, session_id, staged)
+        positions = {r.input_event_id: r.position for r in history if r.input_event_id in keys}
+        if positions.keys() != keys:
+            raise InputTextError('input-boundary-unavailable')
+        spans = _receipt_spans(ranges, positions)
+        sequences = [r.position for r in history]
+        receipts = [r for lo, hi in _merged_spans(spans)
+                    for r in history[bisect_left(sequences, lo):bisect_right(sequences, hi)]]
+        return spans, receipts
+
+    # Look up just the endpoints by ID. Ordering events here would scan the entire session.
+    boundaries = connection.execute('''SELECT b.value, e.sequence FROM json_each(?) b CROSS JOIN intent_events e
+        WHERE e.platform=? AND e.session_id=? AND json_extract(e.event_json,'$.event_id')=b.value
+        AND json_extract(e.event_json,'$.event') IN (?,?,?)''',
+        (json.dumps(list(keys)), platform, session_id, *INPUT_EVENT_NAMES)).fetchall()
+    positions = dict(boundaries)
+    if len(positions) != len(boundaries) or positions.keys() != keys:
+        raise InputTextError('input-boundary-unavailable')
+    spans = _receipt_spans(ranges, positions)
+    receipts = connection.execute('''SELECT e.sequence, json_extract(e.event_json,'$.event_id') FROM json_each(?) span
+        CROSS JOIN intent_events e WHERE e.platform=? AND e.session_id=?
+        AND e.sequence BETWEEN json_extract(span.value,'$[0]') AND json_extract(span.value,'$[1]')
+        AND json_extract(e.event_json,'$.event') IN (?,?,?) ORDER BY e.sequence''',
+        (json.dumps(_merged_spans(spans)), platform, session_id, *INPUT_EVENT_NAMES)).fetchall()
+    _check_receipt_ids(receipts)
+    return spans, [_InputReceipt(seq, key, seq) for seq, key in receipts]
+
+
+def _read_input_ranges(connection, platform, session_id, ranges):
+    """Keep each passage's place relative to the known inputs without repeating its text."""
+    if connection is None:
+        raise InputTextError('input-boundary-unavailable')
+    spans, receipts = _range_receipts(connection, platform, session_id, ranges)
+    sequences = [r.position for r in receipts]
+    slices = [[bisect_left(sequences, lo), bisect_right(sequences, hi)] for lo, hi in spans]
+    events = {r.input_event_id: r.event_sequence for r in receipts if r.input_event_id is not None}
+    texts = _read_input_texts(connection, platform, session_id, events)
+    inputs = [texts[r.input_event_id] if r.input_event_id is not None
+              else dict(input_event_id=None, reason='input-identity-pending') for r in receipts]
+    return dict(platform=platform, session_id=session_id, input_count=len(inputs), input_slices=slices, inputs=inputs)
+
+
+def list_input_records(*, root, platform, session_id=None):
+    """Return session summaries or one session's input references. Neither query reads message bodies."""
+    if session_id is None:
+        if not _shared_module('session_identity').is_exact(platform):
+            raise ValueError('invalid ledger platform')
+        with _read_connection(root) as connection:
+            rows = [] if connection is None else connection.execute('''SELECT session_id,
+                json_extract(state_json, '$.routing_summary') FROM sessions WHERE platform=? ORDER BY session_id''',
+                (platform,))
+            return dict(platform=platform, sessions=[dict(session_id=key, routing_summary=summary) for key, summary in rows])
+    validate_identity(platform, session_id)
+    result = dict(platform=platform, session_id=session_id, input_count=0, inputs=[])
+    with _read_connection(root) as connection:
+        if connection is None:
+            return result
+        owner = platform, session_id
+        summaries = {}
+        if _has_table(connection, 'core_input_summaries'):
+            summaries = dict(connection.execute('''SELECT json_extract(e.event_json, '$.input_event_id'), m.summary
+                FROM core_input_summaries m JOIN intent_events e ON e.platform=m.platform AND e.session_id=m.session_id
+                AND e.sequence=m.event_sequence WHERE m.platform=? AND m.session_id=? ORDER BY m.event_sequence''', owner))
+        receipts = _input_history(connection, *owner, _legacy_stages(connection, *owner))
+        for receipt in receipts:
+            key = receipt.input_event_id
+            item = dict(input_event_id=key, ts=receipt.ts, input_char_count=receipt.input_char_count,
+                        summary=summaries.get(key))
+            if key is None:
+                item['reason'] = 'input-identity-pending'
+            result['inputs'].append(item)
+        result['input_count'] = len(receipts)
+    return result
+
+
 def intent_reference(state, unnamed=()):
     """References to the response model's recorded objective, scope and decisions, not grants of authority.
 
@@ -2826,6 +3034,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--snapshot", action="store_true", help="emit consumer snapshot")
     parser.add_argument("--read-state", action="store_true", help="read references to the response model's interpreted-as record, or one detail with --pointer")
     parser.add_argument("--read-intent", action="store_true", help="read routing keywords and detail references only")
+    history = parser.add_mutually_exclusive_group()
+    history.add_argument("--list-inputs", action="store_true", help="list session summaries or one session's input IDs and summaries")
+    history.add_argument("--read-input", metavar="INPUT_EVENT_ID", help="read the named input in --session-id")
+    history.add_argument("--read-input-range", nargs=4, action="append",
+                         metavar=("from|after", "FIRST", "through|before", "LAST"),
+                         help="read inputs in receipt order in --session-id; repeat for separate ranges")
     parser.add_argument("--pointer", help="select one JSON pointer from --read-state")
     parser.add_argument("--read-events", action="store_true", help="read ordered authoritative audit events")
     parser.add_argument("--migrate", action="store_true", help="atomically import the JSON session identified by --platform and --session-id")
@@ -2836,13 +3050,41 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    history = args.list_inputs or args.read_input is not None or args.read_input_range is not None
+    if history and (args.delta_json is not None or args.migrate or args.snapshot or args.read_intent or args.read_state
+                    or args.read_events or args.export_to is not None or args.list_native_failures or args.pointer is not None
+                    or args.expected_revision is not None or args.expected_input_event_id is not None):
+        parser.error("input history takes only --root, --platform and --session-id")
+    if args.read_input is not None and not args.session_id:
+        parser.error("--read-input requires --session-id")
+    if args.read_input_range and not args.session_id:
+        parser.error("--read-input-range requires --session-id")
     delta = None
     if args.delta_json:
         delta = json.loads(args.delta_json)
         if not isinstance(delta, dict):
             raise SystemExit("--delta-json must decode to an object")
-    root = Path(args.root)
+    try:
+        root = Path(args.root)
+        if history:
+            if args.list_inputs:
+                result = list_input_records(root=root, platform=args.platform, session_id=args.session_id or None)
+            elif args.read_input_range:
+                validate_identity(args.platform, args.session_id)
+                with _read_connection(root) as connection:
+                    result = _read_input_ranges(connection, args.platform, args.session_id, args.read_input_range)
+            else:
+                result = read_input_text(root=root, platform=args.platform, session_id=args.session_id,
+                                         input_event_id=args.read_input)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        if history:
+            print(json.dumps(dict(status="unavailable", reason=getattr(exc, "reason", "ledger-unavailable"), detail=str(exc))))
+            return 1
+        raise SystemExit(str(exc)) from None
     if args.list_native_failures:
         if (delta is not None or args.migrate or args.session_id or args.snapshot
                 or args.read_intent or args.read_state or args.read_events or args.export_to):

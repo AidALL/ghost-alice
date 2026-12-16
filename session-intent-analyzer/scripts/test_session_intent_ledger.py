@@ -210,10 +210,21 @@ class SessionIntentLedgerTests(unittest.TestCase):
 
         earlier = observe("Earlier request")
         self.ledger.record_turn(**coordinates, expected_input_event_id=earlier,
-                                intent_delta={"current_goal": "Answer the earlier request"})
+                                intent_delta={"current_goal": "Answer the earlier request", "routing_summary": "Earlier goal"})
         first = observe("First request")
         second = observe("Second request")  # sent while the response model answers the first request
         self.assertEqual(inputs(), (second, earlier, [first, second]))
+        listing = self.run_cli(root, "--session-id", "s", "--list-inputs")
+        self.assertEqual(listing.returncode, 0, listing.stderr)
+        rows = json.loads(listing.stdout)["inputs"]
+        self.assertEqual([(row["input_event_id"], row["summary"]) for row in rows],
+                         [(earlier, "Earlier goal"), (first, None), (second, None)])
+        self.assertNotIn("First request", listing.stdout)
+        request = self.run_cli(root, "--session-id", "s", "--read-input", first)
+        self.assertEqual(json.loads(request.stdout), dict(platform="codex", session_id="s",
+                                                        input_event_id=first, text="First request"))
+        wrong = self.run_cli(root, "--session-id", "other", "--read-input", first)
+        self.assertEqual(json.loads(wrong.stdout)["reason"], "input-text-unavailable")
         self.ledger.record_turn(**coordinates, expected_input_event_id=first,
                                 intent_delta={"current_goal": "Answer the first request"})
         event = self.ledger.read_session_events(**coordinates)[-1]
@@ -225,6 +236,46 @@ class SessionIntentLedgerTests(unittest.TestCase):
         absent = self.run_cli(self.tmpdir / "absent", "--session-id", "s", "--read-intent")
         self.assertEqual(absent.returncode, 0, absent.stderr)
         self.assertEqual(json.loads(absent.stdout)["unnamed_input_event_ids"], [])
+
+    def test_resume_returns_each_missing_input_once_in_receipt_order(self):
+        root = self.tmpdir / "ledger"
+        owner = dict(root=root, platform="codex", session_id="s")
+
+        def receive(text):
+            observation = ledger.build_input_observation(platform="codex", session_id="s", raw_input=text)
+            ledger.record_turn(**owner, raw_input=text, observation=observation, recording_path="hook")
+            return observation["input_event_id"]
+
+        start = receive("Review the document.")
+        correction = receive("Write it once.")
+        known = receive("Continue.")
+        question = "How far did you get?\r\nDo not edit the original.  "
+        combined = receive(question)
+        ledger.record_turn(**owner, expected_input_event_id=combined, intent_delta={"routing_summary": "Report progress"})
+        end = receive("Continue.")
+        result = self.run_cli(root, "--session-id", "s",
+                              "--read-input-range", "after", known, "before", end,
+                              "--read-input-range", "after", start, "before", known,
+                              "--read-input-range", "from", correction, "through", correction)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        reply = json.loads(result.stdout)
+        self.assertEqual(reply["input_count"], 2)
+        self.assertEqual(reply["input_slices"], [[1, 2], [0, 1], [0, 1]])
+        self.assertEqual(reply["inputs"], [
+            dict(input_event_id=correction, text="Write it once."),
+            dict(input_event_id=combined, text=question)])
+
+        result = self.run_cli(root, "--session-id", "s", "--read-input-range", "from", start, "through", known,
+                              "--read-input-range", "from", start, "before", "unknown")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("inputs", json.loads(result.stdout))
+
+        with ledger._read_connection(root) as connection:
+            empty = ledger._read_input_ranges(connection, "codex", "s", [("after", start, "before", correction)])
+            self.assertEqual((empty["inputs"], empty["input_slices"]), ([], [[0, 0]]))
+            for first, last in ((end, start), (known, known)):
+                with self.assertRaisesRegex(ledger.InputTextError, "invalid-input-range"):
+                    ledger._read_input_ranges(connection, "codex", "s", [("from", first, "before", last)])
 
     def test_a_read_without_the_session_in_a_ledger_database_names_no_input_and_rejects_expected_values(self) -> None:
         unrecorded = ("State input is not recorded in this session; "
@@ -1203,7 +1254,8 @@ class InputEventCase(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.connection = self.enterContext(ledger.storage_transaction(pathlib.Path(directory.name)))
+        self.root = pathlib.Path(directory.name)
+        self.connection = self.enterContext(ledger.storage_transaction(self.root))
         self.state = ledger.default_state(*self.OWNER)
         ledger._save_state(self.connection, self.state)
 
@@ -1260,6 +1312,43 @@ class InputEventCase(unittest.TestCase):
 
 
 class InputLookupTests(InputEventCase):
+    def test_a_range_rejects_text_from_another_receipt_or_with_a_different_digest(self):
+        # Simulate a damaged ledger. Normal repeated messages have distinct IDs.
+        earlier = self.observed("B", "Edit the original.")
+        self.observed("A")
+        self.observed("B", "Do not edit the original.")
+        changed = self.observed("X", "Keep it.")
+        self.observed("C")
+        self.connection.executemany("INSERT INTO core_input_texts VALUES(?,?,?,?,?)", [
+            (*self.OWNER, "B", "Edit the original.", earlier), (*self.OWNER, "X", "Edit it.", changed)])
+        reply = ledger._read_input_ranges(self.connection, *self.OWNER, [("after", "A", "before", "C")])
+        self.assertEqual(reply["inputs"], [
+            dict(input_event_id="B", reason="input-text-mismatch"),
+            dict(input_event_id="X", reason="input-text-mismatch")])
+
+    def test_late_link_keeps_the_first_receipt_before_pending_and_missing_inputs(self):
+        transport = "1" * 32
+        self.staged(transport)
+        waiting = "2" * 32
+        self.staged(waiting)
+        self.state["pending_native_inputs"] = [dict(platform="claude", session_id="session-a",
+            transport_observation_id=waiting, **fingerprint("typed text"))]
+        ledger._save_state(self.connection, self.state)
+        self.observed("missing")
+        first = self.staged_id(transport, "input-observed")
+        sequence = self.observed(first)
+        self.resolved(transport, first)
+        self.connection.execute("INSERT INTO core_input_texts VALUES(?,?,?,?,?)",
+                                (*self.OWNER, first, "typed text", sequence))
+        self.connection.commit()
+        listing = ledger.list_input_records(root=self.root, platform="claude", session_id="session-a")
+        self.assertEqual([row["input_event_id"] for row in listing["inputs"]], [first, None, "missing"])
+        reply = ledger._read_input_ranges(self.connection, *self.OWNER, [("from", first, "through", "missing")])
+        self.assertEqual(reply["inputs"], [
+            dict(input_event_id=first, text="typed text"),
+            dict(input_event_id=None, reason="input-identity-pending"),
+            dict(input_event_id="missing", reason="input-text-unavailable")])
+
     def test_input_events_are_selected_by_name_session_and_input_id(self):
         session_b, codex = ("claude", "session-b"), ("codex", "session-a")
         for owner in (session_b, codex):
