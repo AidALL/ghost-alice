@@ -30,11 +30,11 @@ if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/gho
 
 [설치가 멈췄을 때](./docs/ko/getting-started/installation.md#설치가-멈췄을-때) · [운영체제별 설치 안내](./docs/ko/getting-started/installation.md)
 
-## 공개 릴리스 0.6.4
+## 공개 릴리스 0.7.0
 
-[v0.6.4 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.4) · [웹사이트](https://aidall.github.io/ghost-alice/index_ko.html) · [릴리스 아키텍처](https://github.com/AidALL/ghost-alice/blob/v0.6.4/architecture_ko.md)
+[v0.7.0 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.7.0) · [웹사이트](https://aidall.github.io/ghost-alice/index_ko.html) · [릴리스 아키텍처](https://github.com/AidALL/ghost-alice/blob/v0.7.0/architecture_ko.md)
 
-v0.6.4를 그대로 설치하려면 릴리스 압축을 푼 폴더나 `v0.6.4` 태그를 체크아웃한 폴더에서 `bash install.sh --local-source`(Windows에서는 `.\install.cmd --local-source`)를 실행해 주세요. 운영체제별 명령은 [설치 안내](./docs/ko/getting-started/installation.md), 설치본과 로컬 저장소를 갱신하는 방법은 [업데이트](./docs/ko/getting-started/installation.md#업데이트)를 참고해 주세요.
+`main` 최신판을 설치하거나 기존 설치본을 갱신하려면 [빠른 시작](#빠른-시작)에서 운영체제에 맞는 명령을 복사해 그대로 실행하세요. 로컬 저장소를 따로 갱신하려면 [업데이트 안내](./docs/ko/getting-started/installation.md#업데이트)를 참고하세요.
 
 Core는 SQLite에 세션 기록을 저장합니다. 설치 후에는 어느 디렉터리에서든 관리 명령으로 호스트별로 선택한 Core 스킬을 갱신할 수 있습니다.
 
