@@ -549,6 +549,23 @@ def extract_partial_unverified_ids(block):
     return [criterion for criterion, _ in extract_partial_unverified_entries(block)]
 
 
+def _proof_end(lines, marker):
+    """Return the first prose or code line outside a completion or partial block."""
+    in_evidence = False
+    for index in range(marker + 1, len(lines)):
+        line = lines[index]
+        if not line.strip(' \t'):
+            continue
+        # Indentation within the claim map still belongs to the control after a blank line.
+        if _TOP_LEVEL_FIELD_RE.match(line):
+            in_evidence = line.partition(':')[0][1:].strip().lower() == 'evidence'
+        elif in_evidence and not lines[index - 1].strip(' \t') and line.expandtabs(4).startswith('    '):
+            return index
+        if line.strip() and not (line[:1].isspace() or line.startswith('- ')):
+            return index
+    return len(lines)
+
+
 def extract_original_proof(text):
     """Return the single real proof with its original bytes and line endings."""
     raw = "" if text is None else str(text)
@@ -558,40 +575,42 @@ def extract_original_proof(text):
         raise ValueError('Exactly one original completion or partial proof is required')
     index, start = starts[0]
     offsets = [0] + [match.end() for match in LINE_BREAK.finditer(raw)]
-    lines = _split_lines(raw)
-    end = len(raw)
-    for current in range(index + 1, len(lines)):
-        line = lines[current]
-        if line.strip() and not (line[:1].isspace() or line.startswith('- ')):
-            end = offsets[current]
-            break
-    return raw[start:end].rstrip()
+    end = _proof_end(_split_lines(raw), index)
+    return raw[start:offsets[end] if end < len(offsets) else len(raw)].rstrip()
 
 
 def review_comparison_text(text):
     """Compare review delivery while retaining the original evidence bytes.
 
-    A real control marker is separate from its field list. Blank lines between
-    those two elements are presentation spacing, not a change to either input.
-    All fields, their order and indentation, and surrounding prose stay exact.
+    Compare LF and CRLF alike. Preserve prose and code, including Markdown
+    hard breaks. Only real evidence controls permit field padding and blank
+    lines between the marker and its first field.
     This comparison value must never replace a stored proof or source digest.
     """
     raw = "" if text is None else str(text)
     lines = _split_lines(raw)
-    offsets = [0] + [match.end() for match in LINE_BREAK.finditer(raw)]
     spans = []
     for marker, index, _ in _control_headers(raw):
         if marker not in {"completion-check", "partial-check"}:
             continue
         first = index + 1
+        end = _proof_end(lines, index)
         current = first
-        while current < len(lines) and not lines[current].strip():
+        while current < end and not lines[current].strip(" \t"):
             current += 1
-        if current > first and current < len(lines) and _TOP_LEVEL_FIELD_RE.match(lines[current]):
-            spans.append((offsets[first], offsets[current]))
+        if current == end or not _TOP_LEVEL_FIELD_RE.match(lines[current]):
+            continue
+        if current > first:
+            spans.append((first, current))
+        for position in range(current, end):
+            line = lines[position]
+            if (_TOP_LEVEL_FIELD_RE.match(line) or _ENTRY_FIELD_RE.match(line)
+                    or _NONE_LINE_RE.fullmatch(line.lstrip(" \t"))
+                    or re.match(r"^[ \t]+-[ \t]+", line)):
+                lines[position] = line.rstrip(" \t")
     for start, end in reversed(spans):
-        raw = raw[:start] + raw[end:]
-    return raw.strip()
+        del lines[start:end]
+    return "\n".join(lines).strip("\n")
 
 
 def parse_original_completion_evidence(evidence_text, *, allow_partial=False, allow_failed_completion=False):

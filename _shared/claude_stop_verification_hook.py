@@ -10,11 +10,12 @@ import argparse
 import json
 import os
 import sys
+from uuid import uuid4
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from stop_notice import ENV_FILE, ensure_stop_notice
+from stop_notice import ENV_FILE, build_stop_notice, record_notice
 from hook_input import parse_json_object, read_stdin_utf8
 from hook_definitions import SUPPORTED_PLATFORMS
 
@@ -34,8 +35,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--platform', choices=SUPPORTED_PLATFORMS, default='claude')
     args = parser.parse_args()
-    # The script records the message only at the path the hook runner sets in GHOST_ALICE_STOP_NOTICE_FILE.
-    message = ensure_stop_notice(args.platform, _read_hook_input(), os.environ, os.environ.get(ENV_FILE))
+    message = build_stop_notice(args.platform, _read_hook_input(), os.environ)
+    if path := os.environ.get(ENV_FILE):
+        # Only standalone callers can request a file. The native runner clears this variable.
+        message = record_notice(message, path, os.environ)
+    else:
+        # This ID names the observation, never the host event or a retry.
+        message['observation_id'] = uuid4().hex
     output: dict[str, Any] = {'continue': True, 'stop_notice': message}
     if message['state'] == 'notice':
         output['systemMessage'] = message['text']

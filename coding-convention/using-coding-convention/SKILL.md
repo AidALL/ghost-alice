@@ -37,7 +37,7 @@ Before the next file read, command, edit, plan, review or development-status cla
 | A reviewer proposes changes | receiving-code-review |
 | A skill or its references need authoring | writing-skills |
 | The branch is ready for its authorized integration choice | finishing-a-development-branch |
-| A new completion, fix, success, verified-status or material recommendation claim, or rereading an artifact to support a claim | verification-before-completion |
+| Before an action or check whose result will support a recorded response review, before a new completion, fix, success, verified-status or material recommendation claim, or before rereading an artifact to support a claim | verification-before-completion |
 
 Use the selected skill's body for its procedure, required calls and output format. Do not infer its procedure from this table.
 

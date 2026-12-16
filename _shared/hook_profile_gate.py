@@ -37,7 +37,7 @@ if "--binding-b64" in sys.argv:
 import agent_visibility_policy
 import pending_manifest
 from fresh_agent_session import write_utf8
-from hook_definitions import CORE_HOOK_IDS, decode_hook_payload, normalize_hook_id, read_platform
+from hook_definitions import decode_hook_payload, normalize_hook_id, read_platform
 from hook_input import parse_json_object, read_stdin_utf8
 import runtime_config
 import work_impact_projection
@@ -685,22 +685,9 @@ def _run(hook_id: str, payload: str, *, platform: str | None = None, binding=Non
     # including installed interpreters outside the child's PATH.
     if not child_env.get("GHOST_ALICE_PYTHON"):
         child_env["GHOST_ALICE_PYTHON"] = sys.executable
-    stop_notice_failure = None
-    # Only the runner names the notice file, and only for this Stop; an inherited value never reaches a hook.
+    # The Core Stop script owns this observation. An independent hook cannot
+    # identify it by session or recompute it against the same source snapshot.
     child_env.pop("GHOST_ALICE_STOP_NOTICE_FILE", None)
-    if _event_name(hook_payload, env) == "Stop":
-        # Core code's Stop script records this Stop's notice message at this path. Before an add-on Stop hook,
-        # the runner builds that message and records it there first unless the file already holds it.
-        try:
-            import stop_notice
-            notice = stop_notice.notice_path(env, hook_payload, read_platform(env.get("GHOST_ALICE_PLATFORM")))
-            if normalize_hook_id(hook_id) not in CORE_HOOK_IDS:
-                stop_notice_failure = stop_notice.ensure_stop_notice(
-                    read_platform(env.get("GHOST_ALICE_PLATFORM")), hook_payload, env, notice).get("file_error")
-            if stop_notice_failure is None:
-                child_env[stop_notice.ENV_FILE] = str(notice)
-        except Exception as error:  # noqa: BLE001 - Ghost-ALICE's own step fails without stopping the hook
-            stop_notice_failure = f"{type(error).__name__}: {error}"
     started = time.perf_counter()
     launch_failure = None
     try:
@@ -761,8 +748,6 @@ def _run(hook_id: str, payload: str, *, platform: str | None = None, binding=Non
     )
     if native_intake_failure is not None:
         item['native_intake_failure'] = native_intake_failure
-    if stop_notice_failure is not None:
-        item['stop_notice_failure'] = stop_notice_failure
     if launch_failure is not None:
         item['launch_failure'] = launch_failure
         item['user_surface'] = 'hidden'

@@ -6,6 +6,8 @@ Ghost-ALICE Core is the collection of how the generative backend works under thi
 
 ## Structure and boundaries
 
+Claude Code and Codex own their conversation histories and display the response model’s answers. The host sends the Stop event after the model submits its answer. Core checks the answer text supplied in that event, identifies declared follow-up work and returns a separate result.
+
 ```mermaid
 flowchart TB
   subgraph GA["Ghost-ALICE"]
@@ -26,52 +28,93 @@ flowchart TB
   AC -->|installed into| HC
   AX -->|installed into| HX
   HC -->|model requests| BC
-  HX -->|model requests through the context gateway| BX
+  HX -->|Model requests via the gateway when registered or directly otherwise| BX
   U -->|input| HC
   U -->|input| HX
-  C -.->|Stop notice anyone can read| AD
+  HC -.->|Registered add-on events| AD
+  HX -.->|Registered add-on events| AD
 ```
 
 Core and the adapters are Ghost-ALICE; the hosts and the generative backends are not. Ghost-ALICE therefore cannot guarantee how either one behaves; it instructs and records within the limits they expose. The user and the add-ons also stand outside. Core code's context gateway runs only on macOS. After the user registers it with the [registration command](docs/getting-started/installation.md#python-contract), it relays Codex's model requests; without that registration, Codex sends them directly to the generative backend. Host formats that still sit in Core code, such as Codex configuration, Claude tool names and the Codex patch format, belong to the adapters. The wiki's [design principles: structure boundaries](https://github.com/AidALL/ghost-alice/wiki/Design-Principles#structure-boundaries) explains why each boundary sits where it does.
 
 ## Responsibilities and flow
 
-While a request runs, each participant has one responsibility.
+Each participant makes different decisions during a request.
 
 | Participant | Responsibility |
 | --- | --- |
 | Human user | Supplies the objective, constraints and authority. |
 | Response model | Follows Core's instructions: on each input, interprets what the human user wants, selects and performs work, compares claims with originals, then judges the complete answer. |
 | Adapter | Translates Core's instructions, hook events, transcripts and configuration for its host. |
-| Host | Executes tools, enforces its permission rules, constructs model requests and displays answers. |
-| Core code | Binds work, sources and both judgments to the current input that Core code recorded (on Claude Code, an input whose transcript row carries the host's human-origin markers; on Codex, every prompt that Codex's prompt-submit event (`UserPromptSubmit`) delivers), and records and authenticates them. |
+| Host | Executes tools, enforces permissions, constructs model requests, displays answers and manages conversation history. |
+| Core code | Records inputs under the [host's intake rules](session-intent-analyzer/references/ledger-schema.md#canonical-intake-provenance). It binds the model's work selection to the input the model chooses to answer. For a recorded response review, it also binds the draft, source references and both judgments to that selection. |
 
-```mermaid
+The host displays the user's words (`user-said`). The response model shows its interpretation (`interpreted-as`) so the user can correct it while work proceeds. [Session Intent](platforms/common-governance.md#session-intent) sets the timing. The [intent procedure](session-intent-analyzer/SKILL.md) identifies the input to record.
+
+~~~mermaid
 flowchart TD
-  U["Human user's purpose and authority"] -->|"Input as written (user-said)"| I["Response model: interpret the input (interpreted-as):<br/>objective, constraints and acceptance criteria"]
-  I -->|"Work that needs tools, except a local read-only lookup:<br/>new or changed interpretation, before the next tool call"| L["Core code: record the interpretation in the intent ledger"]
-  I -->|Interpretation and its assumptions| Q{"Does the human user's input leave more than one reasonable reading<br/>that changes the next action, or a decision only the human user can make?"}
-  Q -->|Yes| K["Response model: end the answer with a question that states<br/>the assumption and what changes if it is wrong"]
-  K -->|Confirmation question| U
-  Q -->|"No; what the human user wants is clear"| M["Response model: select and perform work"]
-  M -->|Tool requests the response model sends within what the human user's instructions authorize| T["Host: tools and its permission rules"]
-  T -->|Observed results| M
-  O["Original evidence"] --> J["Compare claims with originals"]
-  M --> J
-  J --> W["Judge the complete answer against the input as written and the interpreted<br/>objective, constraints and acceptance criteria"]
-  I -->|"Input as written and interpreted objective, constraints and acceptance criteria"| W
-  W -->|Correction or needed investigation within what the human user currently requests| M
-  W --> R{"Completion claims or an authenticated review the human user requested"}
-  R -->|Required| C["Core code: authenticate both judgments and source bindings"]
-  R -->|Routine explanation| D["Response model: submit the answer"]
-  C -->|Status and references| D
-  D --> H["Host: display the answer"]
-  H -->|Stop event| SR["Core Stop script: compare the answer with its recorded review<br/>and record this Stop's notice message in stop-notice.json"]
-  SR --> S{"Does the message report an unsupported claim, an issue found in the check,<br/>an unresolved criterion or declared remaining work?"}
-  S -->|Yes| N["Core Stop script: return the notice text as systemMessage;<br/>the host shows it after the answer"]
-  S -->|No| E["Host: stop"]
-  N --> E
-```
+  U["User writes the request"] -->|user-said| H["Host displays the text and supplies it to the model"]
+  H -->|Request and instructions| I["Model identifies the request's objective, constraints and acceptance criteria"]
+  H -->|Model recognizes a correction| C["Model stops conflicting actions and reports prior<br/>conflicting changes to the user"]
+  C -->|Reconsider only affected decisions| I
+  H -->|Prompt sent to the input hook| E["Core records receipt and stores the text by input ID"]
+  I -->|Interpretation in context| Q{"Do reasonable readings imply different next actions?<br/>Does a decision still require the user?"}
+  Q -->|Either| K["Model explains the consequences of the options<br/>or assumption and asks the user"]
+  K -->|User's reply| H
+  Q -->|Neither, model submits the target input ID<br/>and its new or changed interpretation| L["Core tries to record the interpretation<br/>for the input the model named"]
+  E -.->|Receipt for the named input| L
+  L -->|Write result| V["Model shows the user its interpretation in one line<br/>and reports any recording failure"]
+  V -.->|User volunteers a correction| H
+  V -->|On input or revision conflict, check the relevant record| I
+  V -->|Write succeeded or work independent of failed storage| M["Model selects authorized work and acceptance criteria"]
+  Q -->|Neither, no interpretation update needed| M
+  M -->|Model submits the selection for this input| B["Core records the selected units and criteria<br/>with any follow-up the model declares"]
+  B -->|On revision conflict, inspect the change| M
+  B -->|Registered selection and ledger revision| A["Model performs the authorized work"]
+  M -->|No registration needed| A
+  A -->|Tool request if needed| T["Host enforces permissions and runs allowed tools"]
+  T -->|Result or refusal| A
+  A -->|Findings| F(["Model drafts the answer"])
+~~~
+
+After showing the interpretation, the model proceeds within the user's permission without waiting for a reply. Silence grants no authority. If the user adds “do not edit the originals” during a calculation, the model stops any conflicting edits and can continue reading the figures. If it has already edited an original, it reports what it changed. Even when the interpretation stays the same, the model uses the new request's ID when registering work for that request.
+
+If an input ID fails to match, the model checks the relevant receipt. If Core rejects an interpretation update or registration because the revision is stale, the model inspects the changes and reconsiders only the affected decisions. A storage error blocks only work that depends on the missing record.
+
+The model checks the draft against the user's applicable words for omissions or distortions of requests, prohibitions and corrections. It uses the interpreted objective, constraints and acceptance criteria to judge whether the answer delivers the requested result. It uses the wording already in context and [retrieves a specific input](session-intent-analyzer/references/ledger-schema.md#routing-input-and-selective-lookup) only if the exact text is needed and missing. The arrows below show the inputs to decisions and the order of handoffs. The model can use information it already has without a tool call.
+
+~~~mermaid
+flowchart TD
+  F(["Answer draft"]) -->|Review target| R{"Do instructions require a recorded review of the final answer,<br/>or does the draft contain a completion or partial completion block?"}
+  R -->|Yes| A["Model accounts for results it can obtain now<br/>and registers the selection and follow-up decision<br/>with Core only if missing or changed"]
+  A -->|Current input and selection| B{"Has the model declared the follow-up<br/>needed in a later call?"}
+  B -->|No known action, decision depends on<br/>a result unavailable now| T["Model tells the user which result it needs<br/>and defers review and delivery of this draft"]
+  B -->|Yes, actions including required later checks,<br/>or an explicit empty list| P["Model submits the full draft and evidence references to Core"]
+  P -->|Core returns candidate and claim references| J["Model checks claims against evidence"]
+  R -->|No| J
+  J -->|Claim judgments| W["Model judges the complete answer"]
+  F -->|Full draft| W
+  U["Applicable user instructions"] -->|Requests, prohibitions and corrections| W
+  I["Model's interpretation"] -->|Objective, constraints and acceptance criteria| W
+  W -->|If recording is required, the model submits<br/>the candidate reference and its judgments<br/>on each claim and the whole answer| C["Core records both judgments<br/>and returns a receipt to the model"]
+  C -->|unsupported| X["Model corrects errors or omissions and narrows<br/>conclusions where evidence falls short"]
+  W -->|No record required, correction needed| X
+  X -->|Revised text| F
+  C -->|reviewed| D["Model resubmits the unchanged reviewed text in the final channel"]
+  W -->|No record required, answer supported| O["Model submits the answer once in the final channel"]
+  O -->|Answer| H["Host displays the answer and manages history"]
+  D -->|Answer| H
+  H -->|Stop event and available turn data| S["Core checks the input and registration and reads declared follow-up<br/>If the host supplied text, Core checks applicable reviews and verdicts"]
+  S -->|When a notice is due and visibility permits| N["Hook runner returns the notice separately to the host"]
+~~~
+
+The model decides [what to record](coding-convention/verification-before-completion/SKILL.md#what-to-record) before starting the work. A results table or review of a separate report alone does not require a review record of the chat answer. The model includes a completion or partial completion block only when the user or project requires it.
+
+The model judges the answer. Core records the judgments. A receipt marked `reviewed` means the model supported each claim and the whole answer. The receipt has no body, so the model submits the same text again to the host. For `unsupported`, the model corrects the affected parts and reassesses the affected claims and the whole answer. A [recording error](coding-convention/verification-before-completion/references/response-review.md#prepare-and-record-the-response-review) alone calls for neither rewriting the draft nor repeating the work.
+
+For registered work, the response model updates the [follow-up declaration](#necessary-work-declaration) if its decision changes before delivery. A change to the declaration alone preserves the review.
+
+Stop does not infer review obligations from prose or restore or replace the answer. Without a supplied answer, it skips the text comparison and can still report follow-up work for the identified input and selection.
 
 The model chooses the next judgment target: micro for an individual result, meso for a subtask or mapping, macro for the integrated outcome and dependencies, or meta for necessity or premise. The task complexity level follows from the work's verification burden; whether the evidence supports full or partial completion is a separate judgment. A mismatch starts investigation; it does not identify the cause. Unresolved conditions prevent their dependent claims or actions while independent work that the human user's instructions authorize can continue. The wiki page [Verification and Evidence](https://github.com/AidALL/ghost-alice/wiki/Verification-and-Evidence) describes these decisions.
 
@@ -99,15 +142,12 @@ sequenceDiagram
   opt Claude Code PreToolUse or Stop
     R->>R: Record in the intent ledger the inputs whose transcript rows carry<br/>the host's human-origin markers, from the Claude Code transcript<br/>A failure is recorded in the ledger, or else in the hook log, and the hook still runs
   end
-  opt Stop
-    R->>R: Before an add-on Stop hook, build this Stop's notice message and record it<br/>in stop-notice.json in the session folder unless the file already holds it.<br/>For every Stop hook, set GHOST_ALICE_STOP_NOTICE_FILE to the file's full path.<br/>A failure is recorded in the hook log, and the hook runs without the variable
-  end
   R->>C: Run the Core hook script with the event JSON
   opt The script needs a ledger record or a source binding check
     C->>C: Read or write the intent ledger,<br/>or check a source's binding to the current input that Core code recorded
   end
   opt The Core Stop script
-    C->>C: Compare the answer with its recorded review, record this Stop's notice message<br/>in stop-notice.json, and return its text as systemMessage when its state is notice
+    C->>C: Build one stop_notice from any supplied answer and the applicable follow-up declaration<br/>Include the notice text as systemMessage when state is notice
   end
   C-->>R: Output, diagnostics and exit code
   R->>R: Keep only the fields the host accepts<br/>Remove block, stop and permission-decision fields<br/>Report block, stop, deny and ask in systemMessage
@@ -130,46 +170,74 @@ sequenceDiagram
   end
 ```
 
-On Stop, Core code's Stop script compares the answer with its recorded review and builds one Stop notice message for the current input that Core code recorded and the answer. It records the message at the path the runner sets in the environment variable `GHOST_ALICE_STOP_NOTICE_FILE`: `stop-notice.json` in the session folder `~/.ghost-alice/session-logs/<host>/<session>/`, next to the hook log. The script returns `continue: true`. The message's `state` is `notice` when it reports at least one of four things: a claim the recorded review does not support; an issue found while checking the answer; a criterion a partial-completion block leaves unresolved; or remaining work the response model declared in the route. The script then also returns the notice text as `systemMessage`, and the host shows it after the answer. For an answer with none of the four, the message's `state` is `quiet` and the script returns no `systemMessage`. A plain explanation without a completion block or declared remaining work, whose input has no recorded review, is such an answer. When no completion block stands before a code fence that never closes, a sample block inside that fence counts as a completion block, so that answer gets a notice. As remaining work, the script lists only the rows the response model declared in the route registered for the current input that Core code recorded; a criterion named by no declared row does not appear. The notice's fixed words are English. Claims, unresolved reasons, and each declared row's reason and next needed information appear as the response model wrote them; a claim shows its first 160 characters. An example of the text:
+The Core Stop script produces one structured result (`stop_notice`) for each invocation and returns `continue: true`. It sets `state` to `notice` if a recorded judgment lacks support for a claim, the check finds an issue, a partial completion leaves a criterion unresolved or the model declares at least one follow-up item. It then returns the result’s text in `systemMessage` for the runner to process. Otherwise it sets `state` to `quiet` and omits the display text. A routine explanation can be quiet without a recorded review. If a code fence never closes and no completion block precedes it, the checker treats a sample completion block inside the fence as a completion block.
+
+The notice uses English labels. It quotes up to 160 characters of each unsupported claim and gives the reasons for unresolved criteria. It lists only the work the model declared on the current route, with its reasons and the information needed next. The following example includes an explicit empty declaration.
 
 ```text
 Ghost-ALICE Stop notice: the recorded review does not support 1 of 2 claims.
 - Not supported (criterion c2): the report was checked
+- The response model declared that no follow-up is needed in a later call.
 ```
 
-Before an add-on Stop hook runs, the runner builds this Stop's message with the same Core code and records it in the file unless the file already holds the same message. The runner then runs the add-on's script with the file's full path in `GHOST_ALICE_STOP_NOTICE_FILE`. The host does not order the Stop hooks of one event; Claude Code runs them in parallel. Core code's Stop script and the add-on hook's runner build the message from the same Stop event JSON and ledger. When that JSON carries the answer text, the two messages are the same: whichever runs first records the message, and the other finds it in the file and leaves the file unchanged. The add-on installer registers add-on hooks only for PostToolUse and SessionStart, so an installation has no add-on Stop hook.
+The Stop script omits the remaining work line when the current registration has no declaration or when the script cannot verify the route. In both cases the script records `remaining_work.declared` as `false`. Only when the script cannot verify the route does it also record the reason in `remaining_work.route_binding` (`missing`, `invalid` or `stale`). It never carries over a declaration from another route.
+
+When the response model explicitly declares an empty list on the current route, the script records `remaining_work.declared` as `true` and `remaining_work.items` as `[]`. The empty list alone does not trigger a notice. When the script displays a notice for another reason, it adds that the model declared no follow-up necessary in a later call. The notice still lists any unresolved criteria.
+
+When the user submits question A, the input hook asks Core to record receipt. The response model decides to answer A and sends its ID to Core. The ledger writer records A as the input the model is answering (`answered_input_event_id`). If the input hook then records receipt of question B alone, the latest received ID (`latest_input_event_id`) becomes B and the model's target remains A. Once the model names B as its target, Core compares only B's records at subsequent Stop calls. Stop leaves both IDs unchanged.
+
+The Stop script uses only the final answer the host sends in this Stop event. It checks `last_assistant_message`, `lastAssistantMessage`, `prompt_response` and `promptResponse` in that order and passes the first nonblank string unchanged to Core. Without that text, Core computes no answer digest and looks up no answer review. The script can still report follow-up work the model declared if Core can identify the input and work under the rules below. The Stop script never searches the transcript for an answer. The Claude Code hook runner separately links user inputs to transcript rows.
+
+Core starts the comparison with the single input the model named. Matching turn IDs in the input record and Stop event give `comparison_scope` the value `turn`. If the IDs differ or only one side supplies an ID, Core attaches no review or follow-up declaration. When neither side supplies a turn ID, Core compares records only for the named input (`input`). If the latest received ID differs, that input and work must have a recorded review matching the supplied text. Identical replies to two questions cannot identify which turn ended. When Core cannot establish a comparison scope, it returns `null` for that field.
+
+For an input comparison, the comparison function reports whether a newer input has arrived (`earlier_input`). If a notice is due, the Stop script names the selected input, identifies it as earlier when appropriate and states that the turn is unconfirmed. The notice describes what the recorded review establishes about the matching draft. The script leaves the answer unchanged.
+
+The native script assigns an `observation_id` to each call. The result identifies the input Core compared (`input_event_id`), the registration of selected work (`registration_sequence`), the digest of the observed text (`body_digest`) and the recorded whole-answer judgment (`response_reference`). Core leaves unknown references unset. Stop reads the stored judgments and follow-up declaration without opening cited files or reconstructing tool activity. Editing or deleting a file leaves past judgments intact.
+
+`context_status` describes access to the input and route records. `state` governs the script’s notice text. A quiet result alone proves neither review success nor readable records. The runner tries to append the original script output and the output for the host to one hook log row. Even if the write fails, the runner returns the host output. A missing log row leaves the observation unknown to a later reader. A recorded output cannot prove that the host displayed it.
+
+The installer registers add-on hooks only for SessionStart and PostToolUse. The runner neither asks an add-on to repeat the check nor passes it a shared file. A future consumer would need the structured result for the specific invocation. Stop does not change the answer, grant permission, schedule work or request another model invocation.
 
 ```mermaid
 sequenceDiagram
   participant H as Host
-  box Ghost-ALICE
-    participant RC as Hook runner for the Core Stop hook
-    participant CS as Core Stop script
-    participant F as stop-notice.json
-    participant RA as Hook runner for an add-on Stop hook
+  participant R as Hook runner
+  participant C as Core Stop script
+  participant A as Core comparison function
+  participant L as Intent ledger
+  participant G as Hook log
+  H->>R: Stop event
+  R->>C: Pass the event to the registered script
+  C->>A: Pass session and turn identifiers and the supplied final answer or null
+  A->>L: Request the intake record for the input the model named
+  L-->>A: Input ID and comparison fields or no record
+  opt An intake record exists with matching turn IDs or with neither side supplying a turn ID
+    A->>L: Request the selected work and declared follow-up for the named input
+    L-->>A: Registration or lookup status
+    opt The host supplied a final answer and a review comparison is needed
+      A->>L: Request a review matching this answer for the input and selection
+      L-->>A: Recorded review or lookup status
+    end
+    A->>A: Without turn IDs after a newer input, attach earlier records only if the review matches
   end
-  participant A as Add-on script
-  H->>RC: Stop event JSON
-  H->>RA: The same Stop event JSON, in parallel
-  RC->>CS: Run the script with the file's full path<br/>in the environment variable GHOST_ALICE_STOP_NOTICE_FILE
-  CS->>F: Build this Stop's message, then record it unless the file already holds it
-  CS-->>RC: continue true, and the notice text as systemMessage<br/>when the message's state is notice
-  RC-->>H: continue true, and that systemMessage when the script returned one
-  RA->>F: Build this Stop's message, then record it unless the file already holds it
-  RA->>A: Run the add-on script with the file's full path<br/>in the environment variable GHOST_ALICE_STOP_NOTICE_FILE
-  A->>F: Read the message
+  A-->>C: Return comparison scope, references and findings
+  C-->>R: One stop_notice with comparison scope, continue true and optional systemMessage
+  R->>R: Select host fields and apply visibility settings
+  R->>G: Attempt to append script and host outputs in one row
+  R-->>H: continue true and any permitted systemMessage
 ```
 
 ## Response boundary
 
-The response model performs the work that the human user's instructions already authorize before final delivery. At the response boundary, the response model asks whether a currently actionable required follow-up remains. No means an answer with the supported result and any unresolved conditions. Yes means that answer plus recommended additional work, its reason and the next needed information. Core code can authenticate the remaining work that the response model declared but does not schedule a new request or return from answer delivery to work selection. No actionable follow-up does not establish whole completion: required conditions may still depend on a decision only the human user can make or on external support.
+Before delivery the response model finishes the authorized work it can do now and reports the supported result and any unresolved conditions. It recommends any necessary follow-up that can proceed now and explains why it is needed. The [remaining work declaration](#necessary-work-declaration) also covers necessary work waiting for a prerequisite. An unresolved criterion alone does not identify a next action. An empty declaration does not establish completion.
 
 ```mermaid
 flowchart TD
-  R["The response model performs the work that the human user's instructions authorize and assesses the results"] --> N{"Currently actionable required follow-up?"}
-  N -->|No| A["Answer: supported result and unresolved conditions"]
-  N -->|Yes| B["Answer plus recommended additional work"]
-  A --> D["Host displays the answer. When the Stop notice message's state is notice,<br/>the Core Stop script returns the notice text and the host shows it. The host stops"]
+  R["The response model performs authorized work and assesses the results"] --> C["For registered work, the model updates follow-up if its decision changed"]
+  C --> N{"Can a necessary follow-up proceed now?"}
+  N -->|No| A["Report the supported result and unresolved conditions"]
+  N -->|Yes| B["Also recommend the action, explain why and identify the information needed next"]
+  A --> D["Host displays the answer and handles any Stop notice separately"]
   B --> D
 ```
 
@@ -211,9 +279,15 @@ flowchart LR
   O["Original locations"] -->|Explicit retrieval| M
 ```
 
+When resuming work, the response model uses the instructions already in context. If it needs missing wording, it [requests an input or a passage in the same session](session-intent-analyzer/references/ledger-schema.md#routing-input-and-selective-lookup). It can request several passages together. Core returns each requested input once in receipt order, marks gaps and identifies where each passage belongs. The model places corrections before or after the instructions it already has, checks the relevant work record or observation and decides how to proceed.
+
 ## Evidence and native delivery
 
-The model makes two distinct judgments: each claim against original evidence, and the complete answer against the human user's objective and constraints. Core code authenticates ownership, input bindings and source integrity; IDs and hashes do not determine semantic truth. The host displays the model's answer. Core code's Stop script compares the answer with the recorded review; it does not generate missing judgments or schedule another task.
+The model identifies [what the user or the project instructions require it to record](coding-convention/verification-before-completion/SKILL.md#what-to-record). Suppose 12 tests passed and two did not run. If the user requests a report and a chat summary, the model records the results and evidence in the report and states both counts once in chat. The model checks its summary against the results. Stop cannot tell if that summary wrongly says all 14 passed.
+
+If the user or the project instructions require a recorded review of the outgoing chat answer or a completion or partial completion block, the model submits the complete draft to Core. If the block covers all requirements, it stands alone. The model includes any other required content in the same draft and sends both judgments with the candidate ID. Core records them and returns a receipt without the draft. Neither Claude Code nor Codex displays an answer from that receipt. After a supported review the model writes the same text in the host's final channel. If the wording changes, Stop can report a discrepancy in the text the host supplies but cannot prevent its display.
+
+In both cases the model checks each claim against the original evidence and judges the complete answer against the user's objective and constraints. For a recorded review Core checks ownership, input bindings and the sources for new supported judgments. Only the model judges what the evidence means. Stop neither supplies missing judgments nor schedules another task.
 
 The [verification procedure](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/SKILL.md) owns evidence selection and completion claims. Its [response review procedure](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md#prepare-and-record-the-response-review) owns the recording handoff. Other documents refer to that procedure rather than duplicating its commands.
 
@@ -223,6 +297,8 @@ Supported results retain their original evidence, verification times and correct
 
 The model registers its selection for the input it is answering. It declares known follow-up or an explicit empty list if no later action is necessary. When only the result of a pending check can settle the question, the model [submits that fact](session-intent-analyzer/references/ledger-schema.md#the-response-models-declared-remaining-work). Core records the new selection without a declaration. If the turn ends here, Stop cannot attribute the preceding selection's follow-up to this one.
 
+For example, if the user requests a report next time and a second check only on failure, the model lists the report immediately. If the check fails, the model updates the list to include both actions. A new review requires a declaration before preparation and first recording. Repeating an identical recorded judgment returns its original receipt.
+
 The registration receipt supplies the ledger revision for an update. Core rejects replacement without the expected revision or after an intervening model decision. Intake alone leaves that revision usable. After a conflict the model consults the changed record and reconsiders the affected decision.
 
-Core checks the input, selected criteria, boundary and source references when the response model registers the route. Reading the follow-up declaration does not reopen the sources it cites. If the model needs a cited source to resume one item, it supplies the answered input ID, registration sequence and item index to [check that item](session-intent-analyzer/references/ledger-schema.md#apis-and-cli). Core rejects a changed selection before opening any sources. A source problem affects only the work that depends on it. The model checks its authority to act separately.
+Core checks the input, selected criteria, boundary and source references when the response model registers the route. Stop and the route reader return the recorded declaration without opening cited files. If the model needs a cited source to resume one item, it supplies the answered input ID, registration sequence and item index to [check that item](session-intent-analyzer/references/ledger-schema.md#apis-and-cli). Core rejects a changed selection before opening any sources. A source problem affects only the work that depends on it. The model checks its authority to act separately.

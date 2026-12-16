@@ -3,7 +3,7 @@ import unittest
 
 import completion_check_validator as validator
 import stop_hook_testing as skill_evidence
-from stop_hook_testing import assert_stop_observation, user_role_row, skill_call, reply
+from stop_hook_testing import assert_stop_observation
 
 # The test writes these source labels as the response model's claims about the criteria's origin.
 PARTIAL_BODY = """[partial-check]
@@ -176,17 +176,18 @@ class PartialRecoveryTests(unittest.TestCase):
 
 class PartialStopTests(unittest.TestCase):
 
-    def test_codex_accepts_supported_partial_without_forcing_none(self):
-        assert_stop_observation(self, skill_evidence.run_reviewed_stop(platform='codex', message=PARTIAL))
+    def test_supported_partial_reports_only_the_unresolved_criteria(self):
+        for platform in ('codex', 'claude'):
+            with self.subTest(platform=platform):
+                payload = skill_evidence.run_reviewed_stop(platform=platform, message=PARTIAL)
+                assert_stop_observation(self, payload)
+                pending = payload['stop_notice']['unresolved_criteria']
+                self.assertEqual([row['criterion'] for row in pending], ['lint', 'console'])
 
-    def test_claude_partial_uses_review_independently_of_skill_call(self):
-        assert_stop_observation(self, skill_evidence.run_reviewed_stop([user_role_row('Check it'), reply(PARTIAL)]))
-        assert_stop_observation(self, skill_evidence.run_reviewed_stop([user_role_row('Check it'), skill_call(), reply(PARTIAL)]))
-
-    def test_skill_call_and_partial_marker_cannot_replace_response_review(self):
+    def test_partial_marker_cannot_replace_response_review(self):
         body = PARTIAL_BODY.replace('targeted tests passed', 'checked the targeted behavior')
         assert_stop_observation(self,
-            skill_evidence.run_reviewed_stop([user_role_row('Check it'), skill_call(), reply(body)], record_review=False),
+            skill_evidence.run_reviewed_stop(message=body, record_review=False),
             issue='assessment-required:', repair_target='completion_metadata')
 
 

@@ -39,20 +39,6 @@ WITH_SELF_REPORT = WITHOUT_SELF_REPORT.replace(
 ) + "[io-trace]\n- skills-loaded: [verification-before-completion]\n"
 
 
-def user_role_row(text):
-    """A host transcript user-role row; the role does not authenticate its sender."""
-    return {"type": "user", "message": {"role": "user", "content": text}}
-
-
-def skill_call():
-    return {"type": "assistant", "message": {"role": "assistant", "content": [
-        {"type": "tool_use", "name": "Skill", "input": {"skill": "verification-before-completion"}}]}}
-
-
-def reply(text):
-    return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
-
-
 def stop_issue(payload):
     """The first issue the Stop notice message records, or an empty text."""
     return next((issue['detail'] for issue in payload['stop_notice']['issues']), '')
@@ -84,32 +70,18 @@ def assert_stop_observation(case, payload, *, issue=None, repair_target=None):
                 input_event_id=message['input_event_id'], body_digest=message['body_digest'])
 
 
-def run_reviewed_stop(entries=None, *, platform="claude", message=None,
-             review_verdict="supported", mutate_source=False, append_text="",
-             record_review=True):
+def run_reviewed_stop(*, message, platform="claude", entrypoint="claude-desktop", hook_fields=None,
+                      review_verdict="supported", record_review=True):
     env = {key: value for key, value in os.environ.items()
            if key in {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC"}}
-    env["CLAUDE_CODE_ENTRYPOINT"] = "claude-desktop"
+    if entrypoint is not None:
+        env["CLAUDE_CODE_ENTRYPOINT"] = entrypoint
     with tempfile.TemporaryDirectory() as temp_dir:
         env.update(HOME=temp_dir, USERPROFILE=temp_dir, TMPDIR=temp_dir, TMP=temp_dir, TEMP=temp_dir)
-        payload = {"session_id": "fixture-stop"}
-        if message is not None:
-            payload["last_assistant_message"] = message
-        if entries is not None:
-            transcript = Path(temp_dir) / "transcript.jsonl"
-            transcript.write_text("".join(json.dumps(dict(e, sessionId=payload['session_id'])) + "\n"
-                for e in entries), encoding="utf-8")
-            payload["transcript_path"] = str(transcript)
-        text = message or next((part['text'] for entry in reversed(entries or [])
-            for part in entry.get('message', {}).get('content', [])
-            if isinstance(part, dict) and part.get('type') == 'text'), '')
-        observation = review_format_fixture(
-            Path(temp_dir), platform, text, env, review_verdict,
+        payload = dict(hook_fields or {}, session_id="fixture-stop", last_assistant_message=message)
+        review_format_fixture(
+            Path(temp_dir), platform, message, env, review_verdict,
             record_review=record_review)
-        if mutate_source:
-            observation.write_text("The original observation changed.", encoding="utf-8")
-        if append_text:
-            payload["last_assistant_message"] = text + append_text
         result = subprocess.run([sys.executable, "-B", str(HOOK), "--platform", platform],
                                 input=json.dumps(payload), text=True, capture_output=True, check=True, env=env)
     return json.loads(result.stdout)
@@ -118,7 +90,7 @@ def run_reviewed_stop(entries=None, *, platform="claude", message=None,
 def review_format_fixture(root, platform, text, env, review_verdict="supported", *,
                            session_id="fixture-stop", ledger_root=None, core_root=None,
                            record_review=True, input_text='Synthetic protocol fixture',
-                           claim_verdicts=None, declared_remaining_work=None):
+                           claim_verdicts=None, declared_remaining_work=None, link_key=None):
     """Give native protocol cases explicit synthetic reviewed observations.
 
     These cases isolate host protocol, not semantic review quality. Missing,
@@ -138,7 +110,7 @@ def review_format_fixture(root, platform, text, env, review_verdict="supported",
     from completion_assessment import prepare_response_review, record_response_review
     owner = dict(platform=platform, session_id=session_id)
     coords = dict(root=ledger_root or root / 'ledger', **owner)
-    ledger.record_turn(**coords, raw_input=input_text, recording_path='hook')
+    ledger.record_turn(**coords, raw_input=input_text, recording_path='hook', link_key=link_key)
     event = ledger.read_session_state(**coords)['latest_input_event_id']
     ids = validator.extract_acceptance_criteria_ids(proof) if proof else ['c1']
     # The test writes the response model's source claims and interpreted-as update; Core's source default does not check the sender.

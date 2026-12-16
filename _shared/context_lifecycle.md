@@ -38,7 +38,7 @@ Use `--full` when the whole text is required. The helper returns the selected or
 
 After reading the result, the response model compares its contents with the next actual decision and publishes `disposition=keep|replace|omit`. It chooses `keep` when the decision requires original details, `replace` when a conclusion, unresolved conditions and retrieval reference must reach that decision, or `omit` when neither the used body nor a replacement capsule has a current need. Every disposition requires a nonempty `summary` describing the conclusion and uncertainty, and a nonempty `next_need` describing the condition requiring retrieval. Core code retains these judgments for `omit`; the gateway does not forward their summary, reference or authentication fingerprints as a replacement. The response model reassesses use when the work changes; age, size, a final answer and a later human input never choose omission automatically.
 
-Submit these post-use judgments within an already-required response route registration or response review operation using `--context-use-judgments-json`. The operation commits its normal record and the judgments together or neither. Its `expected-input-event-id` is the `input_event_id` that `--read-intent` returns. A judgment array is:
+Submit these post-use judgments within an already-required response route registration or response review operation using `--context-use-judgments-json`. The operation commits its normal record and the judgments together or neither. The response model uses the same `--expected-input-event-id` as the registration or review. A judgment array is:
 
 ```json
 [{"use_reference":"<returned-source-use-reference>","disposition":"replace","summary":"The conclusion and remaining uncertainty needed next.","next_need":"The changed condition requiring original detail."}]
@@ -64,7 +64,7 @@ The same `disposition=keep|replace|omit`, `summary` and `next_need` judgment app
 [{"kind":"output","locate_text":"a unique literal identifying the used original","disposition":"replace","summary":"The conclusion and unresolved conditions needed next.","next_need":"The condition requiring the original again."}]
 ```
 
-For a required Codex route registration, the response model obtains `ledger_root`, `platform` and `session_id` from the session metadata, the input ID that `--read-intent` returns, the declared boundary reference and the route candidate through [task-router's next-action procedure](../task-router/SKILL.md#select-the-next-action) and its linked [Core response-projection contract](../session-intent-analyzer/references/ledger-schema.md#core-response-projection). Use those existing values in the same installed shared directory's `response_route.py` invocation. To change only supplied locations, add both arguments to that already-required operation:
+For a required Codex route registration, the response model obtains `ledger_root`, `platform` and `session_id` from the session metadata and obtains the input ID, revision, declared boundary reference and route candidate through [task-router's next-action procedure](../task-router/SKILL.md#select-the-next-action) and its linked [Core response-projection contract](../session-intent-analyzer/references/ledger-schema.md#core-response-projection). Use those existing values in the same installed shared directory's `response_route.py` invocation. To change only supplied locations, add both arguments to that already-required operation:
 
 ```text
 --context-selection-json <changed-selection-array> --context-selection-mode update

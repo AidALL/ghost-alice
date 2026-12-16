@@ -119,17 +119,13 @@ class HistoricalResponseReviewTests(unittest.TestCase):
         self.assertEqual(reviewed['verified_at'], self.time)
         self.assertEqual(reviewed['sources'], self.original['sources'])
 
-    def test_report_review_cannot_cover_changed_body_source_or_current_input(self):
+    def test_report_review_cannot_cover_changed_body_or_another_input(self):
         self.review_report()
         changed = REJECTED_STATUS_REPORT + '\n\n방금 새 작업까지 모두 완료했습니다.'
         self.assertIsNotNone(self.assess(changed)['body_issue'])
         stopped = self.run_stop(changed)
         assert_stop_observation(self, stopped, issue='response-assessment-required')
-        self.assertIn('this input but not this exact answer', stopped['systemMessage'])
-        original = self.observation.read_text()
-        self.observation.write_text('The original observation changed.')
-        self.assertIsNotNone(self.assess()['body_issue'])
-        self.observation.write_text(original)
+        self.assertIn('the supplied text differs from the reviewed draft', stopped['systemMessage'])
         self.fixture.event = self.fixture.intake('A different status question')
         self.explanation_route()
         self.assertIsNone(self.assess()['body_issue'])
@@ -193,15 +189,99 @@ class HistoricalResponseReviewTests(unittest.TestCase):
         assert_stop_observation(self, stopped, issue='review-selection-unavailable')
         self.assertIn('cannot be applied to the current selection', stopped['systemMessage'])
 
-    def test_withdrawal_and_changed_evidence_do_not_identify_a_single_cause(self):
-        text = 'The replay covers four earlier Stop responses.'
+    def test_current_selection_identifies_an_answer_mismatch_even_when_an_old_review_matches(self):
+        old = 'The first report lists four checks.\nOne used the installed copy.'
+        current = 'The second report lists five checks.'
+        self.review_explanation(old)
+        self.review_explanation(old.replace('\n', '\t\n'), verdict='unsupported')
+        self.update_criteria(self.fixture.criterion('second'))
+        self.fixture.record(self.fixture.candidate(units=('second',)))
+        assert_stop_observation(self, self.run_stop(old), issue='review-selection-unavailable')
+        self.review_explanation(current)
+        assert_stop_observation(self, self.run_stop(current))
+        for body in (old, old.replace('\n', '\t\n'), old.replace('\n', '\r\n'), 'Another report.'):
+            with self.subTest(body=body):
+                result = self.run_stop(body)
+                assert_stop_observation(self, result, issue='response-assessment-required')
+                self.assertIn('the supplied text differs from the reviewed draft', result['systemMessage'])
+                self.assertEqual(result['stop_notice']['remaining_work'], dict(declared=True, control='active', items=[]))
+
+    def test_stop_preserves_code_markdown_and_quoted_text_in_a_reviewed_answer(self):
+        text = 'Report "4"\nNext line.\n\n~~~text\n    output \n~~~\nDone.'
         self.review_explanation(text)
+        delivered = text.replace('\n', '\r\n')
+        stopped = self.run_stop(delivered)
+        assert_stop_observation(self, stopped)
+        self.assertEqual(stopped['stop_notice']['body_digest'], 'sha256:' + hashlib.sha256(delivered.encode()).hexdigest())
+        for changed in ('    ' + text, text + '\u00a0', text.replace('"4"', '“4”'),
+                        text.replace('"\n', '"  \n'), text.replace('output ', 'output'),
+                        text.replace('Next line.', 'Next line.\u2028'), text.replace('Next line.', 'Next line.\t')):
+            with self.subTest(changed=changed):
+                assert_stop_observation(self, self.run_stop(changed), issue='response-assessment-required')
+
+    def test_stop_resolves_line_endings_only_within_the_selected_work(self):
+        first = 'The report lists four checks.\nOne check used the installed copy.\nThree used the source.'
+        spaced = first.replace('\n', '\r\n')
+        third = first.replace('\n', '\r\n', 1)
+        self.review_explanation(first)
+        self.assertEqual(self.run_stop(third)['stop_notice']['state'], 'quiet')
+        self.review_explanation(spaced, verdict='unsupported')
+        self.assertEqual(self.run_stop(first)['stop_notice']['state'], 'quiet')
+        assert_stop_observation(self, self.run_stop(spaced), issue='response-unsupported')
+        assert_stop_observation(self, self.run_stop(third), issue='response-unbound')
+
+        self.update_criteria(self.fixture.criterion('second'))
+        self.fixture.record(self.fixture.candidate(units=('second',)))
+        for text in (first, spaced, third):
+            with self.subTest(text=text):
+                assert_stop_observation(self, self.run_stop(text), issue='review-selection-unavailable')
+        self.review_explanation(third)
+        assert_stop_observation(self, self.run_stop(spaced), issue='response-assessment-required')
+        assert_stop_observation(self, self.run_stop(third))
+        assert_stop_observation(self, self.run_stop(third + '\n'))
+
+    def test_an_exact_draft_of_withdrawn_work_blocks_only_another_selections_fallback(self):
+        text = 'The report\u2028lists four checks.\u0085'
+        self.review_explanation(text, verdict='unsupported')
+        self.update_criteria(self.fixture.criterion('second'), self.fixture.criterion(
+            selectable=False, summary='Report the existing Core checks and their limits.'))
+        self.fixture.record(self.fixture.candidate(units=('second',)))
+        self.review_explanation(text + '\n')
+        assert_stop_observation(self, self.run_stop(text), issue='response-assessment-required')
+        assert_stop_observation(self, self.run_stop(text + '\n'))
+        self.review_explanation(text)
+        assert_stop_observation(self, self.run_stop(text))
+
+    def test_agreeing_direct_and_reused_reviews_keep_their_own_sources(self):
         self.review_report()
+        prior = self.observation
+        self.observation = prior.with_name('direct.json')
+        self.observation.write_bytes(prior.read_bytes())
+        _, reference = self.review_explanation(REJECTED_STATUS_REPORT)
+        supported = self.run_stop(REJECTED_STATUS_REPORT)
+        assert_stop_observation(self, supported)
+        self.assertEqual(supported['stop_notice']['response_reference'], reference)
+
+    def test_stop_does_not_let_a_direct_review_override_a_conflicting_reuse_of_the_same_text(self):
+        self.review_report(verdict='unsupported')
+        self.observation.write_text('The user changed this file after the first review.')
+        self.review_explanation(REJECTED_STATUS_REPORT)
+        for body in (REJECTED_STATUS_REPORT, REJECTED_STATUS_REPORT.replace('\n', '\r\n', 1)):
+            with self.subTest(body=body[:80]):
+                conflict = self.run_stop(body)
+                assert_stop_observation(self, conflict, issue='response-unbound')
+                self.assertIsNone(conflict['stop_notice']['response_reference'])
+
+    def test_ambiguous_drafts_cannot_identify_withdrawal_as_the_only_issue(self):
+        text = 'The report lists four checks.\nOne used the installed copy.\nThree used the source.'
+        other = text.replace('\n', '\r\n')
+        self.review_explanation(text)
+        self.review_explanation(other, verdict='unsupported')
         self.update_criteria(self.fixture.criterion(selectable=False,
             summary='Report the existing Core checks and their limits.'))
-        self.observation.write_text('The original observation changed.')
-        for body in (text, REJECTED_STATUS_REPORT):
-            with self.subTest(body=body[:20]):
+        assert_stop_observation(self, self.run_stop(text), issue='review-criterion-withdrawn')
+        for body in (other, text.replace('\n', '\r\n', 1)):
+            with self.subTest(body=body):
                 assert_stop_observation(self, self.run_stop(body), issue='review-selection-unavailable')
 
     def test_withdrawal_and_unsupported_response_do_not_identify_a_single_cause(self):
@@ -273,265 +353,18 @@ class HistoricalResponseReviewTests(unittest.TestCase):
                 self.fixture.record(self.fixture.candidate(units=('first',)))
                 assert_stop_observation(self, self.run_stop(text), issue='assessment-invalid')
 
-    def test_registered_review_owns_the_response(self):
-        body = 'Existing tests cover recording, not complete business continuation.'
-        self.assertIsNone(self.assess(body)['body_issue'])
-        candidate = self.api.prepare_response_review(self.source, response_text=body, source_paths=[],
-            reuse_candidate=self.original['candidate_reference'])
-        self.api.record_response_review(self.source, candidate['candidate_reference'], dict(
-            claims=self.judgments(candidate), response=dict(
-                binding_id=candidate['response_binding']['binding_id'], verdict='supported',
-                source_ids=[candidate['sources'][0]['source_id']],
-                rationale='The complete response preserves the original observation and its limits.')))
-        result = self.assess(body)
-        self.assertIsNone(result['body_issue'])
-
-    def test_explanation_source_failure_requests_source_status_before_affected_review(self):
-        self.review_report()
-        original = self.observation.read_bytes()
-        for status in ('source-changed', 'source-unavailable'):
-            with self.subTest(status=status):
-                if status == 'source-changed':
-                    self.observation.write_text('Changed observation bytes.')
-                else:
-                    self.observation.unlink()
-                try:
-                    result = self.assess()
-                    self.assertTrue(result['body_issue'].startswith(status + ':'), result['body_issue'])
-                    self.assertIn("Core code's Stop script does not pass the response for the affected review", result['body_issue'])
-                    if status == 'source-changed':
-                        self.assertIn('compares only the affected claims with the changed source under verification-before-completion', result['body_issue'])
-                    else:
-                        self.assertIn('until that source or authenticated retained proof is available', result['body_issue'])
-                    self.assertNotIn('if needed', result['body_issue'])
-                    self.assertEqual(result['repair_target'], 'source_status')
-                    stopped = self.run_stop(REJECTED_STATUS_REPORT)
-                    observed = assert_stop_observation(self, stopped, issue=status + ':', repair_target='source_status')
-                    self.assertEqual(observed['body_issue'], result['body_issue'])
-                finally:
-                    self.observation.write_bytes(original)
-        self.assertIsNone(self.assess()['body_issue'])
-
-
-class UnroutedNativeWorkTests(unittest.TestCase):
-    def test_claude_file_write_without_route_passes_without_inventing_completion(self):
-        fixture = fixtures.ResponseRouteTests()
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        fixture.coords['platform'] = 'claude'
-        fixture.event = fixture.intake('Create the weekly memo from the supplied notes.')
-        source = dict(GHOST_ALICE_CORE_ROOT=str(fixtures.ROOT),
-            GHOST_ALICE_SESSION_INTENT_ROOT=str(fixture.root),
-            GHOST_ALICE_PLATFORM='claude', GHOST_ALICE_SESSION_ID='current')
-        with patch.object(ledger_access.load_ledger(), 'read_response_selection',
-                side_effect=fixtures.response_route.RouteSchemaError('stored selected criterion binding is invalid')):
-            rejected_route = native_completion.assess_native_completion(source)
-        self.assertEqual(rejected_route['input_event_id'], fixture.event)
-        self.assertIsNone(rejected_route['response_route'])
-        self.assertEqual(rejected_route['completion_route']['route_binding'], 'missing')
-        transcript = Path(fixture.tmp.name) / 'native.jsonl'
-        entries = [dict(type='user', sessionId='current', message=dict(role='user', content='Create the memo.')),
-            dict(type='assistant', sessionId='current', message=dict(role='assistant', content=[
-                dict(type='tool_use', name='Write', input=dict(file_path='/isolated/memo.md', content='memo'))]))]
-        transcript.write_text(''.join(json.dumps(row) + '\n' for row in entries))
-        body = '주간업무메모-20261011.md를 다운로드 폴더에 만들었습니다. 파일 하나를 만드는 작업이라 라우팅 절차를 생략했습니다.'
-        hook = Path(__file__).parent / 'claude_stop_verification_hook.py'
-        def stop():
-            result = subprocess.run([sys.executable, '-B', str(hook)],
-                input=json.dumps(dict(session_id='current', transcript_path=str(transcript),
-                    last_assistant_message=body)), text=True, capture_output=True, check=True,
-                env=dict(os.environ, **source, CLAUDE_CODE_ENTRYPOINT='claude-desktop', PYTHONDONTWRITEBYTECODE='1'))
-            return json.loads(result.stdout)
-        assert_stop_observation(self, stop())
-        candidate = fixture.candidate()
-        candidate['work_units'][0]['owner']['platform'] = 'claude'
-        candidate['selected_criteria'] = []
-        with self.assertRaisesRegex(fixture.api.RouteSchemaError, 'selectable.*criterion'):
-            fixture.record(candidate)
-        # The same route becomes usable once the response model supplies the criterion that Core code can select.
-        fixtures.ledger.record_turn(**fixture.coords, expected_input_event_id=fixture.event,
-            intent_delta={'acceptance_criteria': [fixture.criterion(summary='Create the memo from the supplied notes.')]})
-        candidate['selected_criteria'] = [dict(work_unit_id='first', contract_revision=1, criterion_id='AC1')]
-        fixture.record(candidate)
-        assert_stop_observation(self, stop())
-        # A later tool-free prompt row that the test writes under the user role must not inherit the preceding Write call.
-        entries.append(dict(type='user', sessionId='current', message=dict(role='user', content='Thanks.')))
-        transcript.write_text(''.join(json.dumps(row) + '\n' for row in entries))
-        assert_stop_observation(self, stop())
-
-
-class NativeActivityTests(unittest.TestCase):
-    def setUp(self):
-        self.fixture = fixtures.ResponseRouteTests()
-        self.fixture.setUp()
-        self.addCleanup(self.fixture.doCleanups)
-        self.fixture.event = self.fixture.intake('Append the requested line.')
-        self.source = dict(GHOST_ALICE_CORE_ROOT=str(fixtures.ROOT),
-            GHOST_ALICE_SESSION_INTENT_ROOT=str(self.fixture.root),
-            GHOST_ALICE_PLATFORM='codex', GHOST_ALICE_SESSION_ID='current')
-        self.transcript = Path(self.fixture.tmp.name) / 'rollout.jsonl'
-        self.payload = dict(session_id='current', turn_id='followup',
-            transcript_path=str(self.transcript), last_assistant_message='memo.txt: requested line')
-        self.rows = [dict(type='session_meta', payload=dict(id='current')),
-            dict(type='turn_context', payload=dict(turn_id='followup')),
-            self.item('message', 'followup', role='user', content=[dict(type='input_text', text='Append the requested line.')])]
-        self.rows[-1]['payload']['internal_chat_message_metadata_passthrough']['content_item_kinds'] = ['user.text']
-
-    def item(self, kind, turn, **fields):
-        return dict(type='response_item', payload=dict(type=kind,
-            internal_chat_message_metadata_passthrough=dict(turn_id=turn), **fields))
-
-    def write_rows(self, rows=None):
-        self.transcript.write_text('\n'.join(json.dumps(row) for row in (self.rows if rows is None else rows)) + '\n')
-
-    def assess(self, payload=None):
-        return native_completion.assess_native_completion(
-            self.source, text=self.payload['last_assistant_message'],
-            hook_payload=self.payload if payload is None else payload)
-
-    def test_conversation_explanation_passes_without_a_retained_claim_archive(self):
-        body = '''네. 검토한 최종본은 모두 문서 본문에 들어가 있습니다.
-
-- Core 한·영 아키텍처·웹페이지·스킬 참고자료: Mermaid로 반영했습니다.
-- 설치 문서: 이미 본문에 있던 최종 Mermaid 다이어그램을 유지했습니다.
-
-19개 다이어그램을 Mermaid로 통일하고 SVG 자산과 생성 스크립트를 제거했습니다.
-
-[한국어 아키텍처 최종본 보기](https://aidall.github.io/ghost-alice/architecture_ko.html)'''
-        self.write_rows()
-        self.payload['last_assistant_message'] = body
-        ordinary = self.assess()
-        self.assertIsNone(ordinary['body_issue'])
-        self.assertEqual(ordinary['validation_text'], body)
-        self.assertEqual(ordinary['native_activity']['status'], 'absent')
-        # A pasted evidence-report envelope is ordinary text; Core resolves no claim archive behind it.
-        claim = dict(statement=body.split('\n\n')[2], work_unit_id='diagrams',
-            contract_revision=1, criterion_id='format', proof_digest='sha256:' + 'a' * 64)
-        self.payload['last_assistant_message'] = body + '\n\n[evidence-report]\n' + json.dumps(
-            dict(schema_version='claim-evidence.v1', claims=[claim])) + '\n[/evidence-report]'
-        explicit = self.assess()
-        self.assertIsNone(explicit['body_issue'])
-        self.assertEqual(explicit['validation_text'], self.payload['last_assistant_message'])
-
-    def test_codex_native_stop_passes_typed_current_tool_calls_without_route(self):
-        hook = Path(__file__).with_name('claude_stop_verification_hook.py')
-        for kind in ('custom_tool_call', 'function_call'):
-            with self.subTest(kind=kind):
-                self.write_rows(self.rows + [self.item(kind, 'followup', name='exec', call_id='call-1')])
-                result = subprocess.run([sys.executable, '-B', str(hook), '--platform', 'codex'],
-                    input=json.dumps(self.payload), text=True, capture_output=True, check=True,
-                    env=dict(os.environ, **self.source, CODEX_THREAD_ID='current', PYTHONDONTWRITEBYTECODE='1'))
-                assert_stop_observation(self, json.loads(result.stdout))
-                assessed = self.assess()
-                self.assertEqual(assessed.get('native_activity', {}).get('status'), 'observed')
-                self.assertIsNone(assessed['body_issue'])
-                self.assertFalse(assessed['has_evidence_marker'])
-
-    def test_codex_tool_activity_reads_complete_records_only(self):
-        """A raw U+2028 stays inside its record; the record Codex is still appending is not read yet."""
-        rows = self.rows + [self.item('message', 'followup', role='assistant', content=[
-                dict(type='output_text', text='first\u2028second')]),
-            self.item('custom_tool_call', 'followup', name='exec', call_id='call-1')]
-        self.transcript.write_text(''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in rows)
-            + '{"type":"response_item","payload":{"type":"mess', encoding='utf-8')
-        self.assertEqual(self.assess().get('native_activity', {}).get('status'), 'observed')
-
-    def test_codex_current_tool_free_turn_does_not_inherit_prior_tools(self):
-        prior = [dict(type='turn_context', payload=dict(turn_id='prior')),
-            self.item('custom_tool_call', 'prior', name='exec', call_id='old-call')]
-        self.write_rows(self.rows[:1] + prior + self.rows[1:] + [
-            self.item('message', 'followup', role='assistant', content=[
-                dict(type='output_text', text='The phrase custom_tool_call is just text.')])])
-        assessed = self.assess()
-        self.assertEqual(assessed.get('native_activity', {}).get('status'), 'absent')
-        self.assertIsNone(assessed['body_issue'])
-
-    def test_codex_steered_question_uses_current_input_not_entire_turn(self):
-        # A native turn can contain work followed by a new, tool-free question.
-        question = 'What is in that retained data folder?'
-        self.fixture.event = self.fixture.intake(question)
-        human = self.item('message', 'followup', role='user',
-            content=[dict(type='input_text', text=question)])
-        human['payload']['internal_chat_message_metadata_passthrough']['content_item_kinds'] = ['user.text']
-        rows = self.rows + [self.item('custom_tool_call', 'followup', name='exec', call_id='earlier-work'),
-            human, self.item('message', 'followup', role='assistant',
-                content=[dict(type='output_text', text=self.payload['last_assistant_message'])])]
-        self.write_rows(rows)
-        assessed = self.assess()
-        self.assertEqual(assessed['native_activity']['status'], 'absent')
-        self.assertIsNone(assessed['body_issue'])
-
-        hook = Path(__file__).parent / 'claude_stop_verification_hook.py'
-        stopped = subprocess.run([sys.executable, '-B', str(hook), '--platform', 'codex'],
-            input=json.dumps(self.payload), text=True, capture_output=True, check=True,
-            env=dict(os.environ, **self.source, CODEX_THREAD_ID='current', PYTHONDONTWRITEBYTECODE='1'))
-        assert_stop_observation(self, json.loads(stopped.stdout))
-
-        # Tool use after the new question is current activity; a plain answer needs no route.
-        rows.append(self.item('function_call', 'followup', name='exec', call_id='current-work'))
-        self.write_rows(rows)
-        assessed = self.assess()
-        self.assertEqual(assessed['native_activity']['status'], 'observed')
-        self.assertIsNone(assessed['body_issue'])
-
-        # Native hook feedback is not a new human input boundary.
-        feedback = self.item('message', 'followup', role='user',
-            content=[dict(type='input_text', text=question)])
-        feedback['payload']['internal_chat_message_metadata_passthrough']['content_item_kinds'] = ['unknown']
-        self.write_rows(rows + [feedback])
-        self.assertEqual(self.assess()['native_activity']['status'], 'observed')
-
-        # A different observed input cannot borrow the earlier human boundary.
-        self.fixture.event = self.fixture.intake('A different current input.')
-        self.assertEqual(self.assess()['native_activity']['status'], 'unavailable')
-
-    def test_unavailable_native_identity_or_transcript_is_not_tool_absence(self):
-        self.write_rows()
-        cases = [dict(self.payload, transcript_path=None),
-            dict(self.payload, transcript_path='relative.jsonl'),
-            dict(self.payload, transcript_path=str(self.transcript.with_name('missing.jsonl'))),
-            dict(self.payload, session_id='foreign'), dict(self.payload, turn_id=None),
-            dict(self.payload, turn_id='foreign')]
-        for payload in cases:
-            with self.subTest(payload=payload):
-                assessed = self.assess(payload)
-                self.assertEqual(assessed.get('native_activity', {}).get('status'), 'unavailable')
-                self.assertIsNone(assessed['body_issue'])
-        self.write_rows([dict(type='session_meta', payload=dict(id='foreign'))] + self.rows[1:])
-        self.assertEqual(self.assess().get('native_activity', {}).get('status'), 'unavailable')
-        self.transcript.write_text('{"type":')
-        self.assertEqual(self.assess().get('native_activity', {}).get('status'), 'unavailable')
-
-    def test_claude_notification_does_not_reset_current_native_tool_activity(self):
-        self.fixture.coords['platform'] = 'claude'
-        self.fixture.event = self.fixture.intake('Append the requested line.')
-        self.source['GHOST_ALICE_PLATFORM'] = 'claude'
-        self.write_rows([
-            dict(type='user', sessionId='current', message=dict(role='user', content='Append the line.')),
-            dict(type='assistant', sessionId='current', message=dict(role='assistant', content=[
-                dict(type='tool_use', name='Write', id='write-1', input={})])),
-            dict(type='user', sessionId='current', promptSource='system', turnOrigin='task_notification',
-                origin=dict(kind='task-notification', producer='session-task'),
-                message=dict(role='user', content='The helper finished.'))])
-        assessed = self.assess()
-        self.assertEqual(assessed.get('native_activity', {}).get('status'), 'observed')
-        self.assertIsNone(assessed['body_issue'])
-
 
 class NativeCompletionTests(unittest.TestCase):
     def test_unencodable_answer_has_no_digest_or_accepted_review(self):
         before = fixtures.ledger.read_session_state(**self.fixture.coords)
         for text in ('Answer: \ud800', '[partial-check]\n- unverified:\n  - c1: pending \ud800'):
-            with (self.subTest(text=ascii(text)),
-                  patch.object(native_completion, '_recorded_review_issue') as recorded,
-                  patch.object(native_completion, '_completion_review') as completion):
+            with self.subTest(text=ascii(text)):
                 result = native_completion.assess_native_completion(self.source, text=text)
                 self.assertIsNone(result['body_digest'])
                 self.assertTrue(result['body_issue'].startswith('response-unbound:'))
                 self.assertIn('UTF-8', result['body_issue'])
                 self.assertIsNone(result['claim_judgments'])
-                recorded.assert_not_called()
-                completion.assert_not_called()
+                self.assertIsNone(result['response_reference'])
         self.assertEqual(fixtures.ledger.read_session_state(**self.fixture.coords), before)
 
     def setUp(self):
@@ -705,8 +538,6 @@ class NativeProofBindingTests(unittest.TestCase):
         self.assertIn('first, revision 1', issue)
         self.assertIn('AC1', issue)
         self.assertIn('route-stale:', self.assess(self.proof + '\nAn unreviewed addition.')['body_issue'])
-        self.owner.observation.write_text('The original changed as well.')
-        self.assertIn('review-selection-unavailable:', self.assess(self.proof)['body_issue'])
 
     def test_final_rejects_unreviewed_summary_borrowing_valid_proof(self):
         original = self.owner.prepare(self.proof)
@@ -774,54 +605,12 @@ class NativeProofBindingTests(unittest.TestCase):
                 self.assertIsNone(self.assess(body)['body_issue'])
                 self.assertIsNotNone(self.assess(body + '\nThe entire task is complete.')['body_issue'])
 
-    def test_response_binding_reports_a_changed_source_before_and_after_a_new_input(self):
-        body = self.proof + '\n\nThe footer correction is verified.'
-        self.review_response(body)
-        self.owner.observation.write_text('Changed original observation')
-        self.assertIn('source-changed', self.assess(body)['body_issue'])
-        self.owner.fixture.intake('A new input without a route')
-        # The route still answers the reviewed input, so the changed source remains the issue.
-        self.assertIn('source-changed', self.assess(body)['body_issue'])
-
     def test_final_rejects_unsupported_or_changed_claim_after_review(self):
         self.review('unsupported')
         self.assertIsNotNone(self.assess(self.proof)['body_issue'])
         changed = self.proof.replace('폴더 탭의 푸터가 목록을 더 이상 가리지 않습니다.',
                                     'The writing arm is visible.')
         self.assertIsNotNone(self.assess(changed)['body_issue'])
-
-    def test_final_rejects_observation_changed_after_review(self):
-        self.review()
-        self.owner.observation.write_text('The footer still overlaps the list.')
-        self.assertIn('source-changed', self.assess(self.proof)['body_issue'])
-
-    def assert_source_recovery(self, result, status):
-        self.assertTrue(result['body_issue'].startswith(status + ':'), result['body_issue'])
-        self.assertIn("Core code's Stop script does not pass the completion claim for the affected review", result['body_issue'])
-        if status == 'source-changed':
-            self.assertIn('compares only the affected claims with the changed source under verification-before-completion', result['body_issue'])
-        else:
-            self.assertIn('until that source or authenticated retained proof is available', result['body_issue'])
-        self.assertNotIn('if needed', result['body_issue'])
-        self.assertIn('does not establish that a claim is false', result['body_issue'])
-        self.assertIn('original proof, source references and verification time', result['body_issue'])
-        self.assertIn('Do not replay business work or expand unrelated review', result['body_issue'])
-        self.assertEqual(result['repair_target'], 'source_status')
-
-    def test_source_failure_before_review_resolution_preserves_original_proof(self):
-        self.review_response(self.proof)
-        original = self.owner.observation.read_bytes()
-        for status in ('source-changed', 'source-unavailable'):
-            with self.subTest(status=status):
-                if status == 'source-changed':
-                    self.owner.observation.write_text('Changed source bytes, without a new semantic judgment.')
-                else:
-                    self.owner.observation.unlink()
-                try:
-                    self.assert_source_recovery(self.assess(self.proof), status)
-                finally:
-                    self.owner.observation.write_bytes(original)
-        self.assertIsNone(self.assess(self.proof)['body_issue'])
 
     def test_available_coverage_does_not_turn_source_issues_into_semantic_refutation(self):
         independent = Path(self.owner.fixture.tmp.name) / 'independent-observation.txt'
@@ -863,35 +652,11 @@ class NativeProofBindingTests(unittest.TestCase):
                     self.assertEqual(reviewed.source_issues, {source_ids[str(self.owner.observation)]: status})
                     self.assertEqual(self.api.assessment_coverage(reviewed, candidate['contract'], self.proof,
                         self.owner.time), {('first', 2, 'AC2')})
-                    self.assert_source_recovery(self.assess(self.proof), status)
                     self.assertEqual(reviewed.candidate['proof'], self.proof)
                     self.assertEqual(reviewed.candidate['verified_at'], self.owner.time)
                 finally:
                     self.owner.observation.write_bytes(original)
         self.assertIsNone(self.assess(self.proof)['body_issue'])
-
-    def test_stop_preserves_source_failure_without_starting_delivery_repair(self):
-        body = self.proof + '\n\nThe footer correction is verified.'
-        self.review_response(body)
-        original = self.owner.observation.read_bytes()
-        shared = Path(__file__).parent
-        env = dict(os.environ, **self.owner.source, PYTHONDONTWRITEBYTECODE='1')
-        for status in ('source-changed', 'source-unavailable'):
-            with self.subTest(status=status):
-                if status == 'source-changed':
-                    self.owner.observation.write_text('Changed bytes without a semantic judgment.')
-                else:
-                    self.owner.observation.unlink()
-                try:
-                    stopped = subprocess.run([sys.executable, '-B', str(shared / 'claude_stop_verification_hook.py'),
-                        '--platform', 'codex'], input=json.dumps(dict(session_id='current',
-                        last_assistant_message=body)),
-                        env=env, text=True, capture_output=True, check=True)
-                    result = json.loads(stopped.stdout)
-                    observed = assert_stop_observation(self, result, issue=status + ':', repair_target='source_status')
-                    self.assertEqual(observed['body_issue'], self.assess(body)['body_issue'])
-                finally:
-                    self.owner.observation.write_bytes(original)
 
     def test_final_delivers_reviewed_honest_failure_without_changing_the_criterion(self):
         self.proof = self.proof.replace('폴더 탭의 푸터가 목록을 더 이상 가리지 않습니다.',

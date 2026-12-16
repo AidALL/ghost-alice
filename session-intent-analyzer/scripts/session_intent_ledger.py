@@ -2481,7 +2481,7 @@ def _recorded_inputs(connection, state, event_ids=None):
     return {key: (sequences[key], *values) for key, values in recorded.items()}
 
 
-def _recorded_observations(connection, state, event_ids):
+def _recorded_observations(connection, state, event_ids, *, matches_input=None):
     """Resolve intake identity without reconstructing the session's input order."""
     owner = state['platform'], state['session_id']
     events = {}
@@ -2505,6 +2505,8 @@ def _recorded_observations(connection, state, event_ids):
                 or type(count) is not int or count < 0
                 or not _observation_matches(event, *owner, event_id, digest, count)):
             continue
+        if matches_input is not None and not matches_input(event):
+            continue
         # A staged input counts from the event that made it current.
         since = made_current.get(event_id) if event['event'] == STAGED_INPUT_EVENT_NAME else sequence
         if since is not None and not _copied_legacy_input(event_id, event, since, copied_count, canonical_intake):
@@ -2512,20 +2514,20 @@ def _recorded_observations(connection, state, event_ids):
     return recorded
 
 
+def recorded_answered_input(connection, state, *, matches_input=None):
+    """Stop can reject the model's input ID but cannot supply a different one."""
+    answered = state.get('answered_input_event_id')
+    if not answered and matches_input is None:
+        # Context readers can inspect a new input before the model names it.
+        answered = state.get('latest_input_event_id')
+    if answered and _recorded_observations(connection, state, {answered}, matches_input=matches_input):
+        return answered
+    return ''
+
+
 def _recorded_input(connection, state, event_id):
     """The (sequence, digest, character count, event sequence) of an input that the ledger database proves, or None."""
     return _recorded_inputs(connection, state, {event_id}).get(event_id)
-
-
-def _answered_input(state, stop_binding=None):
-    """The ID of the input that the response model answers, without a read of the ledger.
-
-    That input is the one that a Stop bound, else the one that the response model's last record named, else the
-    current input, and '' when the state has none of them.
-    """
-    if stop_binding is not None and stop_binding['input_event_id'] is not None:
-        return stop_binding['input_event_id']
-    return state.get('answered_input_event_id') or state.get('latest_input_event_id', '')
 
 
 def _named_input_ids(connection, platform, session_id):
@@ -2813,7 +2815,7 @@ class ResponseSelection(NamedTuple):
 
 
 def read_response_selection(*, root, platform, session_id, expected_input_event_id=None, transaction=None,
-                            include_contract=True):
+                            include_contract=True, matches_input=None):
     """Read the answered input, registration and its eligibility from one SQLite snapshot."""
     root = default_root() if root is None else Path(root)
     routes = _response_route_module()
@@ -2830,9 +2832,10 @@ def read_response_selection(*, root, platform, session_id, expected_input_event_
         if state is None:
             return ResponseSelection({}, None, None)
         # The copy names the answered input only when the ledger database proves that Core code recorded it.
-        answered = _answered_input(state)
-        recorded = bool(answered) and _recorded_input(connection, state, answered) is not None
-        state["canonical_input_event_id"] = answered if recorded else ""
+        answered = recorded_answered_input(connection, state, matches_input=matches_input)
+        if matches_input is not None and not answered:
+            return ResponseSelection({}, None, None)
+        state["canonical_input_event_id"] = answered
         eligible = None
         if relational:
             criteria = _shared_module("ledger_criteria")

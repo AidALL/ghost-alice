@@ -1863,22 +1863,15 @@ class NamedInputTests(unittest.TestCase):
 
 
 class AnsweredInputTests(unittest.TestCase):
-    def test_the_answered_input_is_the_stop_input_then_the_named_input_then_the_current_input(self):
-        named = dict(answered_input_event_id="named", latest_input_event_id="current")
-        unnamed = dict(named, answered_input_event_id="")
-        cases = (
-            (named, dict(input_event_id="stopped"), "stopped"),
-            (named, dict(input_event_id=None), "named"),
-            (named, None, "named"),
-            (unnamed, dict(input_event_id=None), "current"),
-            (unnamed, None, "current"),
-            ({"latest_input_event_id": "current"}, None, "current"),  # a state that an earlier release recorded
-            ({}, None, ""),
-        )
-        for state, stop_binding, expected in cases:
-            with self.subTest(state=state, stop_binding=stop_binding):
-                self.assertEqual(ledger._answered_input(state, stop_binding), expected)
-        self.assertEqual(ledger._answered_input(named), "named")
+    def test_intake_alone_supplies_context_but_does_not_name_an_input_for_stop(self):
+        with tempfile.TemporaryDirectory() as temp:
+            coords = dict(root=pathlib.Path(temp), platform="codex", session_id="intake")
+            ledger.record_turn(**coords, raw_input="How far did the export get?", recording_path="hook")
+            state = ledger.read_response_selection(**coords).state
+            self.assertEqual(state["canonical_input_event_id"], state["latest_input_event_id"])
+            stop = ledger.read_response_selection(**coords, matches_input=lambda event: True)
+            self.assertFalse(stop.state.get("canonical_input_event_id"))
+            self.assertIsNone(stop.route)
 
 
 class SharedModuleTests(unittest.TestCase):

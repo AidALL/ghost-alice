@@ -6,19 +6,21 @@ observations.
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_left
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+from typing import NamedTuple
 import re
 import sys
 
 from completion_check_validator import (extract_original_proof, parse_original_completion_evidence,
-                                        looks_like_evidence_claim, review_comparison_text)
+                                        looks_like_evidence_claim, review_comparison_text, validate_completion_text)
 import ledger_access
 from source_reference import canonical_json, json_digest, text_digest
 from timestamps import parse_timestamp
-from response_route import route_comparison_view, selection_view, RouteSchemaError
+from response_route import DECLARATION_KEYS, route_comparison_view, selection_view, RouteSchemaError
 
 _SEAL = object()
 _DEFINITION = ('work_unit_id', 'contract_revision', 'id', 'summary', 'source', 'selectable')
@@ -34,9 +36,20 @@ def _contract_view(contract):
 
 
 class CompletionAssessmentError(ValueError):
-    def __init__(self, reason, detail):
+    def __init__(self, reason, detail, *, response_reference=None, source_issues=None):
         super().__init__(detail)
         self.reason = reason
+        self.response_reference = response_reference
+        self.source_issues = source_issues or {}
+
+
+class UnsupportedProofResponse(CompletionAssessmentError):
+    """Keep the claim judgments bound to the rejected whole answer."""
+
+    def __init__(self, assessment):
+        super().__init__('response-unsupported', 'The recorded response review does not support this complete response',
+                         response_reference=assessment.response_reference, source_issues=assessment.source_issues)
+        self.assessment = assessment
 
 
 class ResponseReviewNotRecorded(CompletionAssessmentError):
@@ -53,13 +66,19 @@ def _require(condition, reason, detail):
 
 class VerifiedAssessment:
     """Read-only in-process result minted only after a Core database lookup."""
-    __slots__ = ('_json', '_seal', '_issues', '_candidate_json')
+    __slots__ = ('_json', '_seal', '_issues', '_candidate_json', '_response_reference')
 
-    def __init__(self, payload, seal, source_issues=None, *, candidate=None):
+    def __init__(self, payload, seal, source_issues=None, *, candidate=None, response_reference=None):
         _require(seal is _SEAL, 'assessment-invalid', 'A claim review read from the database is required')
         self._json, self._seal = canonical_json(payload), seal
         self._candidate_json = canonical_json(candidate if candidate is not None else payload['candidate'])
         self._issues = tuple((source_issues or {}).items())
+        self._response_reference = response_reference
+
+    @property
+    def response_reference(self):
+        """The whole-answer review checked with these claims, when one was identified."""
+        return self._response_reference
 
     @property
     def candidate(self):
@@ -97,9 +116,11 @@ def _schema(connection):
             connection.execute(f'''CREATE TRIGGER IF NOT EXISTS {table}_{operation.lower()}
                 BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT, 'immutable review record'); END''')
 
-
-
-
+    connection.execute('''CREATE INDEX IF NOT EXISTS completion_input ON core_completion_candidates(
+        coalesce(json_extract(payload_json, '$.input_event_id'), json_extract(payload_json, '$.route.input_event_id')),
+        json_extract(payload_json, '$.intent_root'))''')
+    connection.execute('''CREATE INDEX IF NOT EXISTS response_candidate ON core_completion_responses(
+        json_extract(payload_json, '$.candidate_reference'))''')
 
 
 def _stored(connection, table, reference):
@@ -108,15 +129,45 @@ def _stored(connection, table, reference):
         'assessment-required', 'The response model must review the original proof and record its judgments through completion_assessment.py')
     row = connection.execute(f'SELECT payload_json FROM {table} WHERE reference=?', (reference,)).fetchone()
     _require(row is not None, 'assessment-required', 'Referenced review record is unavailable')
-    value = json.loads(row[0])
+    return _authenticated_record(reference, row[0])
+
+
+def _authenticated_record(reference, payload_json):
+    value = json.loads(payload_json)
     _require(json_digest(value) == reference, 'assessment-invalid', 'Stored review bytes do not match their reference')
     return value
 
 
 def _current_response_context(core, root, owner, connection):
+    """Read the declared selection for a new review, leaving historical lookups independent."""
     state, route = core.read_response_context(root=root, **owner, transaction=connection)
     _require_current_route(state, route)
+    _require_review_declaration(route)
     return state, route
+
+
+def _require_review_declaration(route):
+    _require(any(key in route for key in DECLARATION_KEYS), 'remaining-work-required',
+             'Before recording a new review, register declared_remaining_work for this input and selection. '
+             'List required follow-up after this invocation. Use empty items only if none is needed.')
+
+
+def _review_input_event(candidate):
+    if candidate.get('kind') == _SOURCE_RESPONSE_KIND:
+        return candidate['route']['input_event_id']
+    return candidate['input_event_id']
+
+
+def _require_declaration_for_current_selection(core, root, owner, connection, candidate):
+    """The model may have revised the follow-up decision since preparing the draft.
+
+    Only the candidate's own current selection can require that decision. A
+    different route cannot supply it or invalidate a historical observation.
+    """
+    state, route = core.read_response_context(root=root, **owner, transaction=connection)
+    if (route and route['status'] == 'ready' and route['input_event_id'] == _review_input_event(candidate)
+            and _same_review_selection(candidate, _response_review_context(route), state)):
+        _require_review_declaration(route)
 
 
 def _require_current_route(state, route):
@@ -158,9 +209,24 @@ def _lookup_key(contract, proof, verified_at):
     return json_digest(dict(contract=contract, proof_digest=text_digest(proof), verified_at=verified_at))
 
 
+class _StoredClaimReview(NamedTuple):
+    reference: str
+    assessment: dict
+    candidate: dict
+
+
+def _claim_reviews(rows):
+    """Authenticate both sides of the assessment-to-candidate join before comparing contracts."""
+    for reference, assessment_json, candidate_json in rows:
+        assessment = _authenticated_record(reference, assessment_json)
+        candidate = _authenticated_record(assessment['candidate_reference'], candidate_json)
+        yield _StoredClaimReview(reference, assessment, candidate)
+
+
 def _matching_assessments(connection, root, owner, contract, proof, verified_at):
     """Authenticate historical payloads before comparing the supported flag aliases."""
-    rows = connection.execute('''SELECT a.reference FROM core_completion_assessments a
+    rows = connection.execute('''SELECT a.reference, a.payload_json, c.payload_json
+        FROM core_completion_assessments a
         JOIN core_completion_candidates c ON c.reference=json_extract(a.payload_json, '$.candidate_reference')
         WHERE json_extract(c.payload_json, '$.intent_root')=?
         AND json_extract(c.payload_json, '$.contract.owner.platform')=?
@@ -169,16 +235,15 @@ def _matching_assessments(connection, root, owner, contract, proof, verified_at)
         AND json_extract(c.payload_json, '$.proof_digest')=?
         AND json_extract(c.payload_json, '$.verified_at')=?''',
         (str(root), owner['platform'], owner['session_id'], contract['work_unit_id'],
-         text_digest(proof), verified_at)).fetchall()
+         text_digest(proof), verified_at))
     matches = []
-    for reference, in rows:
-        payload = _stored(connection, 'core_completion_assessments', reference)
-        candidate = _stored(connection, 'core_completion_candidates', payload['candidate_reference'])
+    for record in _claim_reviews(rows):
+        payload, candidate = record.assessment, record.candidate
         _require('candidate' not in payload or payload['candidate'] == candidate,
                  'assessment-invalid', 'Embedded candidate differs from its authenticated reference')
         if (candidate['proof'] == proof and candidate['verified_at'] == verified_at
                 and _contract_view(candidate['contract']) == _contract_view(contract)):
-            matches.append((reference, payload, candidate))
+            matches.append(record)
     return matches
 
 
@@ -237,13 +302,18 @@ def response_input_binding(source, expected_input_event_id=None, *, transaction=
         _require(connection is not None, 'input-unavailable', 'Original intake is unavailable')
         _require(isinstance(expected_input_event_id, str) and bool(expected_input_event_id),
             'input-unavailable', 'An exact original input event is required')
-        state = core._session_header(connection, **owner)
+        state = core._session_header(connection, **owner, fields=core.INTAKE_CONTEXT_FIELDS)
         _require(state is not None, 'input-unavailable', 'Original owner is unavailable')
-        value = (core._recorded_input(connection, state, expected_input_event_id) if recorded is None
-                 else recorded.get(expected_input_event_id))
+        if recorded is None:
+            observations = core._recorded_observations(connection, state, {expected_input_event_id})
+            value = observations.get(expected_input_event_id)
+        else:
+            # Batch readers include the reception order before the observation.
+            entry = recorded.get(expected_input_event_id)
+            value = entry[1:] if entry else None
         _require(value is not None, 'input-unavailable',
             "The ledger database does not prove that Core code recorded this original intake in the owner's session")
-    _, digest, count, _ = value
+    digest, count, _ = value
     binding = dict(owner, input_event_id=expected_input_event_id, input_digest=digest, input_char_count=count)
     return binding
 
@@ -261,7 +331,7 @@ def _same_sources(left, right):
 
 def _response_review_key(root, owner, route, text):
     return json_digest(dict(kind=_SOURCE_RESPONSE_KIND, intent_root=str(root),
-        owner=owner, route=route, text=text.strip()))
+        owner=owner, route=route, text=text))
 
 
 def _response_review_context(route):
@@ -289,40 +359,66 @@ def _response_review_context(route):
             key=lambda row: (row['work_unit_id'], row['contract_revision'], row['id'])))
 
 
-def _input_response_records(connection, root, owner, event, text, context, state, *, completion):
-    """Locate reviewed candidates by exact text and selection before reading their verdicts."""
-    rows = connection.execute('''SELECT r.reference, c.reference FROM core_completion_responses r
-        JOIN core_completion_candidates c ON c.reference=json_extract(r.payload_json, '$.candidate_reference')
+def _input_review_candidates(connection, root, owner, event, *, compared_refs=()):
+    """Limit draft attribution to the same ledger, owner and answered input."""
+    # Unary + drops the TEXT affinity so SQLite can use the JSON expression index on both sides.
+    query = '''SELECT r.reference, c.reference, c.payload_json FROM core_completion_responses r
+        JOIN core_completion_candidates c ON +c.reference=json_extract(r.payload_json, '$.candidate_reference')
         WHERE json_extract(c.payload_json, '$.intent_root')=?
         AND coalesce(json_extract(c.payload_json, '$.input_event_id'),
                      json_extract(c.payload_json, '$.route.input_event_id'))=?
         AND coalesce(json_extract(c.payload_json, '$.owner.platform'),
                      json_extract(c.payload_json, '$.contract.owner.platform'))=?
         AND coalesce(json_extract(c.payload_json, '$.owner.session_id'),
-                     json_extract(c.payload_json, '$.contract.owner.session_id'))=?''',
-        (str(root), event, owner['platform'], owner['session_id']))
+                     json_extract(c.payload_json, '$.contract.owner.session_id'))=?'''
+    params = (str(root), event, owner['platform'], owner['session_id'])
+    if compared_refs:
+        query += ' AND c.reference NOT IN (SELECT value FROM json_each(?))'
+        params += (json.dumps(compared_refs),)
+    return connection.execute(query, params)
+
+
+def _input_response_records(connection, root, owner, event, text, context, state):
+    """Locate reviewed candidates by comparison text and selection before reading their verdicts."""
     by_match = {}
+    contract_state = None
     invalid_candidate = None
-    compare = review_comparison_text if completion else str.strip
-    observed_text = compare(text)
-    for reference, candidate_ref in rows:
+    observed_text = review_comparison_text(text)
+    for reference, candidate_ref, payload in _input_review_candidates(connection, root, owner, event):
         try:
-            candidate = _stored(connection, 'core_completion_candidates', candidate_ref)
+            candidate = _authenticated_record(candidate_ref, payload)
         except CompletionAssessmentError as exc:
             invalid_candidate = exc
             continue
-        same_text = compare(candidate['response_binding']['text']) == observed_text
-        same_selection = context is not None and _same_review_selection(candidate, context, state)
-        by_match.setdefault((same_text, same_selection), []).append((reference, candidate_ref, candidate))
-    # An authenticated exact candidate for the current selection is independent
+        same_text = review_comparison_text(candidate['response_binding']['text']) == observed_text
+        # Only a proof-backed candidate binds the model's recorded constraints and decisions.
+        if context is not None and candidate.get('kind') != _SOURCE_RESPONSE_KIND and contract_state is None:
+            ledger = ledger_access.load_ledger()
+            fields = ledger.REVIEW_CONTEXT_FIELDS
+            contract_state = state if any(key in state for key in fields) else ledger._session_header(
+                connection, **owner, fields=fields)
+        same_selection = context is not None and _same_review_selection(candidate, context, contract_state)
+        # A matching draft of earlier work cannot explain a mismatch in the current selection.
+        by_match.setdefault((same_selection, same_text), []).append((reference, candidate_ref, candidate))
+    # An authenticated matching candidate for the current selection is independent
     # of a damaged historical candidate. Otherwise the damage prevents attribution.
     if invalid_candidate and (True, True) not in by_match:
         raise invalid_candidate
     if not by_match:
-        raise ResponseReviewNotRecorded()
-    same_text, same_selection = max(by_match)
+        return None
+    same_selection, same_text = max(by_match)
+    candidates = by_match[(same_selection, same_text)]
+    originals = [row for row in candidates if row[2]['response_binding']['text'] == text]
+    if originals:
+        candidates = originals
+    elif same_selection and same_text:
+        # A different selection can rule out a presentation change. It cannot supply a verdict.
+        if any(c['response_binding']['text'] == text for _, _, c in by_match.get((False, True), ())):
+            same_text = False
+    if not same_text or not same_selection:
+        return same_text, same_selection, []
     records = []
-    for reference, candidate_ref, candidate in by_match[(same_text, same_selection)]:
+    for reference, candidate_ref, candidate in candidates:
         reviewed = _stored(connection, 'core_completion_responses', reference)
         if candidate.get('kind') == _SOURCE_RESPONSE_KIND:
             bound = (candidate.get('owner') == owner and candidate['route'].get('input_event_id') == event
@@ -340,27 +436,64 @@ def _input_response_records(connection, root, owner, event, text, context, state
     return same_text, same_selection, records
 
 
-def _source_response_records(connection, root, owner, route, text):
+def _source_response_records(connection, root, owner, route, binding_id):
     """Resolve existing immutable records without rewriting their original keys."""
-    rows = connection.execute('''SELECT c.reference, r.reference
+    rows = connection.execute('''SELECT c.reference, r.reference, c.payload_json
         FROM core_completion_candidates c LEFT JOIN core_completion_responses r
-        ON json_extract(r.payload_json, '$.candidate_reference')=c.reference
+        ON json_extract(r.payload_json, '$.candidate_reference')=+c.reference
         WHERE json_extract(c.payload_json, '$.kind')=?
         AND json_extract(c.payload_json, '$.intent_root')=?
         AND json_extract(c.payload_json, '$.owner.platform')=?
         AND json_extract(c.payload_json, '$.owner.session_id')=?
-        AND json_extract(c.payload_json, '$.route.input_event_id')=?
-        AND trim(json_extract(c.payload_json, '$.response_binding.text'), ?)=?
+        AND coalesce(json_extract(c.payload_json, '$.input_event_id'),
+                     json_extract(c.payload_json, '$.route.input_event_id'))=?
+        AND json_extract(c.payload_json, '$.response_binding.binding_id')=?
         ORDER BY r.reference IS NULL, c.rowid''',
         (_SOURCE_RESPONSE_KIND, str(root), owner['platform'], owner['session_id'], route['input_event_id'],
-         ' \t\r\n', text.strip())).fetchall()
+         binding_id))
     context = _response_review_context(route)
     records = []
-    for reference, review in rows:
-        candidate = _stored(connection, 'core_completion_candidates', reference)
+    for reference, review, payload in rows:
+        candidate = _authenticated_record(reference, payload)
         if _response_review_context(candidate['route']) == context:
             records.append((reference, candidate, review))
     return records
+
+
+def _proof_in_answer(text):
+    """A standalone block owns the complete draft, including its terminal line ending."""
+    proof = extract_original_proof(text)
+    return text if proof.strip() == text.strip() else proof
+
+
+def _draft_claims(text, statements):
+    """Locate each authored statement in the draft and retain the draft's original line endings."""
+    detail = 'Name each source-backed claim with its exact statement from the explanation draft'
+    _require(isinstance(statements, list) and statements
+             and all(isinstance(s, str) and s.strip() for s in statements), 'response-unbound', detail)
+    claims = [s.replace('\r\n', '\n') for s in statements]
+    _require(len(claims) == len(set(claims)), 'response-unbound', detail)
+    draft = text.replace('\r\n', '\n')
+    # Each CRLF before a comparison offset adds one character to the original offset.
+    crlf = [match.start() - i for i, match in enumerate(re.finditer('\r\n', text))]
+
+    def original_offset(position):
+        return position + bisect_left(crlf, position)
+
+    for statement, claim in zip(statements, claims):
+        start = draft.find(claim)
+        _require(start >= 0, 'response-unbound', detail)
+        # Exact wording disambiguates two spans that differ only in line endings.
+        originals = set()
+        while start >= 0:
+            original = text[original_offset(start):original_offset(start + len(claim))]
+            if original == statement:
+                break
+            originals.add(original)
+            start = draft.find(claim, start + 1)
+        else:
+            _require(len(originals) == 1, 'response-unbound', 'The selected claim matches different original line endings')
+        yield original
 
 
 def prepare_response_review(source, *, response_text, source_paths, verified_at=None,
@@ -377,31 +510,18 @@ def prepare_response_review(source, *, response_text, source_paths, verified_at=
     if marker or reuse_candidate:
         _require(claim_statements is None, 'response-unbound',
             'Completion claim bindings come from the original proof block')
-        proof = extract_original_proof(response_text) if marker else None
-        if marker and proof.strip() == response_text.strip():
-            proof = response_text
-        if reuse_candidate:
-            core, root, _ = _coordinates(source)
-            with core._read_connection(root) as connection:
-                original = _stored(connection, 'core_completion_candidates', reuse_candidate)
-            verified_at = original['verified_at'] if verified_at is None else verified_at
-            if not marker:
-                proof = original['proof']
-        _require(isinstance(verified_at, str) and bool(verified_at),
-            'proof-invalid', 'Completion evidence requires its original verification time')
+        proof = _proof_in_answer(response_text) if marker else None
+        if not reuse_candidate:
+            _require(isinstance(verified_at, str) and bool(verified_at),
+                'proof-invalid', 'Completion evidence requires its original verification time')
         return review_receipt(prepare_assessment(source, proof=proof, verified_at=verified_at,
             source_paths=source_paths, reuse_candidate=reuse_candidate,
             work_unit_id=work_unit_id, response_text=response_text))
     core, root, owner = _coordinates(source)
     _require(verified_at is None, 'response-unbound', 'An explanation does not create a verification timestamp')
     _require(bool(source_paths), 'source-unavailable', 'Explanation sources are required')
-    _require(isinstance(claim_statements, list) and bool(claim_statements)
-        and all(isinstance(statement, str) and bool(statement.strip())
-            and statement in response_text for statement in claim_statements)
-        and len(claim_statements) == len(set(claim_statements)),
-        'response-unbound', 'Name each source-backed claim with its exact statement from the explanation draft')
     bindings = []
-    for index, statement in enumerate(claim_statements):
+    for index, statement in enumerate(_draft_claims(response_text, claim_statements)):
         binding = dict(claim_index=index, claim=statement)
         binding['binding_id'] = json_digest(binding)
         bindings.append(binding)
@@ -415,7 +535,7 @@ def prepare_response_review(source, *, response_text, source_paths, verified_at=
             bindings=bindings, response_binding=response)
         _schema(connection)
         key = _response_review_key(root, owner, route, response_text)
-        retained = _source_response_records(connection, root, owner, route, response_text)
+        retained = _source_response_records(connection, root, owner, route, response['binding_id'])
         for reference, original, _ in retained:
             if ({k: v for k, v in original.items() if k not in {'observed_at', 'route'}}
                     == {k: v for k, v in candidate.items() if k != 'route'}):
@@ -455,16 +575,14 @@ def record_response_review(source, candidate_reference, review, *, context_use_j
         candidate = _stored(connection, 'core_completion_candidates', candidate_reference)
         if expected_input_event_id is not None:
             # A source may have been read on an earlier input. Its post-use judgment belongs to this answer.
-            reviewed_input = (candidate['route']['input_event_id'] if candidate.get('kind') == _SOURCE_RESPONSE_KIND
-                              else candidate['input_event_id'])
-            _require(reviewed_input == expected_input_event_id, 'input-unbound',
+            _require(_review_input_event(candidate) == expected_input_event_id, 'input-unbound',
                 'The response review and post-use judgments must name the same input')
         judgment = review['response']
         if candidate.get('schema_version') == 'completion-assessment-candidate.v1':
             _require(candidate.get('response_binding') is not None, 'response-unbound',
                 'Prepare the complete response draft before recording its review')
-            result = record_assessment(source, candidate_reference, review['claims'],
-                response_judgment=judgment, transaction=connection)
+            result = _record_completion(core, root, owner, connection, candidate_reference,
+                                        candidate, review['claims'], judgment)
             supported = all(j['verdict'] == 'supported' for j in review['claims'] + [judgment])
             result['status'] = 'reviewed' if supported else 'unsupported'
             return review_receipt(result)
@@ -482,9 +600,11 @@ def record_response_review(source, candidate_reference, review, *, context_use_j
         previous = [row[0] for row in connection.execute('''SELECT reference FROM core_completion_responses
             WHERE json_extract(payload_json, '$.candidate_reference')=?''', (candidate_reference,))]
         reference = json_digest(payload)
-        _require(not previous or (len(previous) == 1 and previous[0] == reference),
-            'assessment-conflict', 'This explanation candidate already has an immutable review')
-        if not previous:
+        if previous:
+            _require(len(previous) == 1 and _stored(connection, 'core_completion_responses', previous[0]) == payload,
+                'assessment-conflict', 'This explanation candidate already has an immutable review')
+        else:
+            _require_declaration_for_current_selection(core, root, owner, connection, candidate)
             _require_record_sources(candidate, review['claims'] + [judgment], storage_root=root)
         connection.execute('INSERT OR IGNORE INTO core_completion_responses VALUES (?,?,?)',
             (reference, key, canonical_json(payload)))
@@ -506,12 +626,15 @@ def _lookup_source_response(root, owner, route, rows):
             current.append(reviewed)
     # Earlier source snapshots remain immutable evidence, but cannot authenticate
     # this answer against source bytes that have since changed.
-    _require(bool(current), next(iter(source_issues.values()), 'source-changed'),
-        'Explanation source changed or is unavailable')
-    _require(len(current) == 1, 'response-unbound', 'One exact current explanation review is required')
+    if not current:
+        raise CompletionAssessmentError(next(iter(source_issues.values()), 'source-changed'),
+            'Explanation source changed or is unavailable', source_issues=source_issues,
+            response_reference=json_digest(rows[0][1]) if len(rows) == 1 else None)
+    _require(len(current) == 1, 'response-unbound', 'One current review must identify the explanation.')
     reviewed = current[0]
-    _require(all(j['verdict'] == 'supported' for j in reviewed['judgments'] + [reviewed['judgment']]),
-        'response-unsupported', 'The recorded review must support the exact explanation')
+    if not all(j['verdict'] == 'supported' for j in reviewed['judgments'] + [reviewed['judgment']]):
+        raise CompletionAssessmentError('response-unsupported', 'The recorded review must support the exact explanation',
+                                        response_reference=json_digest(reviewed))
     return reviewed
 
 
@@ -529,59 +652,115 @@ def _same_review_selection(candidate, route_context, state):
             and contract['relevant_context'] == _relevant_context(state))
 
 
-def _authenticate_matching_review(source, root, owner, connection, text, selection, matching, *, completion):
+def _authenticate_explanation(source, root, owner, connection, text, selection, matching):
     route = selection.route
+    # Keep every source snapshot of the identified draft.
+    _require(len({c['response_binding']['text'] for c, _ in matching}) == 1, 'response-unbound',
+             'Several reviewed drafts match. The response model must identify the reviewed original before delivery.')
     sourced = [(c, r) for c, r in matching if c.get('kind') == _SOURCE_RESPONSE_KIND]
-    if sourced and not completion:
-        return _lookup_source_response(root, owner, route, sourced)
+    if sourced:
+        direct = _lookup_source_response(root, owner, route, sourced)
+        _require(all(r['judgment']['verdict'] == 'supported' for _, r in matching),
+                 'response-unbound', 'The response model must resolve conflicting reviews of the same explanation.')
+        return direct
     _require(len(matching) == 1, 'review-selection-unavailable',
              'The recorded review cannot be applied to the current selection.')
     candidate, reviewed = matching[0]
-    _require(candidate.get('kind') != _SOURCE_RESPONSE_KIND,
-             'response-unbound', 'A completion claim requires an assessment of the original proof')
     contract = candidate['contract']
     if route['status'] == 'ready':
         contract, _, _ = _selected_contract(selection.state, route, owner, contract['work_unit_id'])
     _require(_contract_view(candidate['contract']) == _contract_view(contract), 'response-unbound',
              'The recorded review belongs to a different work contract')
-    _require(completion or candidate.get('reuse_candidate'),
+    _require(candidate.get('reuse_candidate'),
         'response-unbound', 'The explanation must retain its owned original proof')
-    assessment = lookup_assessment(source, contract, candidate['proof'], candidate['verified_at'],
-        transaction=connection)
-    return _authenticated_proof_response(reviewed, candidate, assessment, text, root)
+    return _read_assessment(source, contract, candidate['proof'], candidate['verified_at'],
+        transaction=connection, answer=(reviewed, candidate, text))
 
 
-def _lookup_registered_review(source, root, owner, connection, text, selection, *, completion=False):
+def _lookup_registered_review(source, root, owner, connection, text, selection):
+    matching = _registered_drafts(root, owner, connection, text, selection)
+    return _authenticate_explanation(source, root, owner, connection, text, selection, matching)
+
+
+class RecordedReview(NamedTuple):
+    """The model's stored decision. Only a live lookup can return a VerifiedAssessment for reuse."""
+    response_reference: str
+    verdict: str
+    claims: list | None
+
+
+def _recorded_review(connection, rows, text, *, completion):
+    """Follow the selected answer's references without reopening files or authorizing new work."""
+    if completion and len(rows) > 1:
+        _require(len({r.get('assessment_reference') for _, r in rows}) == 1, 'assessment-required',
+                 'Several claim reviews match this completion block.')
+        raise CompletionAssessmentError('response-assessment-required', 'Several answers cite the same claim review.')
+    _require(len({c['response_binding']['text'] for c, _ in rows}) == 1,
+             'response-unbound', 'Several original drafts match this answer.')
+    direct = [(c, r) for c, r in rows if c.get('kind') == _SOURCE_RESPONSE_KIND]
+    if direct:
+        _require(not completion and len(direct) == 1, 'response-unbound',
+                 'One recorded review must identify the explanation.')
+        candidate, reviewed = direct[0]
+        _validate_claim_judgments(candidate, reviewed['judgments'])
+        verdict = reviewed['judgment']['verdict']
+        _require(all(r['judgment']['verdict'] == verdict for _, r in rows),
+                 'response-unbound', 'The recorded reviews disagree about this explanation.')
+        if any(j['verdict'] != 'supported' for j in reviewed['judgments']):
+            verdict = 'unsupported'
+        return RecordedReview(json_digest(reviewed), verdict, None)
+    _require(len(rows) == 1, 'review-selection-unavailable', 'Several reviews refer to the selected work.')
+    draft, reviewed = rows[0]
+    _require(completion or draft.get('reuse_candidate'), 'response-unbound',
+             'The explanation must retain its original proof.')
+    reference = reviewed['assessment_reference']
+    assessment = _stored(connection, 'core_completion_assessments', reference)
+    original = _stored(connection, 'core_completion_candidates', assessment['candidate_reference'])
+    _check_proof_binding(reviewed, draft, original, reference, text)
+    _require(original['intent_root'] == draft['intent_root'] and assessment.get('candidate', original) == original,
+             'assessment-invalid', 'The claim review names a different original.')
+    _validate_claim_judgments(original, assessment['judgments'])
+    judgments = {j['binding_id']: j['verdict'] for j in assessment['judgments']}
+    claims = [dict(claim_index=b['claim_index'], criterion_id=b['criterion']['id'], verdict=judgments[b['binding_id']])
+              for b in original['bindings']]
+    return RecordedReview(json_digest(reviewed), reviewed['judgment']['verdict'], claims)
+
+
+def _registered_drafts(root, owner, connection, text, selection, *, completion=False):
     """Match historical reviews to the observed selection. A stale registration can only yield a diagnostic."""
     state, route, withdrawn = selection
     event = state.get('canonical_input_event_id')
-    bound = bool(event)
-    if not bound or not connection.execute(
+    ready_block = completion and route and route['status'] == 'ready'
+    if not event or not connection.execute(
             "SELECT 1 FROM sqlite_master WHERE name='core_completion_responses'").fetchone():
+        if ready_block:
+            raise CompletionAssessmentError('assessment-required', 'No recorded claim review covers this block.')
         raise ResponseReviewNotRecorded()
     context = (_response_review_context(route) if route and route['input_event_id'] == event
                and not state.get('pending_audit_event') else None)
-    same_text, same_selection, matching = _input_response_records(connection, root, owner, event, text, context, state,
-        completion=completion)
+    records = _input_response_records(connection, root, owner, event, text, context, state)
+    if records is None and not ready_block:
+        raise ResponseReviewNotRecorded()
+    same_text, same_selection, matching = records or (False, False, [])
+    if ready_block:
+        _require(matching, 'response-assessment-required', 'No answer review matches this input, selection and text.')
+        return matching
     if completion and not same_text:
         raise ResponseReviewNotRecorded()
     if not completion and same_selection and route['status'] == 'ready':
         if not same_text:
             raise CompletionAssessmentError('response-assessment-required',
                 'A recorded review binds this input but not this exact answer. Review the delivered text.')
-        return _authenticate_matching_review(source, root, owner, connection, text, selection, matching, completion=False)
+        return matching
     if same_text and same_selection and withdrawn and all(c.get('kind') == _SOURCE_RESPONSE_KIND
             or c['contract']['work_unit_id'] == withdrawn['work_unit_id'] for c, _ in matching):
         try:
-            original = _authenticate_matching_review(source, root, owner, connection, text, selection, matching,
-                completion=completion)
+            original = _recorded_review(connection, matching, text, completion=completion)
         except CompletionAssessmentError as exc:
-            if exc.reason not in {'source-changed', 'source-unavailable', 'response-unsupported',
-                                  'response-unbound', 'review-selection-unavailable'}:
+            if exc.reason not in {'response-unbound', 'review-selection-unavailable'}:
                 raise
         else:
-            if not isinstance(original, VerifiedAssessment) or (not original.source_issues and
-                    all(j['verdict'] == 'supported' for j in original.judgments)):
+            if original.verdict == 'supported' and all(j['verdict'] == 'supported' for j in original.claims or []):
                 raise CompletionAssessmentError('review-criterion-withdrawn',
                     f"The criterion {withdrawn['id']} selected for this review "
                     f"({withdrawn['work_unit_id']}, revision {withdrawn['contract_revision']}) is no longer selectable.")
@@ -589,16 +768,7 @@ def _lookup_registered_review(source, root, owner, connection, text, selection, 
         'The recorded review cannot be applied to the current selection.')
 
 
-def prepare_assessment(source, *, proof, verified_at, source_paths, reuse_candidate=None,
-                       work_unit_id=None, response_text=None, transaction=None):
-    """Snapshot explicit observation paths and canonical conditions for review.
-
-    Native answer producers use prepare_response_review and record_response_review;
-    proof-only records do not satisfy the check that Core code's Stop script runs on a complete answer.
-    Reuse copies a prior candidate's actual bytes/time for recording correction;
-    it never reads a changed file and presents it as the original observation.
-    """
-    core, root, owner = _coordinates(source)
+def _parse_completion(proof, verified_at, response_text):
     _require(isinstance(proof, str) and bool(proof.strip()), 'proof-invalid', 'Original proof is required')
     try:
         when = parse_timestamp(verified_at)
@@ -613,11 +783,35 @@ def prepare_assessment(source, *, proof, verified_at, source_paths, reuse_candid
                     'response-unbound', 'A completion response must retain the exact original proof block')
     except (ValueError, TypeError, AttributeError) as exc:
         raise CompletionAssessmentError('proof-invalid', str(exc)) from exc
+    return parsed, report_only
+
+
+def prepare_assessment(source, *, proof, verified_at, source_paths, reuse_candidate=None,
+                       work_unit_id=None, response_text=None, transaction=None):
+    """Snapshot explicit observation paths and canonical conditions for review.
+
+    Native answer producers use prepare_response_review and record_response_review;
+    proof-only records do not satisfy the check that Core code's Stop script runs on a complete answer.
+    Reuse copies a prior candidate's actual bytes/time for recording correction;
+    it never reads a changed file and presents it as the original observation.
+    """
+    core, root, owner = _coordinates(source)
+    if reuse_candidate:
+        _require(core.storage_is_initialized(root), 'assessment-required', 'Referenced review record is unavailable')
+    else:
+        parsed, report_only = _parse_completion(proof, verified_at, response_text)
     with core._transaction(root, transaction) as connection:
+        if reuse_candidate:
+            old = _stored(connection, 'core_completion_candidates', reuse_candidate)
+            if response_text is not None:
+                if proof is None:
+                    proof = old['proof']
+                if verified_at is None:
+                    verified_at = old['verified_at']
+            parsed, report_only = _parse_completion(proof, verified_at, response_text)
         contract, event, selected = _current_contract(core, root, owner, connection, work_unit_id)
         _schema(connection)
         if reuse_candidate:
-            old = _stored(connection, 'core_completion_candidates', reuse_candidate)
             _require(old['contract']['owner'] == owner and old['intent_root'] == str(root)
                 and old['contract']['work_unit_id'] == contract['work_unit_id'] and not source_paths
                 and old['verified_at'] == verified_at, 'assessment-invalid', 'Reuse preserves original owner, sources and time')
@@ -698,79 +892,109 @@ def record_assessment(source, candidate_reference, judgments, *, response_judgme
     core, root, owner = _coordinates(source)
     with core._transaction(root, transaction) as connection:
         candidate = _stored(connection, 'core_completion_candidates', candidate_reference)
-        _require(candidate.get('schema_version') == 'completion-assessment-candidate.v1'
-            and candidate.get('intent_root') == str(root) and candidate.get('contract', {}).get('owner') == owner
-            and isinstance(candidate.get('input_event_id'), str) and bool(candidate['input_event_id']),
-            'owner-mismatch', 'Review must retain its original owner, input and contract')
-        contract, event = candidate['contract'], candidate['input_event_id']
-        source_ids = {s['source_id'] for s in candidate['sources']}
-        _validate_claim_judgments(candidate, judgments)
-        response = candidate.get('response_binding')
-        _require((response is None and response_judgment is None)
-            or (response is not None and _valid_judgment(response_judgment, response['binding_id'], source_ids)),
-            'response-assessment-required', 'The review must cover the complete response as well as its claim bindings')
-        # Recording a judgment preserves its original snapshots; it does not
-        # attest that the same proof satisfies the latest work or source state.
-        key = _lookup_key(contract, candidate['proof'], candidate['verified_at'])
-        previous = _matching_assessments(connection, root, owner, contract, candidate['proof'], candidate['verified_at'])
-        _require(len(previous) <= 1, 'assessment-conflict', 'One original claim review is required')
-        if previous:
-            old = _stored(connection, 'core_completion_assessments', previous[0][0])
-            original_candidate = _stored(connection, 'core_completion_candidates', old['candidate_reference'])
-            _require('candidate' not in old or old['candidate'] == original_candidate,
-                'assessment-invalid', 'Embedded candidate differs from its authenticated reference')
-            if response is None:
-                _require(old['candidate_reference'] == candidate_reference and old['judgments'] == judgments,
-                         'assessment-conflict', 'An immutable assessment already exists for this original proof')
-            else:
-                # A later response review retains the response model's original per-claim observations and verdicts.
-                # Core records its new whole-response rationale and wording separately.
-                def decisions(bindings, rows):
-                    names = {b['binding_id']: json_digest(_binding_comparison(b)) for b in bindings}
-                    return {names[j['binding_id']]: (j['verdict'], sorted(j['source_ids'])) for j in rows}
-                _require(_same_sources(original_candidate['sources'], candidate['sources'])
-                    and [_binding_comparison(b) for b in original_candidate['bindings']]
-                        == [_binding_comparison(b) for b in candidate['bindings']]
-                    and decisions(original_candidate['bindings'], old['judgments'])
-                        == decisions(candidate['bindings'], judgments),
-                    'assessment-conflict', 'Response review cannot replace original observations or proof judgments')
-            reference = previous[0][0]
+        return _record_completion(core, root, owner, connection, candidate_reference,
+                                  candidate, judgments, response_judgment)
+
+
+def _record_completion(core, root, owner, connection, candidate_reference, candidate, judgments, response_judgment):
+    """Append the review using the candidate authenticated in this transaction."""
+    _require(candidate.get('schema_version') == 'completion-assessment-candidate.v1'
+        and candidate.get('intent_root') == str(root) and candidate.get('contract', {}).get('owner') == owner
+        and isinstance(candidate.get('input_event_id'), str) and bool(candidate['input_event_id']),
+        'owner-mismatch', 'Review must retain its original owner, input and contract')
+    contract, event = candidate['contract'], candidate['input_event_id']
+    source_ids = {s['source_id'] for s in candidate['sources']}
+    _validate_claim_judgments(candidate, judgments)
+    response = candidate.get('response_binding')
+    _require((response is None and response_judgment is None)
+        or (response is not None and _valid_judgment(response_judgment, response['binding_id'], source_ids)),
+        'response-assessment-required', 'The review must cover the complete response as well as its claim bindings')
+    # Recording a judgment preserves its original snapshots; it does not
+    # attest that the same proof satisfies the latest work or source state.
+    key = _lookup_key(contract, candidate['proof'], candidate['verified_at'])
+    previous = _matching_assessments(connection, root, owner, contract, candidate['proof'], candidate['verified_at'])
+    _require(len(previous) <= 1, 'assessment-conflict', 'One original claim review is required')
+    if previous:
+        reference, old, original_candidate = previous[0]
+        if response is None:
+            _require(old['candidate_reference'] == candidate_reference and old['judgments'] == judgments,
+                     'assessment-conflict', 'An immutable assessment already exists for this original proof')
         else:
-            _require_record_sources(candidate, judgments + ([response_judgment] if response_judgment else []),
-                                    storage_root=root)
-            original = {k: v for k, v in candidate.items() if k != 'response_binding'}
-            original_reference = json_digest(original)
-            connection.execute('INSERT OR IGNORE INTO core_completion_candidates VALUES (?,?,?)',
-                (original_reference, key, canonical_json(original)))
-            payload = dict(candidate_reference=original_reference,
-                judgments=judgments, assessed_at=datetime.now(timezone.utc).isoformat())
-            reference = json_digest(payload)
-            connection.execute('INSERT INTO core_completion_assessments VALUES (?,?,?)', (reference, key, canonical_json(payload)))
-        result = dict(assessment_reference=reference, candidate_reference=candidate_reference)
-        if response is not None:
-            response_identity = dict(assessment_reference=reference, body=response['text'].strip())
-            if response.get('purpose') == 'explanation':
-                response_identity['input_event_id'] = event
-            response_key = json_digest(response_identity)
-            prior = connection.execute('SELECT reference FROM core_completion_responses WHERE lookup_key=?',
-                (response_key,)).fetchall()
-            if prior:
-                retained = _stored(connection, 'core_completion_responses', prior[0][0])
-                _require(retained['judgment'] == response_judgment, 'assessment-conflict',
-                         'The exact response already has an immutable recorded response review')
-                result['response_reference'] = prior[0][0]
-            else:
-                payload = dict(assessment_reference=reference, candidate_reference=candidate_reference,
-                    response_binding=response, judgment=response_judgment, reviewed_at=datetime.now(timezone.utc).isoformat())
-                response_reference = json_digest(payload)
-                connection.execute('INSERT INTO core_completion_responses VALUES (?,?,?)',
-                    (response_reference, response_key, canonical_json(payload)))
-                result['response_reference'] = response_reference
+            # A later response review retains the response model's original per-claim observations and verdicts.
+            # Core records its new whole-response rationale and wording separately.
+            def decisions(bindings, rows):
+                names = {b['binding_id']: json_digest(_binding_comparison(b)) for b in bindings}
+                return {names[j['binding_id']]: (j['verdict'], sorted(j['source_ids'])) for j in rows}
+            _require(_same_sources(original_candidate['sources'], candidate['sources'])
+                and [_binding_comparison(b) for b in original_candidate['bindings']]
+                    == [_binding_comparison(b) for b in candidate['bindings']]
+                and decisions(original_candidate['bindings'], old['judgments'])
+                    == decisions(candidate['bindings'], judgments),
+                'assessment-conflict', 'Response review cannot replace original observations or proof judgments')
+    else:
+        _require_declaration_for_current_selection(core, root, owner, connection, candidate)
+        _require_record_sources(candidate, judgments + ([response_judgment] if response_judgment else []),
+                                storage_root=root)
+        original = {k: v for k, v in candidate.items() if k != 'response_binding'}
+        original_reference = json_digest(original)
+        connection.execute('INSERT OR IGNORE INTO core_completion_candidates VALUES (?,?,?)',
+            (original_reference, key, canonical_json(original)))
+        payload = dict(candidate_reference=original_reference,
+            judgments=judgments, assessed_at=datetime.now(timezone.utc).isoformat())
+        reference = json_digest(payload)
+        connection.execute('INSERT INTO core_completion_assessments VALUES (?,?,?)', (reference, key, canonical_json(payload)))
+    result = dict(assessment_reference=reference, candidate_reference=candidate_reference)
+    if response is not None:
+        # Earlier completion keys omitted the input. Some older writers also trimmed the draft.
+        # Authenticate both fields on the candidate before using a matching index entry.
+        identity = dict(assessment_reference=reference, body=response['text'])
+        response_key = json_digest(dict(identity, input_event_id=event))
+        trimmed = dict(identity, body=response['text'].strip())
+        rows = connection.execute('''SELECT reference, json_extract(payload_json, '$.candidate_reference'),
+                json_extract(payload_json, '$.response_binding.text')
+            FROM core_completion_responses WHERE lookup_key IN (?,?,?,?)''',
+            (response_key, json_digest(dict(trimmed, input_event_id=event)),
+             json_digest(identity), json_digest(trimmed)))
+        prior = []
+        for response_ref, retained_ref, recorded_text in rows:
+            original = candidate if retained_ref == candidate_reference else _stored(
+                connection, 'core_completion_candidates', retained_ref)
+            binding = original.get('response_binding')
+            _require(binding and binding['text'] == recorded_text, 'assessment-invalid',
+                     'The retained response text differs from its reviewed candidate')
+            if recorded_text != response['text'] or original['input_event_id'] != event:
+                continue
+            retained = _stored(connection, 'core_completion_responses', response_ref)
+            _require(retained['response_binding'] == binding, 'assessment-invalid',
+                     'The retained judgment differs from its original response binding')
+            if retained['assessment_reference'] == reference and binding == response:
+                prior.append((response_ref, retained))
+        if prior:
+            _require(len(prior) == 1 and prior[0][1]['judgment'] == response_judgment, 'assessment-conflict',
+                     'The exact response already has an immutable recorded response review')
+            result['response_reference'] = prior[0][0]
+        else:
+            if previous:
+                # This answer makes a new claim against an existing observation.
+                _require_declaration_for_current_selection(core, root, owner, connection, candidate)
+                if response_judgment['verdict'] == 'supported':
+                    _require_record_sources(candidate, judgments + [response_judgment], storage_root=root)
+            payload = dict(assessment_reference=reference, candidate_reference=candidate_reference,
+                response_binding=response, judgment=response_judgment, reviewed_at=datetime.now(timezone.utc).isoformat())
+            response_reference = json_digest(payload)
+            connection.execute('INSERT INTO core_completion_responses VALUES (?,?,?)',
+                (response_reference, response_key, canonical_json(payload)))
+            result['response_reference'] = response_reference
     return result
 
 
 def lookup_assessment(source, contract, proof, verified_at, *, transaction=None):
     """Authenticate retained Core review; current routing is unnecessary for reads."""
+    return _read_assessment(source, contract, proof, verified_at, transaction=transaction)
+
+
+def _read_assessment(source, contract, proof, verified_at, *, transaction, answer=None):
+    """Locate an exact original review by contract, proof and observation time."""
     core, root, owner = _coordinates(source)
     _require(contract.get('owner') == owner, 'owner-mismatch', 'Review belongs to another owner')
     with core._read_connection(root, transaction) as connection:
@@ -779,16 +1003,38 @@ def lookup_assessment(source, contract, proof, verified_at, *, transaction=None)
             'assessment-required', 'The response model must review the original proof and record its judgments through completion_assessment.py')
         rows = _matching_assessments(connection, root, owner, contract, proof, verified_at)
         _require(len(rows) == 1, 'assessment-required', 'One exact original claim review is required')
-        payload = _stored(connection, 'core_completion_assessments', rows[0][0])
-        candidate = _stored(connection, 'core_completion_candidates', payload['candidate_reference'])
-        _require(('candidate' not in payload or candidate == payload['candidate']) and candidate['intent_root'] == str(root),
-                 'assessment-invalid', 'Review candidate differs from its stored record or the intent ledger root')
-        issues = _source_issues(candidate, {sid for j in payload['judgments'] for sid in j['source_ids']}, storage_root=root)
-        result = VerifiedAssessment(payload, _SEAL, issues, candidate=candidate)
-        coverage = assessment_coverage(result, contract, proof, verified_at)
-        _require(not issues or bool(coverage), next(iter(issues.values()), 'source-changed'),
-                 'Reviewed observation sources changed or are unavailable')
-        return result
+        return _verify_claim_review(root, rows[0], contract, proof, verified_at, answer=answer)
+
+
+def _verify_claim_review(root, record, contract, proof, verified_at, *, answer=None):
+    """Check live sources for the authenticated record selected in this transaction."""
+    assessment_reference, payload, candidate = record
+    _require(('candidate' not in payload or candidate == payload['candidate']) and candidate['intent_root'] == str(root),
+             'assessment-invalid', 'Review candidate differs from its stored record or the intent ledger root')
+    cited = {sid for j in payload['judgments'] for sid in j['source_ids']}
+    response_reference, response_sources = None, set()
+    if answer is not None:
+        reviewed, draft, text = answer
+        _check_proof_binding(reviewed, draft, candidate, assessment_reference, text)
+        response_reference = json_digest(reviewed)
+        response_sources = set(reviewed['judgment']['source_ids'])
+    if answer is not None and draft['sources'] != candidate['sources']:
+        # A retained reference can use different storage for the same original.
+        issues = _source_issues(candidate, cited, storage_root=root)
+        issues.update(_source_issues(draft, response_sources, storage_root=root))
+    else:
+        issues = _source_issues(candidate, cited | response_sources, storage_root=root)
+    result = VerifiedAssessment(payload, _SEAL, issues, candidate=candidate,
+                                response_reference=response_reference)
+    coverage = assessment_coverage(result, contract, proof, verified_at)
+    # A later failure to reread evidence does not erase the recorded verdict.
+    if answer is not None and reviewed['judgment']['verdict'] != 'supported':
+        raise UnsupportedProofResponse(result)
+    if issues and (not coverage or response_sources.intersection(issues)):
+        raise CompletionAssessmentError(next(iter(issues.values())),
+            'Reviewed observation sources changed or are unavailable',
+            source_issues=issues, response_reference=response_reference)
+    return result
 
 
 def lookup_current_proof(source, proof, *, transaction=None, work_unit_id=None):
@@ -797,10 +1043,12 @@ def lookup_current_proof(source, proof, *, transaction=None, work_unit_id=None):
     with core._read_connection(root, transaction) as connection:
         _require(connection is not None, 'assessment-required', 'Owning claim review is unavailable')
         state, route = core.read_response_context(root=root, **owner, transaction=connection)
-        return _proof_for_selection(source, owner, connection, proof, state, route, work_unit_id)
+        exact, equivalent = _matching_proof_reviews(owner, connection, proof, state, route, work_unit_id)
+        return _one_claim_review(root, exact or equivalent)
 
 
-def _proof_for_selection(source, owner, connection, proof, state, route, work_unit_id=None):
+def _matching_proof_reviews(owner, connection, proof, state, route, work_unit_id=None, *, for_answer=False):
+    """Collect proof records for the selected contracts without choosing an answer."""
     _require_current_route(state, route)
     units = [work_unit_id] if work_unit_id is not None else route['selected_work_unit_ids']
     contracts = [_selected_contract(state, route, owner, unit)[0] for unit in units]
@@ -809,29 +1057,38 @@ def _proof_for_selection(source, owner, connection, proof, state, route, work_un
     exact, equivalent = [], []
     comparison = review_comparison_text(proof)
     for contract in contracts:
-        rows = connection.execute('''SELECT a.reference FROM core_completion_assessments a
+        rows = connection.execute('''SELECT a.reference, a.payload_json, c.payload_json
+            FROM core_completion_assessments a
             JOIN core_completion_candidates c ON c.reference=json_extract(a.payload_json, '$.candidate_reference')
             WHERE json_extract(c.payload_json, '$.contract.owner.platform')=? AND
             json_extract(c.payload_json, '$.contract.owner.session_id')=? AND
             json_extract(c.payload_json, '$.contract.work_unit_id')=?''',
             (owner['platform'], owner['session_id'], contract['work_unit_id']))
-        for reference, in rows:
-            assessment = _stored(connection, 'core_completion_assessments', reference)
-            candidate = _stored(connection, 'core_completion_candidates', assessment['candidate_reference'])
+        for record in _claim_reviews(rows):
+            candidate = record.candidate
             if _contract_view(candidate['contract']) != _contract_view(contract):
                 continue
-            if candidate['proof'].strip() == proof.strip():
-                exact.append(candidate)
-            elif review_comparison_text(candidate['proof']) == comparison:
-                equivalent.append(candidate)
-    matches = exact or equivalent
+            if candidate['proof'] == proof:
+                exact.append(record)
+            else:
+                # Older proofs can include a following code paragraph. Only the complete
+                # answer comparison can establish that those code bytes still match.
+                block = _proof_in_answer(candidate['proof']) if for_answer else candidate['proof']
+                if review_comparison_text(block) == comparison:
+                    equivalent.append(record)
+    return exact, equivalent
+
+
+def _one_claim_review(root, matches, *, answer=None):
     _require(len(matches) == 1, 'assessment-required', 'Final block must match exactly one recorded claim review of its original proof')
-    candidate = matches[0]
-    return lookup_assessment(source, candidate['contract'], candidate['proof'], candidate['verified_at'], transaction=connection)
+    record = matches[0]
+    candidate = record.candidate
+    return _verify_claim_review(root, record, candidate['contract'], candidate['proof'],
+                                candidate['verified_at'], answer=answer)
 
 
 def lookup_current_response(source, text, *, transaction=None):
-    """Authenticate reviewed content and original sources, allowing control-marker spacing."""
+    """Authenticate the delivered draft and the original sources of its review."""
     core, root, owner = _coordinates(source)
     with core._read_connection(root, transaction) as connection:
         if not looks_like_evidence_claim(text):
@@ -841,43 +1098,92 @@ def lookup_current_response(source, text, *, transaction=None):
             return _lookup_registered_review(source, root, owner, connection, text, selection)
         _require(connection is not None, 'assessment-required', 'Owning claim review is unavailable')
         state, route = core.read_response_context(root=root, **owner, transaction=connection)
-        return _lookup_completion_response(source, root, owner, connection, text, state, route)
+        return _lookup_completion_response(root, owner, connection, text, state, route)
 
 
-def _lookup_completion_response(source, root, owner, connection, text, state, route):
-    assessment = _proof_for_selection(source, owner, connection, extract_original_proof(text), state, route)
+def _lookup_completion_response(root, owner, connection, text, state, route):
+    matches, draft, reviewed = _completion_draft(root, owner, connection, text, state, route)
+    if reviewed is None:
+        # Live callers can diagnose the proof's source even before the model reviews an answer.
+        _one_claim_review(root, matches)
+        raise CompletionAssessmentError('response-assessment-required', 'Complete response text needs its own review.')
+    return _one_claim_review(root, matches, answer=(reviewed, draft, text))
+
+
+def _completion_draft(root, owner, connection, text, state, route):
+    exact, equivalent = _matching_proof_reviews(owner, connection, _proof_in_answer(text), state, route,
+                                                for_answer=True)
+    proofs = exact + equivalent
+    _require(proofs, 'assessment-required', 'No recorded claim review matches the original proof')
     _require(connection.execute("SELECT 1 FROM sqlite_master WHERE name='core_completion_responses'").fetchone(),
              'response-assessment-required', 'The response model must review this complete response and record its judgment')
-    key = json_digest(dict(assessment_reference=assessment.reference, body=text.strip()))
-    rows = connection.execute('SELECT reference FROM core_completion_responses WHERE lookup_key=?', (key,)).fetchall()
-    if not rows:
-        candidates = connection.execute('''SELECT reference FROM core_completion_responses
-            WHERE json_extract(payload_json, '$.assessment_reference')=?''', (assessment.reference,))
-        comparison = review_comparison_text(text)
-        rows = [(reference,) for reference, in candidates
-            if review_comparison_text(_stored(connection, 'core_completion_responses', reference)
-                ['response_binding']['text']) == comparison]
-    _require(len(rows) == 1, 'response-assessment-required', 'Complete response text must match exactly one recorded response review')
-    reviewed = _stored(connection, 'core_completion_responses', rows[0][0])
-    candidate = _stored(connection, 'core_completion_candidates', reviewed['candidate_reference'])
-    return _authenticated_proof_response(reviewed, candidate, assessment, text, root)
+    # Select by complete original text before applying presentation equivalence.
+    # The same proof can back several answers, including opposite whole-answer judgments.
+    rows = connection.execute('''SELECT r.reference, c.reference, c.payload_json
+        FROM core_completion_responses r
+        LEFT JOIN core_completion_candidates c ON c.reference=json_extract(r.payload_json, '$.candidate_reference')
+        WHERE json_extract(r.payload_json, '$.assessment_reference') IN (SELECT value FROM json_each(?))''',
+        (json.dumps([record.reference for record in proofs]),))
+    originals, alternatives, compared_refs = [], [], []
+    comparison = review_comparison_text(text)
+    for reference, candidate_ref, payload in rows:
+        _require(payload is not None, 'assessment-required', 'Referenced review record is unavailable')
+        candidate = _authenticated_record(candidate_ref, payload)
+        binding = candidate['response_binding']
+        if binding.get('purpose') == 'explanation' or candidate['input_event_id'] != route['input_event_id']:
+            continue
+        compared_refs.append(candidate_ref)
+        draft = binding['text']
+        if draft == text:
+            originals.append((reference, candidate))
+        elif review_comparison_text(draft) == comparison:
+            alternatives.append((reference, candidate))
+    matches = exact or equivalent
+    reviews = originals or alternatives
+    if not originals and len(alternatives) == 1:
+        # The proof search covers selected contracts only. Check for an exact draft
+        # of other work on this input before allowing presentation differences.
+        context = _response_review_context(route)
+        for _, candidate_ref, payload in _input_review_candidates(
+                connection, root, owner, route['input_event_id'], compared_refs=compared_refs):
+            candidate = _authenticated_record(candidate_ref, payload)
+            if candidate['response_binding']['text'] == text and not _same_review_selection(candidate, context, state):
+                raise CompletionAssessmentError('response-assessment-required',
+                    'The exact answer was reviewed for a different selection on this input.')
+    if len(reviews) == 1:
+        candidate = reviews[0][1]
+        # A transport conversion can make another answer's proof byte-identical.
+        # Do not splice a different field layout into the reviewed prose.
+        if originals or candidate['response_binding']['text'].replace('\r\n', '\n') == text.replace('\r\n', '\n'):
+            matches = [record for record in proofs if record.candidate['proof'] == candidate['proof']]
+    _require(len(matches) == 1, 'assessment-required', 'Final block must match one recorded claim review.')
+    if len(reviews) != 1:
+        return matches, None, None
+    reference, candidate = reviews[0]
+    reviewed = _stored(connection, 'core_completion_responses', reference)
+    _require(reviewed['assessment_reference'] == matches[0].reference and candidate['intent_root'] == str(root)
+             and reviewed['candidate_reference'] == json_digest(candidate), 'response-assessment-required',
+             'The answer refers to a different claim review.')
+    return matches, candidate, reviewed
 
 
-def _authenticated_proof_response(reviewed, candidate, assessment, text, root):
+def recorded_answer_review(root, owner, connection, selection, text, *, completion):
+    # Stop reports only reviews attached to this input. A proof from another turn cannot supply one.
+    rows = _registered_drafts(root, owner, connection, text, selection, completion=completion)
+    return _recorded_review(connection, rows, text, completion=completion)
+
+
+def _check_proof_binding(reviewed, candidate, original, assessment_reference, text):
+    _require(reviewed['assessment_reference'] == assessment_reference, 'response-assessment-required',
+             'The matching answer was reviewed with a different proof. Review the complete delivered answer.')
     response = candidate.get('response_binding')
     _require(response == reviewed['response_binding']
         and review_comparison_text(response['text']) == review_comparison_text(text)
-        and reviewed['assessment_reference'] == assessment.reference
-        and _contract_view(candidate['contract']) == _contract_view(assessment.candidate['contract'])
-        and candidate['proof'] == assessment.candidate['proof']
-        and candidate['verified_at'] == assessment.candidate['verified_at']
-        and _same_sources(candidate['sources'], assessment.candidate['sources']),
+        and _contract_view(candidate['contract']) == _contract_view(original['contract'])
+        and candidate['proof'] == original['proof']
+        and candidate['verified_at'] == original['verified_at']
+        and _same_sources(candidate['sources'], original['sources']),
         'response-unbound', 'Reviewed response differs from its original proof and observations')
-    _require(reviewed['judgment']['verdict'] == 'supported', 'response-unsupported',
-             'The recorded response review does not support this complete response')
-    issues = _source_issues(candidate, set(reviewed['judgment']['source_ids']), storage_root=root)
-    _require(not issues, next(iter(issues.values()), 'source-changed'), 'Response observations changed or are unavailable')
-    return assessment
 
 
 def _assessed_bindings(assessment, contract, proof, verified_at):
@@ -970,7 +1276,7 @@ def main():
             result = read_review_claims(os.environ, args.candidate, args.index)
         elif args.action == 'prepare-response':
             result = prepare_response_review(os.environ,
-                response_text=Path(args.response_file).read_text(encoding='utf-8'), source_paths=args.source,
+                response_text=Path(args.response_file).read_bytes().decode('utf-8'), source_paths=args.source,
                 verified_at=args.verified_at, reuse_candidate=args.reuse_candidate,
                 work_unit_id=args.work_unit_id,
                 claim_statements=json.loads(Path(args.claims_file).read_text(encoding='utf-8')) if args.claims_file else None)

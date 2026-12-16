@@ -1,4 +1,4 @@
-"""Native transcript reader: Stop answer text and host input markers. Python standard library."""
+"""Native transcript reader for input markers and append boundaries. Python standard library."""
 import hashlib
 import json
 from pathlib import Path
@@ -10,7 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claude_context_adapter
 import native_transcript
-from native_transcript import assistant_text_this_turn, native_input_actor, stop_response_text
+from native_transcript import native_input_actor
 from source_reference import text_digest
 from symlink_testing import fixture_symlink
 from text_lines import committed_length
@@ -161,67 +161,6 @@ class NativeInputActorTests(unittest.TestCase):
         self.assertFalse(native_transcript.matches_input_text(broken, binding))
         self.assertTrue(native_transcript.matches_input_text(
             [dict(type='text', text=broken), dict(type='text', text=text)], binding))
-
-
-class HumanInputBoundaryTests(unittest.TestCase):
-    def rows(self):
-        return [typed_human('Earlier request.'),
-                dict(type='assistant', sessionId=SESSION, isSidechain=False, message=dict(role='assistant',
-                     content=[dict(type='tool_use', id='call', name='Read', input={})])),
-                dict(type='user', sessionId=SESSION, isSidechain=False, message=dict(role='user',
-                     content=[dict(type='tool_result', tool_use_id='call', content='result')])),
-                dict(type='assistant', sessionId=SESSION, isSidechain=False, message=dict(role='assistant',
-                     content=[dict(type='text', text='Earlier answer.')])),
-                queued_human('Correction typed while Claude works.')]
-
-    def test_tool_activity_starts_at_input_typed_while_claude_works(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / (SESSION + '.jsonl')
-            path.write_text(''.join(json.dumps(row) + '\n' for row in self.rows()), encoding='utf-8')
-            result = native_transcript.native_tool_activity('claude', SESSION,
-                dict(session_id=SESSION, transcript_path=str(path)))
-        self.assertEqual(result, dict(status='absent', reason='current-turn-has-no-tool-call'))
-
-    def test_stop_text_starts_at_input_typed_while_claude_works(self):
-        rows = self.rows()
-        self.assertEqual(assistant_text_this_turn(rows), '')
-        answer = dict(type='assistant', sessionId=SESSION, isSidechain=False, message=dict(role='assistant',
-                      content=[dict(type='text', text='Answer to the correction.')]))
-        self.assertEqual(assistant_text_this_turn([*rows, answer]), 'Answer to the correction.')
-
-
-class StopResponseTextTests(unittest.TestCase):
-    def test_codex_transcript_answer_requires_matching_hook_and_current_turn(self):
-        cases = (({'turn_id': 'current-turn'}, {'turn_id': 'current-turn'}, 'ANSWER'),
-                 ({}, None, ''), ({}, {}, ''),
-                 ({'turn_id': 'other-turn'}, {'turn_id': 'other-turn'}, ''))
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'rollout.jsonl'
-            for hook_turn, metadata, expected in cases:
-                with self.subTest(hook_turn=hook_turn, metadata=metadata):
-                    answer = dict(type='message', role='assistant',
-                                  content=[dict(type='output_text', text='ANSWER')])
-                    if metadata is not None:
-                        answer['internal_chat_message_metadata_passthrough'] = metadata
-                    rows = [dict(type='session_meta', payload=dict(id='current')),
-                            dict(type='turn_context', payload=dict(turn_id='current-turn')),
-                            dict(type='response_item', payload=answer)]
-                    path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
-                    hook = dict(session_id='current', transcript_path=str(path), **hook_turn)
-                    self.assertEqual(stop_response_text(hook), expected)
-
-    def test_transcript_fallback_keeps_a_record_with_a_line_separator(self):
-        text = 'first\u2028second'
-        rows = [dict(type='session_meta', payload=dict(id='current')),
-                dict(type='turn_context', payload=dict(turn_id='turn')),
-                dict(type='response_item', payload=dict(type='message', role='assistant',
-                     internal_chat_message_metadata_passthrough=dict(turn_id='turn'),
-                     content=[dict(type='output_text', text=text)]))]
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'rollout.jsonl'
-            path.write_text(''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in rows), encoding='utf-8')
-            hook_payload = dict(session_id='current', turn_id='turn', transcript_path=str(path))
-            self.assertEqual(stop_response_text(hook_payload), text)
 
 
 class AppendBoundaryTests(unittest.TestCase):
@@ -397,29 +336,6 @@ class CodexOwnershipTests(unittest.TestCase):
             self.assertEqual(native_transcript.codex_transcript_path(str(home), 'child',
                 model_provider='ghost_alice_context'), str(path.resolve()))
             self.assertIsNone(native_transcript.codex_transcript_path(str(home), 'child', model_provider='other'))
-
-    def test_fork_metadata_binds_owner_and_current_turn_without_accepting_unrelated_headers(self):
-        header = dict(type='session_meta', payload=dict(id='child', forked_from_id='parent', parent_thread_id='parent'))
-        parent = dict(type='session_meta', payload=dict(id='parent'))
-        message = dict(type='message', role='user', content=[dict(type='input_text', text='current input')],
-            internal_chat_message_metadata_passthrough=dict(turn_id='turn', content_item_kinds=['user.text']))
-        call = dict(type='function_call', call_id='call', name='read', arguments='{}',
-            internal_chat_message_metadata_passthrough=dict(turn_id='turn'))
-        answer = dict(type='message', role='assistant', content=[dict(type='output_text', text='current answer')],
-            internal_chat_message_metadata_passthrough=dict(turn_id='turn'))
-        rows = [header, parent, dict(type='turn_context', payload=dict(turn_id='turn')),
-                *[dict(type='response_item', payload=payload) for payload in (message, call, answer)]]
-        binding = dict(input_digest=native_transcript.text_digest('current input'), input_char_count=13)
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'native.jsonl'
-            hook = dict(session_id='child', turn_id='turn', transcript_path=str(path))
-            for extra in (None, dict(type='session_meta', payload=dict(id='unrelated')),
-                          dict(type='turn_context', payload=dict(turn_id='later'))):
-                with self.subTest(extra=extra):
-                    path.write_text(''.join(json.dumps(row) + '\n' for row in rows + ([extra] if extra else [])))
-                    self.assertEqual(stop_response_text(hook), '' if extra else 'current answer')
-                    self.assertEqual(native_transcript.native_tool_activity('codex', 'child', hook,
-                        input_observation=binding)['status'], 'unavailable' if extra else 'observed')
 
 
 if __name__ == '__main__':

@@ -1,6 +1,6 @@
 {
   "version": "2.0.0",
-  "generated_at": "2026-11-12T06:39:51Z",
+  "generated_at": "2026-12-13T13:07:52Z",
   "source_root": ".",
   "install_roots": [
     "adversarial-verification",
@@ -240,7 +240,7 @@
     {
       "name": "verification-before-completion",
       "path": "coding-convention/verification-before-completion/SKILL.md",
-      "description": "Before a new completion, working-fix, success or verified-status claim or a recommendation the user will act on, checks it against its acceptance criterion and evidence and decides whether evidence must be reread.",
+      "description": "Before an action or check whose result will support a recorded response review, selects evidence. Checks new completion, fix, success, verified-status and material recommendation claims against their acceptance criteria and decides whether to reread evidence.",
       "family": "coding-convention",
       "compatibility": [
         "Python 3.11+ standard library"

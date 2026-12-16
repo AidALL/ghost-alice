@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""Core's Stop notice: one message per Stop for the user and for add-on Stop hooks.
-
-Core code's Stop script builds the message, records it at the path the hook runner
-sets in GHOST_ALICE_STOP_NOTICE_FILE and returns its text as systemMessage when the
-message's state is notice. Before an add-on Stop hook runs, the runner builds this
-Stop's message and records it unless the file already holds it, so that hook reads
-the message Core code's Stop script returns, whichever of the two runs first, when
-the Stop event JSON carries the answer text.
-"""
+"""Build one structured Stop result and derive the human notice from that result."""
 from __future__ import annotations
 
 import json
@@ -16,17 +8,14 @@ import re
 from typing import Any, Mapping
 
 import atomic_write
+from codex_transcript_adapter import hook_link_key
 from completion_check_validator import (extract_claim_evidence_entries, extract_control_block,
                                         extract_partial_unverified_entries, find_control_block_positions)
-import install_destination
 import ledger_access
-from native_completion import assess_native_completion
-from native_transcript import stop_response_text
+from native_completion import assess_stop
 from session_identity import session_candidates
-import strict_session_log
 
 SCHEMA_VERSION = 'stop-notice.v1'
-FILE_NAME = 'stop-notice.json'
 ENV_FILE = 'GHOST_ALICE_STOP_NOTICE_FILE'
 CLAIM_LIMIT = 160
 CODE = re.compile(r'([a-z]+(?:-[a-z]+)+):')
@@ -35,17 +24,16 @@ CODE = re.compile(r'([a-z]+(?:-[a-z]+)+):')
 ISSUE_LABELS = {
     'completion-format': 'the completion block is missing or malformed',
     'assessment-required': 'no recorded review covers the claims in the completion block',
-    'assessment-invalid': 'the recorded review is not valid for this answer',
-    'assessment-unavailable': 'Core code could not look up a recorded review for this answer',
-    'route-unavailable': 'no current response route is registered for this answer',
-    'route-stale': 'the registered selection cannot be used for this answer',
-    'response-assessment-required': 'no recorded review matches this answer',
+    'assessment-invalid': 'the recorded review is not valid for {subject}',
+    'assessment-unavailable': 'Core code could not look up a recorded review for {subject}',
+    'route-unavailable': 'no current response route is registered for {subject}',
+    'route-invalid': 'Core code could not validate the response route for {subject}',
+    'route-stale': 'the registered selection cannot be used for {subject}',
+    'response-assessment-required': 'no recorded review matches {subject}',
     'review-selection-unavailable': 'the recorded review cannot be applied to the current selection',
-    'response-unbound': 'the recorded review is not bound to this answer',
+    'response-unbound': 'the recorded review is not bound to {subject}',
     'criterion-unbound': 'a reviewed claim is not bound to a criterion the current route selects',
     'response-unsupported': 'the recorded review does not support this answer',
-    'source-changed': 'an original source changed after the review',
-    'source-unavailable': 'an original source could not be read',
 }
 # An explanation whose input has a recorded review of another answer text reports route-unavailable or
 # response-assessment-required with this phrase in its detail.
@@ -59,36 +47,44 @@ HELD_ROW_LABELS = {
 }
 
 
-def native_session(hook_payload: Mapping[str, Any]) -> str:
-    """The session the host named in the payload; an unnamed session stays empty, never guessed from the environment."""
-    return next((value for value in session_candidates(None, dict(hook_payload))
+def native_session(hook_payload) -> str:
+    """Use only the session ID the host supplied with this event."""
+    return next((value for value in session_candidates(None, hook_payload)
                  if isinstance(value, str) and value.strip()), '')
 
 
-def notice_path(env: Mapping[str, str], hook_payload: Mapping[str, Any], platform: str) -> Path:
-    """The notice file in the session folder, next to the hook log."""
-    session = strict_session_log.session_id_from_payload(dict(hook_payload), dict(env), platform=platform)
-    return strict_session_log.log_path(install_destination.home_directory(env), platform, session).parent / FILE_NAME
+def _supplied_answer(hook_payload) -> str | None:
+    """Keep the exact text the host supplied, including significant whitespace."""
+    for key in ('last_assistant_message', 'lastAssistantMessage', 'prompt_response', 'promptResponse'):
+        value = hook_payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
 
 
 def build_stop_notice(platform: str, hook_payload: Mapping[str, Any], env: Mapping[str, str]) -> dict[str, Any]:
     """Build this Stop's message from the recorded review and the declared remaining work."""
-    text = stop_response_text(dict(hook_payload)) if hook_payload else ''
     session = native_session(hook_payload)
     source = ledger_access.source_environment(platform, session, environment=env)
-    # An empty answer has no claims or block to compare; the declaration in the current route still stands.
-    assessment = assess_native_completion(source, text=text, hook_payload=dict(hook_payload))
-    current = assessment['completion_route']['route_binding'] == 'current'
-    route = assessment['response_route'] or {}
-    message = dict(schema_version=SCHEMA_VERSION, platform=platform, session_id=session, input_event_id=None,
-                   body_digest=assessment['body_digest'], state='quiet', control=None,
-                   registration_sequence=route.get('registration_sequence') if current else None,
-                   claims=None, unsupported_claims=[], issues=[], unresolved_criteria=[],
-                   remaining_work={'declared': False}, text='')
+    assessment = assess_stop(source, text=_supplied_answer(hook_payload), turn_id=hook_link_key(hook_payload))
+    return notice_from_assessment(assessment)
+
+
+def notice_from_assessment(assessment):
+    """Render the input, answer check and declared work from one assessment."""
+    text = assessment['validation_text']
     control = _control(text) if assessment['body_digest'] is not None else None
     block = extract_control_block(text, control) if control else ''
-    message.update(input_event_id=assessment['input_event_id'], control=control,
-                   remaining_work=_remaining_work(assessment))
+    current = assessment['completion_route']['route_binding'] == 'current'
+    route = assessment['response_route'] or {}
+    message = dict(schema_version=SCHEMA_VERSION, platform=assessment['platform'], session_id=assessment['session_id'],
+                   input_event_id=assessment['input_event_id'], comparison_scope=assessment['comparison_scope'],
+                   context_status=assessment['context_status'], body_digest=assessment['body_digest'], control=control,
+                   registration_sequence=route.get('registration_sequence') if current else None,
+                   response_reference=assessment['response_reference'], remaining_work=_remaining_work(assessment),
+                   claims=None, unsupported_claims=[], issues=[], unresolved_criteria=[], state='quiet', text='')
+    if message['comparison_scope'] == 'input':
+        message['earlier_input'] = assessment['earlier_input']
     judgments = assessment.get('claim_judgments')
     if judgments is not None:
         # One claim can name several criteria and so carry several recorded verdicts; count claims, not verdicts.
@@ -114,20 +110,15 @@ def build_stop_notice(platform: str, hook_payload: Mapping[str, Any], env: Mappi
     return message
 
 
-def ensure_stop_notice(platform: str, hook_payload: Mapping[str, Any], env: Mapping[str, str],
-                       path: str | Path | None = None) -> dict[str, Any]:
-    """Return this Stop's message; with a path, keep the recorded message when it equals this one, otherwise record this one there."""
-    message = build_stop_notice(platform, hook_payload, env)
-    if path is None:
-        return message
+def record_notice(message, path, env):
+    """Export a completed observation to a path explicitly supplied by a standalone caller."""
     path = Path(path)
     try:
         recorded = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         recorded = None
     if recorded == message:
-        # The other Stop hook already recorded this same message; keep the file as it is.
-        return recorded
+        return message
     try:
         atomic_write.write_bytes(path, json.dumps(message, ensure_ascii=False, indent=2).encode('utf-8'), env=env)
     except (OSError, ValueError) as error:
@@ -141,19 +132,24 @@ def render(message: Mapping[str, Any]) -> str:
     issues = [issue for issue in message['issues'] if issue['code'] != 'assessment-unsupported']
     work = message['remaining_work']
     items, stopped = work.get('items') or [], work.get('control') in {'model-reported-human-stop', 'human-stop'}
+    input_only = message.get('comparison_scope') == 'input'
     summary = []
     if unsupported:
         reviewed = (message['claims'] or {}).get('reviewed', len(unsupported))
         summary.append(f'the recorded review does not support {len(unsupported)} of {reviewed} claims')
     if issues:
-        summary.append(_count(len(issues), 'issue') + ' found while checking this answer')
+        summary.append(_count(len(issues), 'issue') + (' found' if input_only else ' found while checking this answer'))
     if unresolved:
         summary.append('partial completion with ' + _count(len(unresolved), 'unresolved criterion', 'unresolved criteria'))
     if items:
         summary.append(_count(len(items), 'remaining work item', 'remaining work items') + ' the response model declared' + (", the response model reports the human user's stop instruction" if stopped else ''))
-    lines = ['Ghost-ALICE Stop notice: ' + '; '.join(summary) + '.']
+    scope = ''
+    if input_only:
+        target = 'an earlier input' if message['earlier_input'] else 'the input'
+        scope = f'Records for {target} the response model selected (turn unconfirmed). '
+    lines = [f'Ghost-ALICE Stop notice: {scope}' + '; '.join(summary) + '.']
     lines += [f"- Not supported ({_criteria(claim['criteria'])}): {claim['claim']}" for claim in unsupported]
-    lines += [f'- Issue: {_issue_label(issue)}' for issue in issues]
+    lines += [f'- Issue: {_issue_label(issue, input_only=input_only)}' for issue in issues]
     lines += [f"- Unresolved ({_criteria([entry['criterion']])}): {entry['reason']}" for entry in unresolved]
     label = "Remaining work the response model declared, the response model reports the human user's stop instruction" if stopped else 'Remaining work the response model declared'
     for item in items:
@@ -202,14 +198,18 @@ def _remaining_work(assessment: Mapping[str, Any]) -> dict[str, Any]:
     return dict(declared=True, control=feedback['control'], items=items)
 
 
-def _issue_label(issue: Mapping[str, Any]) -> str:
+def _issue_label(issue: Mapping[str, Any], *, input_only: bool) -> str:
     if issue['code'] == 'review-criterion-withdrawn':
         return issue['detail'].removeprefix('review-criterion-withdrawn: ')
     if OTHER_TEXT_REVIEW in str(issue['detail']):
+        if input_only:
+            return 'the supplied text differs from the reviewed draft for this input'
         return "the response model's recorded response review covers this input but not this exact answer"
-    if issue['code'] in ISSUE_LABELS:
-        return ISSUE_LABELS[issue['code']]
-    return f"Core code could not check this answer ({issue['code']})"
+    if input_only and issue['code'] == 'response-unsupported':
+        return 'the recorded review does not confirm support for the matching draft'
+    subject = 'the supplied text' if input_only else 'this answer'
+    label = ISSUE_LABELS.get(issue['code'])
+    return label.format(subject=subject) if label else f"Core code could not check {subject} ({issue['code']})"
 
 
 def _criteria(ids: list[str]) -> str:

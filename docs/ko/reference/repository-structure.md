@@ -57,7 +57,7 @@
 | [coding-convention/](https://github.com/AidALL/ghost-alice/tree/main/coding-convention) | 개발 작업 절차를 제공하는 스킬 모음 |
 | [skill-catalog/](https://github.com/AidALL/ghost-alice/tree/main/skill-catalog) | 각 `SKILL.md` 머리말에서 생성한 스킬 카탈로그 `skills.json`과 그 스키마 `schema.json`, 애드온 매니페스트 스키마 `addon-schema.json` |
 | [_shared/native_completion.py](https://github.com/AidALL/ghost-alice/blob/main/_shared/native_completion.py) | Stop 스크립트가 호출하는 Core의 단일 평가 |
-| [_shared/stop_notice.py](https://github.com/AidALL/ghost-alice/blob/main/_shared/stop_notice.py) | Stop 안내 메시지: Stop 스크립트가 생성해 훅 로그가 있는 세션 폴더의 `stop-notice.json`에 기록하고, 훅 실행기가 그 파일의 경로를 `GHOST_ALICE_STOP_NOTICE_FILE`로 Stop 훅에 전달 |
+| [_shared/stop_notice.py](https://github.com/AidALL/ghost-alice/blob/main/_shared/stop_notice.py) | Core Stop 스크립트가 호출마다 `stop_notice` 한 건을 만들고 같은 결과에서 호스트용 안내 글을 생성합니다. 훅 실행기는 스크립트 출력과 호스트용 출력을 기존 훅 로그 한 행에 함께 기록합니다. |
 
 ## 공식 문서와 정책
 

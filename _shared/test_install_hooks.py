@@ -47,7 +47,7 @@ import hook_definitions
 import install_hooks
 import install_destination
 from installer_testing import destination_fixture, installer_env
-from stop_hook_testing import assert_stop_observation, review_format_fixture
+from stop_hook_testing import WITHOUT_SELF_REPORT, assert_stop_observation, review_format_fixture
 from symlink_testing import fixture_symlink
 
 
@@ -184,12 +184,8 @@ def _run_hook_command(
 
 def _run_reviewed_stop_command(command, input_text, env=None, *, platform="claude", record_review=True):
     """Exercise generated commands against explicitly owned synthetic evidence."""
-    from native_transcript import assistant_text_this_turn
     payload = json.loads(input_text)
-    text = payload.get("last_assistant_message")
-    if text is None:
-        entries = [json.loads(row) for row in Path(payload["transcript_path"]).read_text().splitlines()]
-        text = assistant_text_this_turn(entries)
+    text = payload["last_assistant_message"]
     hook_env = {key: value for key, value in (env or os.environ).items()
                 if key != "CODEX_THREAD_ID" and not key.startswith("GHOST_ALICE_")}
     hook_env["GHOST_ALICE_AGENT_VISIBILITY"] = (env or {}).get("GHOST_ALICE_AGENT_VISIBILITY", "strict")
@@ -200,13 +196,6 @@ def _run_reviewed_stop_command(command, input_text, env=None, *, platform="claud
         hook_env['HOME'] = temporary
         hook_env['USERPROFILE'] = temporary
         hook_env['GHOST_ALICE_GHOST_ROOT'] = str(Path(temporary) / '.ghost-alice')
-        if payload.get('transcript_path') and platform == 'claude':
-            # These synthetic rows need the same explicit owner as the hook.
-            entries = [json.loads(row) for row in Path(payload['transcript_path']).read_text().splitlines()]
-            transcript = Path(temporary) / 'owned-transcript.jsonl'
-            transcript.write_text(''.join(json.dumps(dict(row, sessionId=payload['session_id'])) + '\n'
-                for row in entries))
-            payload['transcript_path'] = str(transcript)
         review_format_fixture(Path(temporary), platform, text, hook_env,
             session_id=payload["session_id"], record_review=record_review)
         if callable(command):
@@ -596,280 +585,36 @@ class TestMessageLanguage(unittest.TestCase):
         self.assertIn("Printed skill or trace fields do not establish evidence", install_hooks.STOP_HOOK_INTERNAL)
 
     def test_claude_stop_records_printed_skill_markers_without_evidence_as_unaccepted(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            transcript = Path(temp_dir) / "transcript.jsonl"
-            transcript.write_text(
-                "\n".join([
-                    json.dumps({
-                        "type": "user",
-                        "message": {"role": "user", "content": "Tell me the current status."},
-                    }),
-                    json.dumps({
-                        "type": "assistant",
-                        "message": {
-                            "role": "assistant",
-                            "content": [{
-                                "type": "text",
-                                "text": "[completion-check]\n- verification-before-completion: done\n- skill-call: verification-before-completion (this turn)",
-                            }],
-                        },
-                    }),
-                ])
-                + "\n",
-                encoding="utf-8",
-            )
-            result = _run_reviewed_stop_command(
-                install_hooks.STOP_HOOK_COMMAND,
-                input_text=json.dumps({"transcript_path": str(transcript)}),
-            )
-
+        text = "[completion-check]\n- verification-before-completion: done\n- skill-call: verification-before-completion (this turn)"
+        result = _run_reviewed_stop_command(install_hooks.STOP_HOOK_COMMAND,
+            input_text=json.dumps({"last_assistant_message": text}))
         self.assertEqual(result.returncode, 0, msg=result.stderr)
-        payload = json.loads(result.stdout)
-        assert_stop_observation(self, payload, issue='claim-evidence-map', repair_target='completion_metadata')
+        assert_stop_observation(self, json.loads(result.stdout),
+                                issue='claim-evidence-map', repair_target='completion_metadata')
 
     def test_claude_stop_observes_unreviewed_answer_without_retry_or_answer_replay(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            transcript = Path(temp_dir) / "transcript.jsonl"
-            transcript.write_text(
-                "\n".join([
-                    json.dumps({
-                        "type": "user",
-                        "message": {"role": "user", "content": "Summarize two papers."},
-                    }),
-                    json.dumps({
-                        "type": "assistant",
-                        "message": {
-                            "role": "assistant",
-                            "content": [{
-                                "type": "text",
-                                "text": (
-                                    "Paper A summary.\n\n"
-                                    "[completion-check]\n"
-                                    "- acceptance-criteria:\n"
-                                    "  - c1: cite two papers [source: user-said]\n"
-                                    "- claim-evidence-map:\n"
-                                    "  - claim: two papers cited\n"
-                                    "    criterion: c1\n"
-                                    "    evidence: search result\n"
-                                    "    verdict: pass\n"
-                                    "- unverified:\n"
-                                    "  - none\n"
-                                    "- evidence: search result"
-                                ),
-                            }],
-                        },
-                    }),
-                ])
-                + "\n",
-                encoding="utf-8",
-            )
-            # Stop records the unreviewed body; it cannot hold or regenerate the host's answer.
-            headless_env = {**os.environ, "GHOST_ALICE_AGENT_VISIBILITY": "strict", "CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}
-            result = _run_reviewed_stop_command(
-                install_hooks.STOP_HOOK_COMMAND,
-                input_text=json.dumps({"transcript_path": str(transcript)}),
-                env=headless_env,
-                record_review=False,
-            )
-
+        result = _run_reviewed_stop_command(install_hooks.STOP_HOOK_COMMAND,
+            input_text=json.dumps({"last_assistant_message": WITHOUT_SELF_REPORT}),
+            env={**os.environ, "CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, record_review=False)
         self.assertEqual(result.returncode, 0, msg=result.stderr)
-        payload = json.loads(result.stdout)
-        observed = assert_stop_observation(self, payload, issue='assessment-required')
-        self.assertIsNotNone(observed['repair_target'])
-        self.assertNotIn('Paper A summary', observed['body_issue'])
+        observed = assert_stop_observation(self, json.loads(result.stdout),
+                                           issue='assessment-required', repair_target='completion_metadata')
+        self.assertNotIn('82 hours 40 minutes', observed['body_issue'])
 
-    def test_claude_stop_hook_allows_actual_verification_skill_load(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            transcript = Path(temp_dir) / "transcript.jsonl"
-            transcript.write_text(
-                "\n".join([
-                    json.dumps({
-                        "type": "user",
-                        "message": {"role": "user", "content": "Tell me the current status."},
-                    }),
-                    json.dumps({
-                        "type": "assistant",
-                        "message": {
-                            "role": "assistant",
-                            "content": [{
-                                "type": "tool_use",
-                                "name": "Skill",
-                                "input": {"skill": "verification-before-completion"},
-                            }],
-                        },
-                    }),
-                    json.dumps({
-                        "type": "assistant",
-                        "message": {
-                            "role": "assistant",
-                            "content": [{
-                                "type": "text",
-                                "text": (
-                                    "[completion-check]\n"
-                                    "- acceptance-criteria:\n"
-                                    "  - crit-a: aligned work [source: system-doc]\n"
-                                    "- claim-evidence-map:\n"
-                                    "  - claim: did the thing\n"
-                                    "    criterion: crit-a\n"
-                                    "    evidence: ran cmd 3/3 OK\n"
-                                    "    verdict: pass\n"
-                                    "- unverified:\n"
-                                    "  - none\n"
-                                    "- evidence: ran cmd"
-                                ),
-                            }],
-                        },
-                    }),
-                ])
-                + "\n",
-                encoding="utf-8",
-            )
-            result = _run_reviewed_stop_command(
-                install_hooks.STOP_HOOK_COMMAND,
-                input_text=json.dumps({"transcript_path": str(transcript)}),
-            )
-
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        payload = json.loads(result.stdout)
-        self.assertEqual(payload.get("continue"), True)
-        self.assertNotIn("decision", payload)
-
-    def test_claude_stop_keeps_invalid_completion_body_unaccepted(self):
-        # Loading a skill cannot authenticate an incomplete completion body.
-        with tempfile.TemporaryDirectory() as temp_dir:
-            transcript = Path(temp_dir) / "transcript.jsonl"
-            transcript.write_text(
-                "\n".join([
-                    json.dumps({
-                        "type": "user",
-                        "message": {"role": "user", "content": "Tell me the current status."},
-                    }),
-                    json.dumps({
-                        "type": "assistant",
-                        "message": {
-                            "role": "assistant",
-                            "content": [{
-                                "type": "tool_use",
-                                "name": "Skill",
-                                "input": {"skill": "verification-before-completion"},
-                            }],
-                        },
-                    }),
-                    json.dumps({
-                        "type": "assistant",
-                        "message": {
-                            "role": "assistant",
-                            "content": [{
-                                "type": "text",
-                                "text": "Work complete.\n[completion-check]\n- verification-before-completion: done\n- skill-call: verification-before-completion (this turn)",
-                            }],
-                        },
-                    }),
-                ])
-                + "\n",
-                encoding="utf-8",
-            )
-            result = _run_reviewed_stop_command(
-                install_hooks.STOP_HOOK_COMMAND,
-                input_text=json.dumps({"transcript_path": str(transcript)}),
-            )
-
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        payload = json.loads(result.stdout)
-        assert_stop_observation(self, payload, issue='claim-evidence-map', repair_target='completion_metadata')
-
-    def test_claude_stop_hook_validates_only_final_response(self):
-        # AskUserQuestion answers and tool results arrive as tool_result rows, not prompt rows that open a turn, and do not reset the turn boundary. Validate only the final response in the span; earlier completion-checks cannot establish its closure.
-        with tempfile.TemporaryDirectory() as temp_dir:
-            transcript = Path(temp_dir) / "transcript.jsonl"
-            transcript.write_text(
-                "\n".join([
-                    json.dumps({"type": "user", "message": {"role": "user", "content": "Do it."}}),
-                    json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
-                        {"type": "tool_use", "name": "Skill",
-                         "input": {"skill": "verification-before-completion"}}]}}),
-                    # earlier response carries an INVALID completion-check (a claim without evidence)
-                    json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
-                        {"type": "text", "text": (
-                            "[completion-check]\n"
-                            "- acceptance-criteria:\n"
-                            "  - c1: stale [source: system-doc]\n"
-                            "- claim-evidence-map:\n"
-                            "  - claim: stale\n"
-                            "    criterion: c1\n"
-                            "    verdict: pass\n"
-                            "- unverified:\n"
-                            "  - none")}]}}),
-                    # An AskUserQuestion answer returns as a tool_result row of type user, not a prompt row that opens a turn.
-                    json.dumps({"type": "user", "message": {"role": "user", "content": [
-                        {"type": "tool_result", "tool_use_id": "abc", "content": "option A"}]}}),
-                    # FINAL response: a fully valid completion-check
-                    json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
-                        {"type": "text", "text": (
-                            "[completion-check]\n"
-                            "- acceptance-criteria:\n"
-                            "  - crit-a: aligned [source: system-doc]\n"
-                            "- claim-evidence-map:\n"
-                            "  - claim: did the thing\n"
-                            "    criterion: crit-a\n"
-                            "    evidence: ran cmd 3/3 OK\n"
-                            "    verdict: pass\n"
-                            "- unverified:\n"
-                            "  - none\n"
-                            "- evidence: ran cmd")}]}}),
-                ]) + "\n",
-                encoding="utf-8",
-            )
-            result = _run_reviewed_stop_command(
-                install_hooks.STOP_HOOK_COMMAND,
-                input_text=json.dumps({"transcript_path": str(transcript)}),
-            )
-
+    def test_claude_stop_matches_the_supplied_answer_to_its_review(self):
+        result = _run_reviewed_stop_command(install_hooks.STOP_HOOK_COMMAND,
+            input_text=json.dumps({"last_assistant_message": WITHOUT_SELF_REPORT}))
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         payload = json.loads(result.stdout)
         assert_stop_observation(self, payload)
-
-    def test_claude_stop_hook_allows_explanatory_final_response_without_completion_check(self):
-        # An authenticated explanatory response remains distinct from a completion submission.
-        with tempfile.TemporaryDirectory() as temp_dir:
-            transcript = Path(temp_dir) / "transcript.jsonl"
-            transcript.write_text(
-                "\n".join([
-                    json.dumps({"type": "user", "message": {"role": "user", "content": "Explain both options."}}),
-                    json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
-                        {"type": "text", "text": "Here are the two options. The first is gate wiring, and the second is install safety. Choose the direction."}]}}),
-                ]) + "\n",
-                encoding="utf-8",
-            )
-            result = _run_reviewed_stop_command(
-                install_hooks.STOP_HOOK_COMMAND,
-                input_text=json.dumps({"transcript_path": str(transcript)}),
-            )
-
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        payload = json.loads(result.stdout)
-        assert_stop_observation(self, payload)
+        self.assertTrue(payload['stop_notice']['response_reference'])
 
     def test_claude_stop_passes_closure_prose_without_a_control_block(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            transcript = Path(temp_dir) / "transcript.jsonl"
-            transcript.write_text(
-                "\n".join([
-                    json.dumps({"type": "user", "message": {"role": "user", "content": "Fix it."}}),
-                    json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
-                        {"type": "text", "text": "The requested change is complete and tests pass."}]}}),
-                ]) + "\n",
-                encoding="utf-8",
-            )
-            result = _run_reviewed_stop_command(
-                install_hooks.STOP_HOOK_COMMAND,
-                input_text=json.dumps({"transcript_path": str(transcript)}),
-                record_review=False,
-            )
-
+        result = _run_reviewed_stop_command(install_hooks.STOP_HOOK_COMMAND,
+            input_text=json.dumps({"last_assistant_message": "The requested change is complete and tests pass."}),
+            record_review=False)
         self.assertEqual(result.returncode, 0, msg=result.stderr)
-        payload = json.loads(result.stdout)
-        assert_stop_observation(self, payload)
+        assert_stop_observation(self, json.loads(result.stdout))
 
     def test_internal_instruction_lines_are_english_only(self):
         for command in (
@@ -4313,22 +4058,6 @@ class TestForegroundHookPayloads(TempHomeTestCase):
         self.assertTrue(result.stdout)
         self.assertNotIn(result.stdout.lstrip()[:1], ("[", "{"))
 
-    def test_claude_stop_hook_emits_valid_json(self):
-        # With no response body, Stop has no assessment and returns only the host envelope.
-        result = _run_hook_command(install_hooks.STOP_HOOK_COMMAND)
-        self.assertEqual(result.returncode, 0)
-        payload = json.loads(result.stdout)
-        self.assertEqual(payload["continue"], True)
-        self.assertNotIn("decision", payload)
-
-    def test_codex_stop_hook_emits_valid_json(self):
-        result = _run_hook_command(install_hooks.STOP_HOOK_COMMAND_CODEX)
-        self.assertEqual(result.returncode, 0)
-        payload = json.loads(result.stdout)
-        self.assertEqual(payload["continue"], True)
-        self.assertNotIn("decision", payload)
-        self.assertNotIn("systemMessage", payload)
-
     def test_codex_wrapped_stop_hook_preserves_bare_continue_json_under_minimal_visibility(self):
         env = os.environ.copy()
         env["HOME"] = str(self.fake_home)
@@ -4507,22 +4236,6 @@ class TestForegroundHookPayloads(TempHomeTestCase):
             self.assertIn("~/.ghost-alice/pending-merges/claude/manifest.json", result.stdout)
             self.assertIn("re-check it before changing an installed skill.", result.stdout)
             self.assertNotIn("Internal instruction:", result.stdout)
-
-    def test_claude_stop_hook_runs_under_cmd_exe(self):
-        result = _run_hook_command_via_cmd(install_hooks.STOP_HOOK_COMMAND)
-        self.assertEqual(result.returncode, 0)
-        payload = json.loads(result.stdout)
-        self.assertEqual(payload["continue"], True)
-        self.assertNotIn("decision", payload)
-        self.assertNotIn("systemMessage", payload)
-
-    def test_codex_stop_hook_runs_under_cmd_exe(self):
-        result = _run_hook_command_via_cmd(install_hooks.STOP_HOOK_COMMAND_CODEX)
-        self.assertEqual(result.returncode, 0)
-        payload = json.loads(result.stdout)
-        self.assertEqual(payload["continue"], True)
-        self.assertNotIn("decision", payload)
-        self.assertNotIn("systemMessage", payload)
 
     def test_claude_io_trace_hook_does_not_depend_on_bare_bash(self):
         command = install_hooks._entry_command(

@@ -1,4 +1,4 @@
-"""Native transcript boundaries shared by intake and completion consumers.
+"""Native transcript boundaries for input attribution and conversation lookup.
 
 Dependencies: Python standard library. Core code classifies rows by the host's
 delivery and origin markers, which do not prove a human sender.
@@ -12,9 +12,8 @@ import os
 from pathlib import Path
 
 import install_destination
-from hook_definitions import SUPPORTED_PLATFORMS
 from source_reference import matches_input, text_digest
-from text_lines import committed_length, committed_lines, committed_records
+from text_lines import committed_length
 
 # Host entrypoints whose SDK-started turns Core reads as non-human context.
 SDK_ENTRYPOINTS = frozenset({'sdk-cli', 'claude-desktop'})
@@ -81,19 +80,6 @@ def codex_input_text(item):
 
 
 
-def codex_current_turn(rows):
-    """Return the latest turn_context's index and nonempty turn ID, or None when unavailable."""
-    for index in range(len(rows) - 1, -1, -1):
-        row = rows[index]
-        if not isinstance(row, dict) or row.get('type') != 'turn_context':
-            continue
-        payload = row.get('payload')
-        turn = payload.get('turn_id') if isinstance(payload, dict) else None
-        return (index, turn) if isinstance(turn, str) and turn else None
-    return None
-
-
-
 def correlate_prompt_index(native, wire, input_record):
     """Map one native prompt to wire order; later prompts cannot impersonate that input.
 
@@ -137,24 +123,6 @@ def codex_transcript_path(platform_dir, session_id, *, model_provider=None):
     except (OSError, ValueError):
         return None
     return str(path.resolve())
-
-def read_entries(path_value, session=None):
-    if not isinstance(path_value, str) or not Path(path_value).is_absolute():
-        return []
-    try:
-        lines = committed_lines(Path(path_value).read_text(encoding='utf-8', errors='replace')).values()
-    except OSError:
-        return []
-    entries = []
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(row, dict) and (session is None or row.get('sessionId') == session):
-            entries.append(row)
-    return entries
-
 
 def _peer_hand_back(origin):
     return (isinstance(origin, dict) and origin.get('kind') == 'peer' and origin.get('handback') is True
@@ -226,152 +194,6 @@ def is_queued_human_prompt(entry):
 def is_prompt_row(entry):
     """Start a turn at a user-role prompt row or a queued prompt carrying the host's human-origin marker."""
     return is_user_role_prompt(entry) or is_queued_human_prompt(entry)
-
-
-def assistant_text_this_turn(entries):
-    """Select the last Claude assistant message after the latest turn-starting prompt row."""
-    start = next((i for i in range(len(entries) - 1, -1, -1)
-                  if is_prompt_row(entries[i])), -1)
-    for entry in reversed(entries[start + 1:]):
-        message = entry.get('message')
-        if not isinstance(message, dict) or message.get('role') != 'assistant':
-            continue
-        content = message.get('content')
-        items = content if isinstance(content, list) else [content]
-        return '\n'.join(item if isinstance(item, str) else item['text']
-            for item in items if isinstance(item, str) or (isinstance(item, dict)
-                and item.get('type') == 'text' and isinstance(item.get('text'), str)))
-    return ''
-
-
-def stop_response_text(hook_payload):
-    """Select one native Stop body for both Core and its completion consumer.
-
-    Inline event text outranks a transcript that can lag behind that event.
-    Transcript fallback retains native session and turn boundaries.
-    """
-    data = hook_payload if isinstance(hook_payload, dict) else {}
-    for key in ('last_assistant_message', 'lastAssistantMessage', 'prompt_response', 'promptResponse'):
-        value = data.get(key)
-        if isinstance(value, str) and value.strip():
-            return value
-    entries = read_entries(data.get('transcript_path') or data.get('transcriptPath'))
-    session = data.get('session_id') or data.get('sessionId')
-    if not isinstance(session, str) or not session:
-        return ''
-    try:
-        owner = codex_session_owner(entries)
-    except ValueError:
-        return ''
-    if owner is not None:
-        turn = data.get('turn_id')
-        current = codex_current_turn(entries)
-        if owner != session or current is None or current[1] != turn:
-            return ''
-        for row in reversed(entries[current[0] + 1:]):
-            body = row.get('payload', {})
-            if row.get('type') != 'response_item' or not isinstance(body, dict):
-                continue
-            if body.get('type') == 'message' and body.get('role') == 'user':
-                return ''
-            if body.get('type') != 'message' or body.get('role') != 'assistant':
-                continue
-            metadata = body.get('internal_chat_message_metadata_passthrough', {})
-            if not isinstance(metadata, dict) or metadata.get('turn_id') != turn:
-                return ''
-            return '\n'.join(part['text'] for part in body.get('content', [])
-                if isinstance(part, dict) and part.get('type') == 'output_text'
-                and isinstance(part.get('text'), str))
-        return ''
-    return assistant_text_this_turn([row for row in entries
-        if row.get('sessionId') == session and not row.get('isSidechain')])
-
-
-def native_tool_activity(platform, session_id, hook_payload, *, input_observation=None):
-    """Observe calls after the turn's latest prompt row; unavailable evidence is not absence.
-
-    This establishes native activity only. It neither judges the response's
-    meaning nor substitutes for the current Core route or authenticated review.
-    """
-    def result(status, reason):
-        return dict(status=status, reason=reason)
-
-    data = hook_payload if isinstance(hook_payload, dict) else {}
-    if (platform not in SUPPORTED_PLATFORMS or not isinstance(session_id, str) or not session_id
-            or (data.get('session_id') or data.get('sessionId')) != session_id):
-        return result('unavailable', 'native-owner-mismatch')
-    path = data.get('transcript_path') or data.get('transcriptPath')
-    if not isinstance(path, str) or not Path(path).is_absolute():
-        return result('unavailable', 'native-transcript-path-missing')
-    try:
-        rows = list(committed_records(Path(path).read_bytes()).values())
-    except (OSError, ValueError, UnicodeError):
-        return result('unavailable', 'native-transcript-unreadable')
-    if not rows or any(not isinstance(row, dict) for row in rows):
-        return result('unavailable', 'native-transcript-invalid')
-    if platform == 'codex':
-        try:
-            owner = codex_session_owner(rows)
-        except ValueError:
-            owner = None
-        if owner != session_id:
-            return result('unavailable', 'native-transcript-owner-mismatch')
-        turn_id = data.get('turn_id')
-        current = codex_current_turn(rows)
-        if current is None or current[1] != turn_id:
-            return result('unavailable', 'native-turn-unavailable')
-        # A Codex turn can contain several messages under the user role. Core code
-        # locates the latest one in the current turn by the content kind `user.text`
-        # that Codex writes on a message; the ledger observation binds its content
-        # to the current input that Core code recorded, independently of tool or hook message wording.
-        user_text_message = None
-        for index, row in enumerate(rows):
-            payload = row.get('payload')
-            if row.get('type') != 'response_item' or not is_codex_user_message(payload):
-                continue
-            metadata = payload.get('internal_chat_message_metadata_passthrough')
-            if (isinstance(metadata, dict) and metadata.get('turn_id') == turn_id
-                    and isinstance(metadata.get('content_item_kinds'), list)
-                    and 'user.text' in metadata['content_item_kinds']):
-                user_text_message = (index, payload)
-        if user_text_message is None:
-            return result('unavailable', 'native-user-boundary-unavailable')
-        text = codex_input_text(user_text_message[1])
-        if text is None:
-            return result('unavailable', 'native-user-text-unavailable')
-        if not matches_input(text, input_observation):
-            return result('unavailable', 'native-input-observation-mismatch')
-        active_turn = turn_id
-        for row in rows[user_text_message[0] + 1:]:
-            payload = row.get('payload')
-            if not isinstance(payload, dict):
-                continue
-            if row.get('type') == 'turn_context':
-                active_turn = payload.get('turn_id')
-            if (row.get('type') != 'response_item'
-                    or payload.get('type') not in {'custom_tool_call', 'function_call'}):
-                continue
-            metadata = payload.get('internal_chat_message_metadata_passthrough')
-            event_turn = metadata.get('turn_id') if isinstance(metadata, dict) else None
-            if event_turn == turn_id:
-                return result('observed', 'current-input-tool-call')
-            if active_turn == turn_id and event_turn is None:
-                return result('unavailable', 'native-tool-turn-unavailable')
-        return result('absent', 'current-input-has-no-tool-call')
-    owned = [row for row in rows if row.get('sessionId') == session_id and not row.get('isSidechain')]
-    for index in range(len(owned) - 1, -1, -1):
-        if is_prompt_row(owned[index]):
-            for row in owned[index + 1:]:
-                message = row.get('message')
-                if (row.get('type') != 'assistant' or not isinstance(message, dict)
-                        or message.get('role') != 'assistant'):
-                    continue
-                content = message.get('content')
-                if isinstance(content, list) and any(isinstance(item, dict)
-                        and item.get('type') == 'tool_use' for item in content):
-                    return result('observed', 'current-turn-tool-call')
-            return result('absent', 'current-turn-has-no-tool-call')
-    return result('unavailable', 'native-user-boundary-unavailable')
 
 
 # Bytes before a stored position that a later read compares with the file, so a replaced

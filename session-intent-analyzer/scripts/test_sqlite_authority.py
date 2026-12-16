@@ -66,7 +66,8 @@ class SQLiteAuthorityTests(unittest.TestCase):
             db.execute("INSERT INTO core_response_context_uses VALUES ('use', 'codex', 'native', 'original use')")
             db.execute("INSERT INTO core_response_use_judgments VALUES ('old-judgment', 'codex', 'native', 'use', 'original judgment')")
             db.execute("INSERT INTO core_response_use_current VALUES ('codex', 'native', 'use', 'old-judgment')")
-            db.execute("INSERT INTO core_completion_candidates VALUES ('candidate', 'key', 'original proof')")
+            db.execute("INSERT INTO core_completion_candidates VALUES ('candidate', 'key', ?)",
+                       (json.dumps(dict(input_event_id='original', intent_root=str(source))),))
             db.execute('CREATE TABLE unknown_history (body BLOB)')
             db.executemany('INSERT INTO unknown_history VALUES (?)', [(b'original\x00',)] * 2)
         self.assertTrue(ledger._shared_module('session_check_cache').record_delivery(
