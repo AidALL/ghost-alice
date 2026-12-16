@@ -1,6 +1,5 @@
 import json
 import os
-import shutil
 import sys
 import tempfile
 import unittest
@@ -275,12 +274,12 @@ class SkillGateContractTest(unittest.TestCase):
                 self._write_file(root, relative + "/running-test/AGENTS.md", legacy_name)
                 scandir = os.scandir
 
-                def cleanup_before_descent(path):
+                def move_before_descent(path):
                     if not isinstance(path, int) and Path(path) == excluded:
-                        shutil.rmtree(excluded)
+                        excluded.rename(root / "moved-before-descent")
                     return scandir(path)
 
-                with mock.patch.object(os, "scandir", side_effect=cleanup_before_descent):
+                with mock.patch.object(os, "scandir", side_effect=move_before_descent):
                     issues = run_contract_checks(root)
                 legacy_issues = [issue for issue in issues if "legacy tool checkpoint name" in issue.message]
                 self.assertEqual([issue.path.replace("\\", "/") for issue in legacy_issues],
@@ -295,14 +294,16 @@ class SkillGateContractTest(unittest.TestCase):
             self._write_file(root, ".claude/commands/retained.md", "action" + "-gate")
             scandir = os.scandir
 
-            def cleanup_before_descent(path):
+            def move_before_descent(path):
                 if not isinstance(path, int) and Path(path) == retained:
-                    shutil.rmtree(retained)
+                    # Removing a tree can call the patched scandir again on Windows.
+                    retained.rename(root / "moved-before-descent")
                 return scandir(path)
 
-            with mock.patch.object(os, "scandir", side_effect=cleanup_before_descent):
-                with self.assertRaises(FileNotFoundError):
+            with mock.patch.object(os, "scandir", side_effect=move_before_descent):
+                with self.assertRaises(FileNotFoundError) as missing:
                     run_contract_checks(root)
+            self.assertEqual(Path(missing.exception.filename), retained)
 
     def test_pending_merge_hard_block_wording_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

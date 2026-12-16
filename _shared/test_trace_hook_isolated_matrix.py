@@ -36,6 +36,19 @@ def prompt(text="Synthetic matrix request.", **extra):
     return dict(user_role_row(text), **extra)
 
 
+def installed_hook_invocation(command):
+    """Pass the installer's command string intact to the platform shell."""
+    if os.name == "nt":
+        cmd = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
+        # /d disables AutoRun. /s strips just the outer quotes around the command.
+        return f'"{cmd}" /d /s /c "{command}"'
+    return ["/bin/sh", "-c", command]
+
+
+def read_hook_rows(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
 def valid_text(*, verdict="pass"):
     criteria = "- acceptance-criteria:\n  - calculation: recompute time [source: user-said]\n"
     reference = "    criterion: calculation\n"
@@ -91,7 +104,6 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
         cls.ledger = cls.source / "session-intent-analyzer" / "scripts" / "session_intent_ledger.py"
         cls.ledger_root = cls.source / ".tmp" / "session-intent"
         cls.node = shutil.which("node") or shutil.which("node.exe")
-        cls.shell = shutil.which("sh") if os.name != "nt" else None
 
     def setUp(self):
         self.case = tempfile.TemporaryDirectory(prefix="trace-hook-matrix-home-")
@@ -216,8 +228,8 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
 
     @contextlib.contextmanager
     def installed(self, platform, profile):
-        if not self.node or not self.shell:
-            self.skipTest("Installed command matrix needs existing Node and a native POSIX shell; no runtime is installed.")
+        if not self.node:
+            self.skipTest("Installing the test hooks requires Node.js.")
         home = self.home / f"installed-{platform}-{profile}"
         for name in (".claude", ".codex"):
             (home / name).mkdir(parents=True, exist_ok=True)
@@ -239,11 +251,11 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
         commands = [hook["command"] for group in hooks[event] for hook in group["hooks"]
                     if f"[hook-runner:{hook_id}]" in hook.get("command", "")]
         self.assertEqual(len(commands), 1, msg=(event, hook_id))
-        return self.run_process([self.shell, "-c", commands[0]], payload, env=env)
+        return self.run_process(installed_hook_invocation(commands[0]), payload, env=env)
 
     def strict_rows(self, home, platform, session):
         path = home / ".ghost-alice" / "session-logs" / platform / session / "strict-hook-output.jsonl"
-        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        return read_hook_rows(path)
 
     def assert_audit_surface(self, result, profile):
         # Wrapper projection is separate from the silent
@@ -447,7 +459,7 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
                     self.assertEqual(row["observed_duration_source"], "hook-runner")
                     self.assertIn("stdout", row)
                     self.assertIn("surface_item", row)
-                audit = [json.loads(line) for line in (home / ".ghost-alice/io-trace.jsonl").read_text().splitlines()]
+                audit = read_hook_rows(home / ".ghost-alice/io-trace.jsonl")
                 self.assertEqual(len(audit), 1 + len(failure_events))
                 self.assertEqual(audit[-1]["path"], "/synthetic/result.txt")
                 self.assertEqual(audit[-1]["platform"], platform)
@@ -559,7 +571,7 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
                                    "tool_name": tool, "tool_input": tool_input}
                         self.assert_audit_surface(self.installed_hook(hooks, "PostToolUse", "io-trace", payload, env), profile)
                 rows = self.strict_rows(home, platform, session)
-                audit = [json.loads(line) for line in (home / ".ghost-alice/io-trace.jsonl").read_text().splitlines()]
+                audit = read_hook_rows(home / ".ghost-alice/io-trace.jsonl")
                 self.assertEqual(len(rows), len(forms))
                 self.assertEqual(len(audit), len(forms))
                 self.assertEqual([row["tool"] for row in audit], [form[0] for form in forms])

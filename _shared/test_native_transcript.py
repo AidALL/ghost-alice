@@ -12,6 +12,7 @@ import claude_context_adapter
 import native_transcript
 from native_transcript import assistant_text_this_turn, native_input_actor, stop_response_text
 from source_reference import text_digest
+from symlink_testing import fixture_symlink
 from text_lines import committed_length
 
 
@@ -244,11 +245,14 @@ class AppendBoundaryTests(unittest.TestCase):
 
     def test_capture_keeps_only_complete_bytes_in_short_or_unfinished_files(self):
         link = self.path.with_name('link.jsonl')
-        link.symlink_to(self.path)
-        for raw in (b'', b'first\nnext', b'first\n' + b'x' * 65535, b'x' * 70000):
-            with self.subTest(length=len(raw)):
-                self.path.write_bytes(raw)
-                self.assertEqual(native_transcript.capture_append_boundary(str(link)), self.expected(raw))
+        for path in (self.path, link):
+            with self.subTest(path=path.name):
+                if path == link:
+                    fixture_symlink(link, self.path)
+                for raw in (b'', b'first\nnext', b'first\n' + b'x' * 65535, b'x' * 70000):
+                    with self.subTest(length=len(raw)):
+                        self.path.write_bytes(raw)
+                        self.assertEqual(native_transcript.capture_append_boundary(str(path)), self.expected(raw))
 
     def test_capture_distinguishes_a_missing_file_from_a_read_failure(self):
         self.assertEqual(native_transcript.capture_append_boundary(str(self.path)), self.expected(b''))
@@ -300,12 +304,15 @@ class CursorReadTests(unittest.TestCase):
         key = native_transcript.cursor_key(str(self.path))
         self.assertEqual(key, str(self.path))
         link = self.folder / 'link.jsonl'
-        link.symlink_to(self.path)
-        self.assertEqual(native_transcript.cursor_key(str(link)), key)
-        self.path.unlink()
-        self.path.write_bytes(b'{"replaced":true}\n')
-        self.assertEqual(native_transcript.cursor_key(str(self.path)), key)
-        self.assertEqual(claude_context_adapter.TranscriptSnapshot(b'').cursor_key(str(link)), key)
+        for path in (self.path, link):
+            with self.subTest(path=path.name):
+                if path == link:
+                    fixture_symlink(link, self.path)
+                self.assertEqual(native_transcript.cursor_key(str(path)), key)
+                self.path.unlink()
+                self.path.write_bytes(b'{"replaced":true}\n')
+                self.assertEqual(native_transcript.cursor_key(str(self.path)), key)
+                self.assertEqual(claude_context_adapter.TranscriptSnapshot(b'').cursor_key(str(path)), key)
 
     def test_cursor_tail_covers_at_most_the_last_4096_bytes(self):
         short, long = b'row\n', b'x' * 5000 + b'\n'

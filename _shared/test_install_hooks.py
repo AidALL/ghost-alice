@@ -48,6 +48,7 @@ import install_hooks
 import install_destination
 from installer_testing import destination_fixture, installer_env
 from stop_hook_testing import assert_stop_observation, review_format_fixture
+from symlink_testing import fixture_symlink
 
 
 def setUpModule():
@@ -1048,7 +1049,7 @@ class TestObservedInstallation(TempHomeTestCase):
         from installer import transaction
         path = install_hooks.PLATFORMS['codex']['hook_file']()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.symlink_to(path.with_name('missing-hooks.json'))
+        fixture_symlink(path, path.with_name('missing-hooks.json'))
         with self.assertRaises(FileNotFoundError):
             install_hooks.installed_hook_ledger_roots('codex')
         observed = transaction.installed_ledger_locations()
@@ -1136,7 +1137,7 @@ class TestObservedInstallation(TempHomeTestCase):
         path.mkdir()
         with self.assertRaises(OSError) as caught:
             install_hooks.installed_hook_ledger_roots("codex")
-        self.assertIn(str(path), str(caught.exception))
+        self.assertEqual(caught.exception.filename, str(path))
         self.assertEqual(install_hooks.observed_installation("codex", strict=False), {})
 
     def test_bad_config_does_not_hide_actual_fixed_or_nonfixed_hooks(self):
@@ -1378,12 +1379,12 @@ class TestInstallHook(TempHomeTestCase):
                 for event in set(before['hooks']) - {'UserPromptSubmit'}:
                     self.assertEqual(after['hooks'][event], before['hooks'][event])
                 commands = [hook['command'] for row in after['hooks']['UserPromptSubmit'] for hook in row['hooks']]
-                self.assertEqual(sum(install_hooks.SESSION_INTENT_MARKER in command for command in commands), 1)
+                intake_commands = [command for command in commands if install_hooks.SESSION_INTENT_MARKER in command]
+                self.assertEqual(len(intake_commands), 1)
                 self.assertFalse(any(install_hooks.HOOK_MARKER in command for command in commands))
-                for command in commands:
-                    decoded = _visible_and_runner_payload_text(command)
-                    if 'session_intent_analyzer_hook.py' in decoded:
-                        self.assertIn(str(owned / 'exact-ledger'), decoded)
+                options = install_hooks._managed_session_intent_options(intake_commands[0])
+                self.assertIsNotNone(options)
+                self.assertEqual(Path(options['--root']), Path(destination.ledger_root))
 
     """Install behavior tests."""
 

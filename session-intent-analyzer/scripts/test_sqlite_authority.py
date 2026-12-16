@@ -19,6 +19,7 @@ from test_session_intent_ledger import create_earlier_release_database
 spec = importlib.util.spec_from_file_location("sqlite_ledger_under_test", Path(__file__).with_name("session_intent_ledger.py"))
 ledger = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ledger)
+fixture_symlink = ledger._shared_module('symlink_testing').fixture_symlink
 
 
 class SQLiteAuthorityTests(unittest.TestCase):
@@ -44,12 +45,13 @@ class SQLiteAuthorityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ledger.verify_moved_source(source, current)
 
-    def moved_source_fixture(self, name):
+    def moved_source_fixture(self, name, *, with_link=False):
         source, current = (self.root / name / part for part in ('A', 'B'))
         ledger.record_turn(root=source, platform='codex', session_id='native', raw_input='original input')
         ledger.write_current_session_pointer(source, 'codex', 'native')
         (source / 'original.txt').write_bytes(b'original companion\x00')
-        (source / 'original-link').symlink_to('original.txt')
+        if with_link:
+            fixture_symlink(source / 'original-link', 'original.txt')
         with ledger.storage_transaction(source) as db:
             ledger._shared_module('context_lifecycle')._schema(db)
             uses = ledger._shared_module('response_context_use')
@@ -71,7 +73,16 @@ class SQLiteAuthorityTests(unittest.TestCase):
         return source, current
 
     def test_moved_source_verification_preserves_originals_while_current_heads_advance(self):
-        source, current = self.moved_source_fixture('continued')
+        self.check_moved_source_after_new_records(with_link=False)
+
+    def test_moved_source_verification_preserves_links_while_current_heads_advance(self):
+        self.check_moved_source_after_new_records(with_link=True)
+
+    def check_moved_source_after_new_records(self, *, with_link):
+        source, current = self.moved_source_fixture('continued', with_link=with_link)
+        if with_link:
+            for root in (source, current):
+                self.assertEqual(os.readlink(root / 'original-link'), 'original.txt')
         ledger.record_turn(root=current, platform='codex', session_id='native', raw_input='later input')
         ledger.record_turn(root=current, platform='codex', session_id='other', raw_input='another session')
         ledger.write_current_session_pointer(current, 'codex', 'other')
@@ -95,7 +106,7 @@ class SQLiteAuthorityTests(unittest.TestCase):
                      'duplicate-row', 'companion', 'nested-pointer', 'link', 'cache-audit',
                      'missing-head-original', 'unknown-head-schema', 'storage-type', 'foreign-context-head'):
             with self.subTest(case=case):
-                source, current = self.moved_source_fixture(case)
+                source, current = self.moved_source_fixture(case, with_link=case == 'link')
                 if case == 'source-only-session':
                     ledger.record_turn(root=source, platform='codex', session_id='only-a', raw_input='not copied')
                 elif case == 'companion':
@@ -109,18 +120,18 @@ class SQLiteAuthorityTests(unittest.TestCase):
                     (current / 'original-link').unlink()
                     (current / 'original-link').symlink_to('elsewhere')
                 elif case == 'cache-audit':
-                    with sqlite3.connect(current / 'session-checks.sqlite3') as db:
+                    with closing(sqlite3.connect(current / 'session-checks.sqlite3')) as db, db:
                         db.execute('DELETE FROM check_events')
                 elif case == 'storage-type':
                     for root in (source, current):
-                        with sqlite3.connect(root / 'ghost-state.sqlite3') as db:
+                        with closing(sqlite3.connect(root / 'ghost-state.sqlite3')) as db, db:
                             db.execute('UPDATE unknown_history SET body=?', (1,))
-                    with sqlite3.connect(current / 'ghost-state.sqlite3') as db:
+                    with closing(sqlite3.connect(current / 'ghost-state.sqlite3')) as db, db:
                         db.execute('UPDATE unknown_history SET body=? WHERE rowid=1', (1.0,))
                         self.assertEqual(db.execute('SELECT typeof(body) FROM unknown_history ORDER BY rowid').fetchall(),
                                          [('real',), ('integer',)])
                 else:
-                    with sqlite3.connect(current / 'ghost-state.sqlite3') as db:
+                    with closing(sqlite3.connect(current / 'ghost-state.sqlite3')) as db, db:
                         if case == 'event':
                             db.execute('DELETE FROM intent_events')
                         elif case == 'same-revision-state':
@@ -370,7 +381,7 @@ class SQLiteAuthorityTests(unittest.TestCase):
                     if case == 'symlink':
                         target = root.parent / (root.name + '-pointer.json')
                         target.write_text(json.dumps(data))
-                        path.symlink_to(target)
+                        fixture_symlink(path, target)
                     else:
                         path.write_text(json.dumps(data))
                 before = [ledger._snapshot_files(root) for root in (source, existing)]
@@ -419,11 +430,18 @@ class SQLiteAuthorityTests(unittest.TestCase):
         self.assertEqual((staged / 'original.txt').read_text(), 'original companion')
 
     def test_snapshot_returns_baseline_before_final_input_validation(self):
+        self.check_snapshot_baseline(with_link=False)
+
+    def test_snapshot_returns_baseline_with_a_relocated_link(self):
+        self.check_snapshot_baseline(with_link=True)
+
+    def check_snapshot_baseline(self, *, with_link):
         source, existing, staged = ((self.root / name).resolve() for name in ('A', 'B', 'stage'))
         ledger.record_turn(root=source, platform='codex', session_id='native', raw_input='original input')
         companion = source / 'original.txt'
         companion.write_text('original companion')
-        (source / 'original-link').symlink_to(companion)
+        if with_link:
+            fixture_symlink(source / 'original-link', companion)
         # Stabilize SQLite's read sidecars before describing the original physical state.
         ledger._snapshot_files(source)
         expected = ledger._shared_module('content_digest').state(source, include_generated=True)
@@ -440,7 +458,8 @@ class SQLiteAuthorityTests(unittest.TestCase):
         self.assertEqual(baselines, (expected, None))
         self.assertEqual(companion.read_text(), 'later source content')
         self.assertEqual((staged / 'original.txt').read_text(), 'original companion')
-        self.assertEqual(os.readlink(staged / 'original-link'), 'original.txt')
+        if with_link:
+            self.assertEqual(os.readlink(staged / 'original-link'), 'original.txt')
 
     def test_snapshot_returns_existing_baseline_before_final_input_validation(self):
         source, existing, staged = ((self.root / name).resolve() for name in ('A', 'B', 'stage'))
@@ -467,7 +486,7 @@ class SQLiteAuthorityTests(unittest.TestCase):
         source, existing, staged = self.root / 'A', self.root / 'B', self.root / 'stage'
         (source / 'target').mkdir(parents=True)
         (source / 'target/original.txt').write_text('original')
-        (source / 'nested').symlink_to(source / 'target', target_is_directory=True)
+        fixture_symlink(source / 'nested', source / 'target', target_is_directory=True)
         (existing / 'nested').mkdir(parents=True)
         (existing / 'nested/new.txt').write_text('from B')
         before = [ledger._snapshot_files(path) for path in (source, existing)]
@@ -483,7 +502,7 @@ class SQLiteAuthorityTests(unittest.TestCase):
         with ledger.storage_transaction(source) as db:
             db.execute('CREATE TABLE retained_originals (body BLOB)')
             db.execute('INSERT INTO retained_originals VALUES (?)', (b'original body\x00',))
-        with sqlite3.connect(source / 'session-checks.sqlite3') as db:
+        with closing(sqlite3.connect(source / 'session-checks.sqlite3')) as db, db:
             db.execute('CREATE TABLE checks (stamp TEXT)')
             db.execute("INSERT INTO checks VALUES ('original receipt stamp')")
         state = ledger.default_state('claude', 'native-b')
@@ -500,10 +519,10 @@ class SQLiteAuthorityTests(unittest.TestCase):
         self.assertEqual(ledger.read_session_state(root=staged, platform='claude', session_id='native-b'), state)
         self.assertEqual(ledger.session_paths(staged, 'claude', 'native-b')['state'].read_bytes(), raw)
         self.assertEqual(paths['state'].read_bytes(), raw)
-        with sqlite3.connect(staged / 'ghost-state.sqlite3') as db:
+        with closing(sqlite3.connect(staged / 'ghost-state.sqlite3')) as db:
             self.assertEqual(db.execute('SELECT body FROM retained_originals').fetchone()[0], b'original body\x00')
             self.assertEqual(db.execute('SELECT count(*) FROM legacy_migrations').fetchone()[0], 1)
-        with sqlite3.connect(staged / 'session-checks.sqlite3') as db:
+        with closing(sqlite3.connect(staged / 'session-checks.sqlite3')) as db:
             self.assertEqual(db.execute('SELECT stamp FROM checks').fetchone()[0], 'original receipt stamp')
 
     def test_migration_snapshot_deduplicates_identical_databases_but_never_merges_distinct_ones(self):

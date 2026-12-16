@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
 import shutil
@@ -22,7 +23,7 @@ import response_route
 def create_v1_database(root):
     """Use the deployed DB format for fixtures that directly edit legacy JSON projections."""
     root.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(ledger.storage_database_path(root)) as connection:
+    with closing(sqlite3.connect(ledger.storage_database_path(root))) as connection:
         connection.execute("PRAGMA user_version = 1")
 
 
@@ -133,12 +134,12 @@ class ResponseRouteTests(unittest.TestCase):
     def test_unversioned_database_with_existing_sessions_preserves_its_original_rows(self):
         create_v1_database(self.root)
         self.setup_owned()
-        with sqlite3.connect(ledger.storage_database_path(self.root)) as connection:
+        with closing(sqlite3.connect(ledger.storage_database_path(self.root))) as connection:
             connection.execute("PRAGMA user_version=0")
             before = list(connection.iterdump())
         with self.assertRaisesRegex(ValueError, "unversioned"):
             self.intake("later")
-        with sqlite3.connect(ledger.storage_database_path(self.root)) as connection:
+        with closing(sqlite3.connect(ledger.storage_database_path(self.root))) as connection:
             self.assertEqual(connection.execute("PRAGMA user_version").fetchone(), (0,))
             self.assertEqual(list(connection.iterdump()), before)
 

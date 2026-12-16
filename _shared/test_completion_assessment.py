@@ -264,7 +264,8 @@ class CompletionAssessmentTests(unittest.TestCase):
         # owner, candidate hash or source locator.
         relocated = root.parent / 'relocated-ledger'
         relocated.mkdir()
-        with core._read_connection(root) as old, sqlite3.connect(relocated / 'ghost-state.sqlite3') as new:
+        with (core._read_connection(root) as old,
+              closing(sqlite3.connect(relocated / 'ghost-state.sqlite3')) as new):
             old.backup(new)
         root.rename(root.with_name(root.name + '-retired'))
         self.assertEqual(source_text(refs[0], storage_root=relocated), raw.decode())
