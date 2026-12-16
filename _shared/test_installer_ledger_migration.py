@@ -105,6 +105,16 @@ class LedgerMigrationTests(unittest.TestCase):
         self.assertEqual(self.reg.state_path.read_bytes(), original)
         self.assertEqual(self.effects.calls, [])
 
+    def test_move_rejects_linked_roots_before_journal_or_gateway_changes(self):
+        for role, linked in (('source', self.a), ('destination', self.b)):
+            with self.subTest(root=linked), \
+                    mock.patch.object(transaction, 'is_link_or_reparse_point', side_effect=lambda p: p == linked), \
+                    mock.patch.object(install_transaction.Journal, 'begin') as begin:
+                with self.assertRaisesRegex(ValueError, f'unlinked {role}'):
+                    self.migrate()
+                begin.assert_not_called()
+                self.assertEqual(self.effects.service_calls(), [])
+
     def test_new_move_does_not_delete_source_changes_after_snapshot_validation(self):
         snapshot = self.ledger.snapshot_roots
         proof = self.a / 'changed-after-snapshot.txt'
@@ -164,11 +174,16 @@ class LedgerMigrationTests(unittest.TestCase):
     def test_move_preserves_a_regular_file_at_the_ledger_destination(self):
         data = b'original bytes at the fixed path'
         self.b.write_bytes(data)
-        result = self.migrate()
+        with mock.patch.object(install_transaction.Journal, 'begin', wraps=install_transaction.Journal.begin) as begin:
+            result = self.migrate()
         self.assertTrue(self.b.is_file(), result)
         self.assertEqual(self.b.read_bytes(), data)
-        self.assertEqual(result.status, 'restored', result)
         self.assertTrue(self.a.is_dir())
+        self.assertEqual(result.status, 'failed', result)
+        self.assertIn(str(self.b), result.detail)
+        self.assertEqual(self.effects.service_calls(), [])
+        self.assertTrue(self.effects.running)
+        begin.assert_not_called()
 
     def test_move_preserves_a_regular_file_created_during_the_snapshot(self):
         data = b'bytes created after enumeration'
@@ -348,6 +363,15 @@ class LedgerMigrationTests(unittest.TestCase):
         self.assertFalse(self.a.exists())
         self.assertEqual(self.ledger.read_session_state(root=self.b, platform='claude', session_id='same-session')['latest_input_digest'],
                          self.ledger.text_digest('new B input'))
+
+    def test_retired_source_is_kept_when_destination_becomes_a_reparse_point(self):
+        with mock.patch.object(install_transaction, 'cleanup_completed', return_value=()):
+            self.assertEqual(self.migrate().status, 'cleanup_failed')
+        before = {p: p.read_bytes() for p in (self.a / 'ghost-state.sqlite3', runtime_config.config_path())}
+        with mock.patch.object(transaction, 'is_link_or_reparse_point', side_effect=lambda path: path == self.b):
+            with self.assertRaisesRegex(install_transaction.InstallTransactionError, 'retired location'):
+                transaction.cleanup_retired_ledgers()
+        self.assertEqual({p: p.read_bytes() for p in before}, before)
 
     def test_changed_source_or_rebound_host_prevents_completed_journal_deletion(self):
         with mock.patch.object(install_transaction, 'cleanup_completed', return_value=()):

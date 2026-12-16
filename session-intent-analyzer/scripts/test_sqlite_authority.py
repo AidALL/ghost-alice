@@ -8,6 +8,8 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -231,20 +233,161 @@ class SQLiteAuthorityTests(unittest.TestCase):
             'absolute': str(source / 'proof.txt'),
             'alias': str(external),
             'alias-chain': str(source / 'alias'),
-            'relative': './proof.txt',
+            'relative': os.path.join('.', 'proof.txt'),
             'indirect': str(indirect),
-            'nested/internal': '../proof.txt',
+            'nested/internal': os.path.join('..', 'proof.txt'),
             'external-absolute': str(external),
-            'external-parent': 'indirect/../proof.txt',
+            'external-parent': os.path.join('indirect', '..', 'proof.txt'),
             'nested/external-relative': os.path.relpath(external, source / 'nested'),
         }
-        expected = dict(links, absolute='proof.txt', relative='proof.txt')
-        expected['alias-chain'] = 'alias'
-        expected['external-parent'] = os.path.relpath(indirect.parent / 'proof.txt', current)
-        expected['nested/external-relative'] = os.path.relpath(external, current / 'nested')
         for relative, target in links.items():
-            (source / relative).symlink_to(target)
+            fixture_symlink(source / relative, target, target_is_directory=relative == 'indirect')
+        # The OS owns the stored spelling (including the Windows substitution prefix).
+        # Compare untouched links verbatim and derive the new targets independently.
+        links = {name: os.readlink(source / name) for name in links}
+        expected = dict(links, absolute='proof.txt', relative='proof.txt')
+        expected['nested/internal'] = os.path.relpath(current / 'proof.txt', current / 'nested')
+        expected['alias-chain'] = 'alias'
+        # A relative target containing '..' can traverse a directory link or
+        # have its parent collapsed by the host. Preserve the actual file.
+        through_parent = source / 'external-parent'
+        if os.name == 'nt' and through_parent.samefile(source / 'proof.txt'):
+            expected['external-parent'] = 'proof.txt'
+        else:
+            self.assertTrue(through_parent.samefile(indirect.parent / 'proof.txt'))
+            expected['external-parent'] = os.path.relpath(indirect.parent / 'proof.txt', current)
+        expected['nested/external-relative'] = os.path.relpath(external, current / 'nested')
         return source, current, links, expected
+
+    def test_move_rejects_a_directory_reparse_point_before_descent(self):
+        source, current, stage = (self.root.resolve() / name for name in ('A', 'B', 'stage'))
+        source.mkdir()
+        current.mkdir()
+        link = source / 'outside-directory'
+        target = self.root / 'outside'
+        if os.name == 'nt':
+            target.mkdir()
+            subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(link), str(target)],
+                           capture_output=True, check=True)
+            self.assertEqual(link.lstat().st_reparse_tag, stat.IO_REPARSE_TAG_MOUNT_POINT)
+        else:
+            # Supply Windows directory metadata on POSIX, keeping the file operations real.
+            link.mkdir()
+            target = link
+            entry = mock.Mock(name='junction', path=str(link))
+            entry.name = link.name
+            entry.stat.return_value = mock.Mock(st_mode=stat.S_IFDIR, st_file_attributes=(
+                stat.FILE_ATTRIBUTE_DIRECTORY | stat.FILE_ATTRIBUTE_REPARSE_POINT))
+            fs = self.enterContext(mock.patch.object(ledger, 'os', wraps=os))
+            fs.scandir.return_value = mock.MagicMock()
+            fs.scandir.return_value.__enter__.return_value = [entry]
+        original = target / 'outside.txt'
+        original.write_bytes(b'outside')
+        with mock.patch.object(ledger._shared_module('content_digest'), 'file_digest',
+                               side_effect=AssertionError('read through junction')):
+            with self.assertRaisesRegex(ValueError, 'reparse point'):
+                ledger.snapshot_roots(source, current, stage, writers_stopped=True)
+            with self.assertRaisesRegex(ValueError, 'reparse point'):
+                ledger.relocate_moved_links(source, current)
+        self.assertFalse(stage.exists())
+        self.assertEqual(original.read_bytes(), b'outside')
+        self.assertEqual(list(current.iterdir()), [])
+
+    def test_move_rejects_linked_databases_and_sidecars_before_opening_sqlite(self):
+        source = self.root / 'A'
+        source.mkdir()
+        outside = self.root / 'outside'
+        outside.write_bytes(b'original')
+        for database in ('ghost-state.sqlite3', 'session-checks.sqlite3'):
+            for suffix in ('', '-wal', '-shm', '-journal'):
+                path = source / (database + suffix)
+                with self.subTest(path=path):
+                    fixture_symlink(path, outside)
+                    with mock.patch.object(sqlite3, 'connect', side_effect=AssertionError('opened database')):
+                        with self.assertRaisesRegex(ValueError, 'unlinked database'):
+                            ledger._snapshot_files(source)
+                    self.assertEqual(outside.read_bytes(), b'original')
+                    path.unlink()
+                    if not suffix:
+                        path.touch()
+
+    def test_only_regular_root_sidecars_are_excluded_and_nested_databases_are_companions(self):
+        source = self.root / 'A'
+        nested = source / 'nested'
+        nested.mkdir(parents=True)
+        (source / 'ghost-state.sqlite3-wal').write_bytes(b'journal')
+        for name in ('ghost-state.sqlite3', 'session-checks.sqlite3', 'ghost-state.sqlite3-wal'):
+            (nested / name).write_bytes(b'companion')
+        with mock.patch.object(sqlite3, 'connect', side_effect=AssertionError('opened companion')):
+            files = ledger._snapshot_files(source)
+        self.assertNotIn('ghost-state.sqlite3-wal', files)
+        self.assertEqual({k: v[0] for k, v in files.items() if '/' in k}, {
+            'nested/ghost-state.sqlite3': 'file', 'nested/session-checks.sqlite3': 'file',
+            'nested/ghost-state.sqlite3-wal': 'file'})
+        (source / 'session-checks.sqlite3-shm').mkdir()
+        with self.assertRaisesRegex(ValueError, 'sidecar'):
+            ledger._snapshot_files(source)
+
+    def test_migration_does_not_discover_legacy_sessions_inside_a_directory_link(self):
+        source, current, stage = (self.root / name for name in ('A', 'B', 'stage'))
+        source.mkdir()
+        outside = self.root / 'outside'
+        (outside / 'session').mkdir(parents=True)
+        invalid = outside / 'session' / 'intent-state.json'
+        invalid.write_bytes(b'not ledger data')
+        fixture_symlink(source / 'codex', outside, target_is_directory=True)
+        ledger.snapshot_roots(source, current, stage, writers_stopped=True)
+        self.assertTrue((stage / 'codex').is_symlink())
+        self.assertEqual((stage / 'codex').resolve(), outside.resolve())
+        self.assertFalse((stage / 'ghost-state.sqlite3').exists())
+        self.assertEqual(invalid.read_bytes(), b'not ledger data')
+
+    def test_migration_never_imports_a_linked_legacy_audit(self):
+        source, current, stage = (self.root / name for name in ('A', 'B', 'stage'))
+        legacy = source / 'codex' / 'native'
+        legacy.mkdir(parents=True)
+        (legacy / 'intent-state.json').write_text(json.dumps(ledger.default_state('codex', 'native')))
+        outside = self.root / 'external.jsonl'
+        outside.write_bytes(b'not ledger data')
+        fixture_symlink(legacy / 'intent-events.jsonl', outside)
+        with self.assertRaisesRegex(ValueError, 'unlinked.*intent-events'):
+            ledger.snapshot_roots(source, current, stage, writers_stopped=True)
+        self.assertFalse(stage.exists())
+        self.assertEqual(outside.read_bytes(), b'not ledger data')
+
+    def test_relocation_never_removes_a_temporary_name_it_did_not_create(self):
+        source, current = (self.root.resolve() / name for name in ('A', 'B'))
+        for root in (source, current):
+            root.mkdir()
+            fixture_symlink(root / 'alias', source / 'original')
+        occupied = current / '.alias.ledger-move-fixed.tmp'
+        occupied.write_bytes(b'unrelated')
+        with mock.patch.object(ledger.uuid, 'uuid4', return_value=mock.Mock(hex='fixed')):
+            with self.assertRaises(FileExistsError):
+                ledger.relocate_moved_links(source, current)
+        self.assertEqual(occupied.read_bytes(), b'unrelated')
+        self.assertEqual(os.readlink(current / 'alias'), os.readlink(source / 'alias'))
+
+    def test_failed_relocation_keeps_a_file_that_replaced_the_temporary_link(self):
+        source, current = (self.root.resolve() / name for name in ('A', 'B'))
+        for root in (source, current):
+            root.mkdir()
+            fixture_symlink(root / 'alias', source / 'original')
+
+        readlink = os.readlink
+
+        def replace_during_cleanup(path):
+            if replace.called and path == replace.call_args.args[0]:
+                path.unlink()
+                path.write_bytes(b'unrelated')
+            return readlink(path)
+
+        with mock.patch.object(ledger.os, 'replace', side_effect=OSError('interrupted')) as replace, \
+                mock.patch.object(ledger.os, 'readlink', side_effect=replace_during_cleanup):
+            with self.assertRaisesRegex(OSError, 'interrupted'):
+                ledger.relocate_moved_links(source, current)
+        self.assertEqual(replace.call_args.args[0].read_bytes(), b'unrelated')
+        self.assertEqual(os.readlink(current / 'alias'), os.readlink(source / 'alias'))
 
     def test_snapshot_relocates_links_for_final_ledger_without_changing_inputs(self):
         source, current, links, expected = self.moved_link_fixture('new-links')
@@ -265,8 +408,10 @@ class SQLiteAuthorityTests(unittest.TestCase):
             if name == 'indirect':
                 self.assertTrue((current / name).is_dir())
                 continue
-            self.assertEqual((current / name).read_text(),
-                             'external original' if 'external' in name or 'alias' in name else 'retained original')
+            external = 'external' in name or 'alias' in name
+            if name == 'external-parent':
+                external = expected[name] != 'proof.txt'
+            self.assertEqual((current / name).read_text(), 'external original' if external else 'retained original')
         (current / 'alias').unlink()
         (current / 'alias').symlink_to('proof.txt')
         self.assertEqual((current / 'alias-chain').read_text(), 'retained original')
@@ -276,7 +421,8 @@ class SQLiteAuthorityTests(unittest.TestCase):
         for root in (source, current):
             root.mkdir(parents=True)
             (root.parent / 'outside.txt').write_text(root.name)
-            (root / 'proof-link').symlink_to('../outside.txt')
+            fixture_symlink(root / 'proof-link', os.path.join('..', 'outside.txt'))
+            self.assertEqual((root / 'proof-link').read_text(), root.name)
         before = [ledger._snapshot_files(root) for root in (source, current)]
         with self.assertRaisesRegex(ledger.LedgerSnapshotConflict, 'proof-link'):
             ledger.snapshot_roots(source, current, staged, writers_stopped=True)
@@ -286,9 +432,9 @@ class SQLiteAuthorityTests(unittest.TestCase):
     def test_older_moved_links_relocate_atomically_and_retry_without_changing_source(self):
         source, current, links, expected = self.moved_link_fixture('older-links')
         shutil.copytree(source, current, symlinks=True)
-        links['existing-link'] = str(source / 'proof.txt')
+        (current / 'existing-link').symlink_to(source / 'proof.txt')
+        links['existing-link'] = os.readlink(current / 'existing-link')
         expected['existing-link'] = 'proof.txt'
-        (current / 'existing-link').symlink_to(links['existing-link'])
         before = ledger._snapshot_files(source)
         copied = ledger._snapshot_files(current)
         with self.assertRaisesRegex(ValueError, 'nested/external-relative'):
@@ -330,8 +476,10 @@ class SQLiteAuthorityTests(unittest.TestCase):
             if name == 'indirect':
                 self.assertTrue((current / name).is_dir())
                 continue
-            self.assertEqual((current / name).read_text(),
-                             'external original' if 'external' in name or 'alias' in name else 'retained original')
+            external = 'external' in name or 'alias' in name
+            if name == 'external-parent':
+                external = expected[name] != 'proof.txt'
+            self.assertEqual((current / name).read_text(), 'external original' if external else 'retained original')
 
     def test_snapshot_keeps_selection_when_discovery_pointer_bytes_differ(self):
         host, session = 'future-host', 'same-session'
@@ -495,6 +643,21 @@ class SQLiteAuthorityTests(unittest.TestCase):
         self.assertEqual([ledger._snapshot_files(path) for path in (source, existing)], before)
         self.assertFalse((source / 'target/new.txt').exists())
         self.assertFalse(staged.exists())
+        if os.name == 'nt':
+            import stat
+            # A missing destination does not reveal the type of a Windows link.
+            shutil.rmtree(existing / 'nested')
+            fixture_symlink(source / 'future', 'absent', target_is_directory=True)
+            fixture_symlink(existing / 'future', 'absent')
+            with self.assertRaisesRegex(ledger.LedgerSnapshotConflict, 'future'):
+                ledger.snapshot_roots(source, existing, staged, writers_stopped=True)
+            self.assertFalse(staged.exists())
+            (existing / 'future').unlink()
+            ledger.snapshot_roots(source, existing, staged, writers_stopped=True)
+            for name in ('future', 'nested'):
+                self.assertTrue((staged / name).lstat().st_file_attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
+            self.assertEqual(os.readlink(staged / 'nested'), 'target')
+            self.assertEqual(os.readlink(staged / 'future'), 'absent')
 
     def test_migration_snapshot_preserves_full_databases_and_disjoint_legacy_sources(self):
         source, existing, staged = self.root / 'A', self.root / 'B', self.root / 'stage'

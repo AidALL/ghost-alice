@@ -573,6 +573,30 @@ class SessionIntentLedgerTests(unittest.TestCase):
         rows = authority_events(self.ledger, paths["events"])
         self.assertNotEqual(rows[0]["event_id"], rows[1]["event_id"])
 
+    def test_explicit_root_never_needs_a_home_directory(self) -> None:
+        root = self.tmpdir / "explicit"
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(pathlib.Path, "home", side_effect=AssertionError("unexpected home lookup")), \
+                patch.object(ledger, "default_root", side_effect=AssertionError("unexpected default lookup")), \
+                patch("builtins.print"):
+            self.assertEqual(ledger.main(["--root", str(root), "--list-native-failures"]), 0)
+        self.assertFalse(root.exists())
+
+    def test_cli_reports_an_unavailable_default_root_without_a_traceback(self) -> None:
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(pathlib.Path, "home", side_effect=RuntimeError("no profile")):
+            with self.assertRaisesRegex(SystemExit, "GHOST_ALICE_GHOST_ROOT"):
+                ledger.main(["--list-native-failures"])
+
+    def test_explicit_root_cannot_bypass_unavailable_retirement_config(self) -> None:
+        root = self.tmpdir / "unverified"
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(pathlib.Path, "home", side_effect=RuntimeError("no profile")):
+            with self.assertRaisesRegex(ValueError, "GHOST_ALICE_GHOST_ROOT"):
+                with ledger.storage_transaction(root):
+                    self.fail("an unverified root must not be writable")
+        self.assertFalse(root.exists())
+
     def test_default_root_does_not_follow_the_current_checkout(self) -> None:
         repo = self.tmpdir / "ghost-alice"
         (repo / "skill-catalog").mkdir(parents=True)

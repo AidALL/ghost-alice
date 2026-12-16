@@ -14,12 +14,14 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import sys
 import threading
 import time
 import uuid
 from bisect import bisect_left, bisect_right
 from collections import Counter
+from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -107,9 +109,6 @@ def default_root(
     cwd: Path | None = None,
 ) -> Path:
     return _shared_module('install_destination').default_ledger_root(env=env)
-
-
-DEFAULT_ROOT = default_root()
 
 
 def utc_now() -> str:
@@ -222,7 +221,6 @@ def resolve_session_id(
     for candidate in (
         explicit,
         *identity.session_candidates(safe_component(platform), payload or {}, env or {}),
-        None if for_write else read_current_session_pointer(root, platform),
     ):
         if for_write and candidate not in (None, ""):
             validate_identity(platform, candidate)
@@ -232,7 +230,7 @@ def resolve_session_id(
             return value
     if for_write:
         raise ValueError("session identity is required for intake; a shared pointer cannot select a write destination")
-    return "unknown"
+    return safe_component(read_current_session_pointer(root, platform), "") or "unknown"
 
 
 def default_state(platform: str, session_id: str) -> dict[str, Any]:
@@ -827,41 +825,130 @@ def read_session_events(*, root: Path | None = None, platform: str, session_id: 
 
 
 def list_session_states(root: Path) -> list[dict[str, Any]]:
+    return _read_session_states(root, Path(root).glob("*/*/intent-state.json"))
+
+
+def _read_session_states(root: Path, legacy_states: Iterable[Path]) -> list[dict[str, Any]]:
     identities = set()
     with _read_connection(root) as connection:
         if connection is not None:
             identities.update(connection.execute("SELECT platform,session_id FROM sessions"))
-    identities.update((p.parent.parent.name, p.parent.name) for p in Path(root).glob("*/*/intent-state.json"))
+    identities.update((p.parent.parent.name, p.parent.name) for p in legacy_states)
     return [read_session_state(root=root, platform=p, session_id=s) for p, s in sorted(identities)]
+
+
+_LINK_KINDS = ('link', 'directory-link')
+_DATABASES = ('ghost-state.sqlite3', 'session-checks.sqlite3')
+_DATABASE_SIDECARS = {name + suffix for name in _DATABASES for suffix in ('-wal', '-shm', '-journal')}
+
+
+def _ledger_directory(path: Path) -> bool:
+    """Check the named directory before resolving a root or descending into a child."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    attributes = getattr(info, 'st_file_attributes', 0)
+    return stat.S_ISDIR(info.st_mode) and not (attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _ledger_entries(root: Path) -> Iterator[tuple[Path, str]]:
+    """Classify the entries for a move without following links or opening file contents."""
+    if not os.path.lexists(root):
+        return
+    pending = [root]
+    while pending:
+        parent = pending.pop()
+        if not _ledger_directory(parent):
+            raise ValueError(f'Ledger snapshot requires an unlinked directory at {parent}')
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                path = parent / entry.name
+                info = entry.stat(follow_symlinks=False)
+                attributes = getattr(info, 'st_file_attributes', 0)
+                # SQLite owns these names only at the ledger root. Validate sidecars before excluding them.
+                name = os.path.normcase(entry.name) if parent == root else ''
+                if name in _DATABASES or name in _DATABASE_SIDECARS:
+                    if not stat.S_ISREG(info.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        role = 'database' if name in _DATABASES else 'database sidecar'
+                        raise ValueError(f'Ledger snapshot requires an unlinked {role}: {path}')
+                    if name in _DATABASES:
+                        yield path, 'sqlite'
+                elif stat.S_ISLNK(info.st_mode):
+                    if (os.path.normcase(entry.name) in ('intent-state.json', 'intent-events.jsonl')
+                            and len(path.relative_to(root).parts) == 3):
+                        raise ValueError(f'Ledger migration requires an unlinked session record: {path}')
+                    # The directory bit survives a dangling Windows directory symlink.
+                    yield path, 'directory-link' if attributes & stat.FILE_ATTRIBUTE_DIRECTORY else 'link'
+                elif attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise ValueError(f'Cannot preserve Windows reparse point during ledger move: {path}')
+                elif stat.S_ISDIR(info.st_mode):
+                    pending.append(path)
+                    yield path, 'directory'
+                elif stat.S_ISREG(info.st_mode):
+                    yield path, 'file'
+                else:
+                    raise ValueError(f'Ledger snapshot cannot preserve special file {path}')
+
+
+def _same_temporary_link(path: Path, identity: os.stat_result, target: str) -> bool:
+    try:
+        observed = path.lstat()
+        return (stat.S_ISLNK(observed.st_mode) and os.path.samestat(identity, observed)
+                and _link_path(os.readlink(path)) == _link_path(target))
+    except OSError:
+        # Another writer can replace the link with a file between lstat and readlink.
+        if path.is_symlink():
+            raise
+        return False
+
+
+def _link_path(target: str) -> Path:
+    """Compare ordinary drive and UNC paths without resolving the named alias."""
+    if os.name == 'nt' and target.startswith('\\\\?\\'):
+        tail = target[4:]
+        if tail[:4].upper() == 'UNC\\':
+            return Path('\\\\' + tail[4:])
+        if re.match(r'^[A-Za-z]:\\', tail):
+            return Path(tail)
+    return Path(target)
 
 
 def _snapshot_files(root: Path) -> dict[str, tuple[str, str]]:
     """Compare whole databases logically and companion files by bytes, without retaining bodies."""
-    if os.path.lexists(root) and (root.is_symlink() or not root.is_dir()):
-        raise ValueError(f'Ledger snapshot requires a directory at {root}')
+    # Opening SQLite can open its sidecars. Finish classifying the tree first.
+    entries = sorted(_ledger_entries(root))
     result = {}
     _require_database_if_initialized(root)
-    for path in sorted(root.rglob('*')):
+    for path, kind in entries:
         relative = path.relative_to(root).as_posix()
-        if relative in {name + suffix for name in ('ghost-state.sqlite3', 'session-checks.sqlite3')
-                        for suffix in ('-wal', '-shm', '-journal')}:
-            continue
-        if relative in ('ghost-state.sqlite3', 'session-checks.sqlite3'):
+        if kind == 'sqlite':
             digest = hashlib.sha256()
             with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
                 for statement in db.iterdump():
                     digest.update(statement.encode('utf-8'))
                     digest.update(b'\n')
-            result[relative] = ('sqlite', digest.hexdigest())
-        elif path.is_symlink():
-            result[relative] = ('link', os.readlink(path))
-        elif path.is_file():
-            result[relative] = ('file', _shared_module('content_digest').file_digest(path))
-        elif path.is_dir():
-            result[relative] = ('directory', '')
+            value = digest.hexdigest()
+        elif kind in _LINK_KINDS:
+            value = os.readlink(path)
+        elif kind == 'file':
+            value = _shared_module('content_digest').file_digest(path)
         else:
-            raise ValueError(f'Ledger snapshot cannot preserve special file {path}')
+            value = ''
+        result[relative] = (kind, value)
     return result
+
+
+def _snapshot_session_states(root: Path, files: dict[str, tuple[str, str]]) -> list[dict[str, Any]]:
+    """Discover legacy sessions only in the classified tree, including during import."""
+    legacy = []
+    for relative, (kind, _) in files.items():
+        if relative.count('/') != 2 or os.path.normcase(relative.rpartition('/')[2]) != 'intent-state.json':
+            continue
+        if kind != 'file':
+            raise ValueError(f'Ledger migration requires a session state file: {root / relative}')
+        legacy.append(root / relative)
+    return _read_session_states(root, legacy)
 
 
 class LedgerSnapshotConflict(ValueError):
@@ -871,9 +958,18 @@ class LedgerSnapshotConflict(ValueError):
 def _moved_link_target(source: Path, current: Path, relative: str, target: str, *, origin: Path | None = None) -> str:
     """Move named A targets into B; resolve only parent traversals that change the actual endpoint."""
     origin = source if origin is None else origin
-    original = (origin / relative).parent / target
+    original = (origin / relative).parent / _link_path(target)
     absolute = Path(os.path.abspath(original))
     resolved = original.resolve(strict=False)
+    if os.name == 'nt' and '..' in Path(target).parts:
+        # Win32 can collapse '..' when passed the target string directly.
+        # Observe the link itself before deciding which parent it traversed.
+        link = origin / relative
+        if link.is_symlink() and os.readlink(link) == target:
+            try:
+                resolved = link.resolve(strict=True)
+            except FileNotFoundError:
+                pass  # A dangling link still has its recorded target.
     corrected = absolute.resolve(strict=False) != resolved
     if corrected:
         absolute = resolved
@@ -902,13 +998,16 @@ def snapshot_roots(source: Path, existing: Path, destination: Path, *, writers_s
     """
     if not writers_stopped:
         raise ValueError('Ledger writers must be stopped before taking the migration snapshot')
+    for root in (source, existing, destination):
+        if os.path.lexists(root) and not _ledger_directory(root):
+            raise ValueError(f'Ledger snapshot requires an unlinked directory at {root}')
     source, existing, destination = (Path(path).resolve() for path in (source, existing, destination))
     if destination.exists() or any(destination.is_relative_to(root) for root in (source, existing)):
         raise ValueError('Ledger snapshot needs an absent staging path outside both input roots')
     roots = (source, existing)
     snapshots = [_snapshot_files(root) for root in roots]
     for name in snapshots[0].keys() & snapshots[1].keys():
-        if all(snapshot[name][0] == 'link' for snapshot in snapshots):
+        if snapshots[0][name][0] in _LINK_KINDS and snapshots[1][name][0] == snapshots[0][name][0]:
             if (os.path.abspath((existing / name).parent /
                         _moved_link_target(source, existing, name, snapshots[0][name][1])) ==
                     os.path.abspath((existing / name).parent /
@@ -925,7 +1024,8 @@ def snapshot_roots(source: Path, existing: Path, destination: Path, *, writers_s
                     continue
             raise LedgerSnapshotConflict(f'Ledger migration conflict: {name}')
     # Compare matching sessions through the current reader before copying or importing.
-    states = [{(row['platform'], row['session_id']): row for row in list_session_states(root)} for root in roots]
+    states = [{(row['platform'], row['session_id']): row for row in _snapshot_session_states(root, files)}
+              for root, files in zip(roots, snapshots)]
     for identity in states[0].keys() & states[1].keys():
         platform, session = identity
         if (states[0][identity] != states[1][identity] or
@@ -942,17 +1042,18 @@ def snapshot_roots(source: Path, existing: Path, destination: Path, *, writers_s
             if kind == 'sqlite':
                 with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as old, closing(sqlite3.connect(target)) as new:
                     old.backup(new)
-            elif kind == 'link':
-                target.symlink_to(os.readlink(path))
+            elif kind in _LINK_KINDS:
+                target.symlink_to(os.readlink(path), target_is_directory=kind == 'directory-link')
             elif kind == 'directory':
                 target.mkdir()
             else:
                 shutil.copy2(path, target)
     # Copying above keeps A's bytes when both inputs supply the same destination.
-    if _snapshot_files(destination) != snapshots[1] | snapshots[0]:
+    combined = snapshots[1] | snapshots[0]
+    if _snapshot_files(destination) != combined:
         raise ValueError('Ledger snapshot does not preserve the input files and database contents')
     # Import only legacy sessions absent from the copied DB, using the existing authentication path.
-    for state in list_session_states(destination):
+    for state in _snapshot_session_states(destination, combined):
         migrate_session(root=destination, platform=state['platform'], session_id=state['session_id'])
     # Include sidecars created by earlier SQLite reads, then bind both physical
     # baselines to the same input contents that the staged snapshot preserves.
@@ -961,14 +1062,14 @@ def snapshot_roots(source: Path, existing: Path, destination: Path, *, writers_s
         raise ValueError('Ledger input changed during snapshot; stop its writers before retrying')
     # Validate the original inputs before changing link spellings. Targets refer
     # to final B, whose location can differ from this private staging directory.
-    for relative, (kind, target) in (snapshots[1] | snapshots[0]).items():
-        if kind == 'link':
+    for relative, (kind, target) in combined.items():
+        if kind in _LINK_KINDS:
             origin = source if relative in snapshots[0] else existing
             relocated = _moved_link_target(source, existing, relative, target, origin=origin)
             if relocated != target:
                 path = destination / relative
                 path.unlink()
-                path.symlink_to(relocated)
+                path.symlink_to(relocated, target_is_directory=kind == 'directory-link')
     return baselines
 
 
@@ -1076,7 +1177,7 @@ def verify_moved_source(source: Path, current: Path) -> dict:
     The final source comparison authenticates the captured baseline; callers must not recapture it.
     """
     source, current = (Path(path).expanduser().absolute() for path in (source, current))
-    if any(path.is_symlink() or not path.is_dir() for path in (source, current)):
+    if not all(_ledger_directory(path) for path in (source, current)):
         raise ValueError('Moved ledger verification needs existing unlinked directories')
     source, current = source.resolve(), current.resolve()
     if source.is_relative_to(current) or current.is_relative_to(source):
@@ -1089,8 +1190,8 @@ def verify_moved_source(source: Path, current: Path) -> dict:
                 if retained.get(relative, (None,))[0] != 'sqlite' or any(path.is_symlink() for path in paths):
                     raise ValueError(f'Moved ledger does not retain source database: {relative}')
                 _verify_moved_database(*paths)
-            elif value[0] == 'link':
-                if (retained.get(relative, (None,))[0] != 'link'
+            elif value[0] in _LINK_KINDS:
+                if (retained.get(relative, (None,))[0] != value[0]
                         or not _moved_link_matches(source, current, relative, value[1], retained[relative][1])):
                     raise ValueError(f'Moved ledger does not retain source companion: {relative}')
             elif retained.get(relative) != value:
@@ -1133,21 +1234,20 @@ def relocate_moved_links(source: Path, current: Path) -> None:
     verify_moved_source accepts that mixture before the installer retries this handoff.
     """
     source, current = (Path(path).expanduser().absolute() for path in (source, current))
-    if any(path.is_symlink() or not path.is_dir() for path in (source, current)):
+    if not all(_ledger_directory(path) for path in (source, current)):
         raise ValueError('Moved link relocation needs existing unlinked directories')
     source, current = source.resolve(), current.resolve()
     if source.is_relative_to(current) or current.is_relative_to(source):
         raise ValueError('Moved link relocation needs separate source and current roots')
     originals = {path.relative_to(source).as_posix(): os.readlink(path)
-                 for path in source.rglob('*') if path.is_symlink()}
+                 for path, kind in _ledger_entries(source) if kind in _LINK_KINDS}
     replacements = []
-    for path in sorted(current.rglob('*')):
-        if not path.is_symlink():
-            continue
+    links = ((path, kind) for path, kind in _ledger_entries(current) if kind in _LINK_KINDS)
+    for path, kind in sorted(links):
         relative, target = path.relative_to(current).as_posix(), os.readlink(path)
         original = originals.pop(relative, None)
         if original is None:
-            if not Path(os.path.abspath(path.parent / target)).is_relative_to(source):
+            if not Path(os.path.abspath(path.parent / _link_path(target))).is_relative_to(source):
                 continue
             expected = _moved_link_target(source, current, relative, target, origin=current)
         else:
@@ -1155,19 +1255,24 @@ def relocate_moved_links(source: Path, current: Path) -> None:
             if not _moved_link_matches(source, current, relative, original, target):
                 raise ValueError(f'Copied ledger link changed before relocation: {relative}')
         if target != expected:
-            replacements.append((path, target, path.lstat(), expected, original))
+            replacements.append((path, target, path.lstat(), expected, original, kind))
     if originals:
         raise ValueError('Copied ledger links are unavailable: ' + ', '.join(sorted(originals)))
-    for path, target, identity, expected, original in replacements:
+    for path, target, identity, expected, original, kind in replacements:
         temporary = path.with_name(f'.{path.name}.ledger-move-{uuid.uuid4().hex}.tmp')
+        # A failed creation gives this move no right to remove the existing entry.
+        temporary.symlink_to(expected, target_is_directory=kind == 'directory-link')
+        created = temporary.lstat()
         try:
-            temporary.symlink_to(expected)
             if (path.lstat() != identity or os.readlink(path) != target
-                    or (original is not None and os.readlink(source / path.relative_to(current)) != original)):
+                    or (original is not None and os.readlink(source / path.relative_to(current)) != original)
+                    or not _same_temporary_link(temporary, created, expected)):
                 raise ValueError(f'Ledger link changed during relocation: {path.relative_to(current)}')
             os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        except BaseException:
+            if _same_temporary_link(temporary, created, expected):
+                temporary.unlink(missing_ok=True)
+            raise
 
 
 def export_session(*, root: Path | None = None, platform: str, session_id: str, destination: Path) -> dict[str, Path]:
@@ -3023,7 +3128,7 @@ def state_detail(state, pointer):
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Update or read a session intent ledger.")
-    parser.add_argument("--root", default=str(default_root()), help="ledger root")
+    parser.add_argument("--root", help="ledger root")
     parser.add_argument("--platform", default="codex", help="agent platform")
     parser.add_argument("--session-id", default="", help="session identifier; required for writes without a bound host session")
     parser.add_argument("--delta-json", default=None, help="JSON update to the response model's interpreted-as record")
@@ -3067,7 +3172,7 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(delta, dict):
             raise SystemExit("--delta-json must decode to an object")
     try:
-        root = Path(args.root)
+        root = default_root() if args.root is None else Path(args.root)
         if history:
             if args.list_inputs:
                 result = list_input_records(root=root, platform=args.platform, session_id=args.session_id or None)

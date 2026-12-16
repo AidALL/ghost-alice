@@ -85,14 +85,24 @@ def home_directory(env=None):
     drive, path = str(source.get('HOMEDRIVE') or '').strip(), str(source.get('HOMEPATH') or '').strip()
     if drive and path:
         return Path(drive + path)
-    return Path.home()
+    try:
+        return Path.home()
+    except RuntimeError as error:
+        raise ValueError('Cannot locate the user home directory. Set HOME or USERPROFILE.') from error
 
 
 def ghost_root(home=None, env=None):
     active = current()
     source = os.environ if env is None else env
     value = active.ghost_root if active else source.get('GHOST_ALICE_GHOST_ROOT')
-    return Path(value) if value else (Path(home) if home is not None else home_directory(source)) / '.ghost-alice'
+    if value:
+        return Path(value)
+    if home is None:
+        try:
+            home = home_directory(source)
+        except ValueError as error:
+            raise ValueError('Cannot locate the installation. Set HOME, USERPROFILE or GHOST_ALICE_GHOST_ROOT.') from error
+    return Path(home) / '.ghost-alice'
 
 
 def default_ledger_root(env=None):
