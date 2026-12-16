@@ -26,6 +26,22 @@ CHECKOUT = Path(__file__).resolve().parents[1]
 _copy_template: Path | None = None
 
 
+def retired_skill_receipt(root: Path, skill: Path, *, phase: str) -> Path:
+    """Reproduce a clean Codex skill already moved by an installer that wrote work.json."""
+    from retired_assets import content_identity
+
+    group = root / 'deprecated-skill-backups' / ('a' * 32)
+    group.mkdir(parents=True)
+    backup = skill.rename(group / skill.name)
+    info = backup.lstat()
+    receipt = group / 'work.json'
+    receipt.write_text(json.dumps(dict(schema_version=1, id=group.name, phase=phase, platform='codex',
+        provider='core', kind='skill', ownership='ghost-alice-managed', source_path=str(skill),
+        backup_path=str(backup), content_identity=content_identity(backup),
+        entry_identity=[info.st_dev, info.st_ino], pending_id='retired-' + group.name)), encoding='utf-8')
+    return receipt
+
+
 def _installer_observation_run(native_run):
     """Supply only the native observations shared by in-process and child installer fixtures."""
     def run(argv, *args, **kwargs):

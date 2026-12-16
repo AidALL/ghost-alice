@@ -399,10 +399,69 @@ def _obsolete_copy_item(copy: Path, *, root: Path, platform: str, completed: lis
     return item
 
 
+def _retired_copy_item(group: Path, *, root: Path, platform: str, kind: str,
+                       after_verified_install: bool) -> dict | None:
+    """Identify an unchanged retirement copy eligible for the dependency check."""
+    import retired_assets
+
+    item = dict(kind='obsolete-copy', path=str(group), action='manual-review',
+                reason='retirement-location-unconfirmed')
+    work_path = group/'work.json'
+    directory = path_entry_kind(group) == 'directory'
+    if not directory or path_entry_kind(work_path) == 'absent':
+        if directory and re.fullmatch(r'[0-9a-f]{32}', group.name) and not any(group.iterdir()):
+            return dict(item, action='would-remove', reason='empty-retirement-folder')
+        backup = retired_assets.legacy_retired_copy(group, root=root, platform=platform, kind=kind) if directory else None
+        if backup is None:
+            if after_verified_install:
+                item['action'] = 'preserved'
+            return item
+        item['path'] = str(backup)
+    else:
+        if is_link_or_reparse_point(work_path) or not work_path.is_file():
+            return item
+        work = json.loads(work_path.read_text(encoding='utf-8'))
+        if work['platform'] != platform:
+            return None
+        found = retired_assets._work_for(Path(work['source_path']), group.parent, platform, kind)
+        if found is None or found[0] != work_path:
+            raise ValueError(f'retirement receipt mismatch: {work_path}')
+        backup = Path(work['backup_path'])
+        item.update(path=str(backup), work_path=str(work_path), original_path=work['source_path'])
+        if work['phase'] != 'complete':
+            return dict(item, reason='retirement-record-cleanup-pending')
+        if work['ownership'] != OWNERSHIP_GHOST_ALICE_MANAGED:
+            return dict(item, action='preserved', reason='retired-external-changes')
+        if any(child not in {backup, work_path} for child in group.iterdir()):
+            return dict(item, action='preserved', reason='unrecorded-original-content')
+        if os.path.lexists(backup):
+            if (retired_assets.content_identity(backup) != work['content_identity'] or
+                    [backup.lstat().st_dev, backup.lstat().st_ino] != work['entry_identity']):
+                return dict(item, action='preserved', reason='retirement-backup-changed')
+            if (kind == 'skill' and not backup.is_symlink()
+                    and classify_skill_root(backup, expected_asset_id=backup.name,
+                                            whole_copy=True).ownership != OWNERSHIP_GHOST_ALICE_MANAGED):
+                return dict(item, action='preserved', reason='retired-external-changes')
+    return dict(item, action='would-remove', reason='retirement-complete')
+
+
+def _remove_retired_copy(group: Path, item: dict) -> None:
+    """Remove the approved entry first and its receipt and empty container last."""
+    if item['reason'] == 'empty-retirement-folder':
+        group.rmdir()
+        return
+    backup = Path(item['path'])
+    if os.path.lexists(backup):
+        _remove_path(backup)
+    if 'work_path' in item:
+        Path(item['work_path']).unlink()
+    if backup != group:
+        group.rmdir()
+
+
 def cleanup_obsolete_copies(*, root: Path, platform: str, completed: list[dict],
                             apply_changes: bool = True, after_verified_install: bool = False) -> list[dict]:
     """Delete only confirmed unnecessary originals; modern publish retention is separate."""
-    import retired_assets
     items = []
     legacy_roots = (root/'install-rollbacks', locations.skills_dir('claude')/'.ghost-alice-install-rollbacks')
     for folder in legacy_roots:
@@ -424,51 +483,29 @@ def cleanup_obsolete_copies(*, root: Path, platform: str, completed: list[dict],
             items.append(item)
         if apply_changes and not any(folder.iterdir()):
             folder.rmdir()
-    for folder in (root/'deprecated-skill-backups', locations.claude_home()/'retired-command-backups'):
-        if folder.is_symlink():
+    retirement_roots = [(root/'deprecated-skill-backups', 'skill')]
+    if platform == 'claude':
+        retirement_roots.append((locations.claude_home()/'retired-command-backups', 'command'))
+    for folder, kind in retirement_roots:
+        folder_kind = path_entry_kind(folder)
+        if folder_kind == 'absent':
+            continue
+        if folder_kind != 'directory':
             items.append(dict(kind='obsolete-copy', path=str(folder), action='manual-review', reason='original-root-is-link'))
             continue
-        if not folder.exists():
-            continue
         for group in sorted(folder.iterdir()):
-            work_path = group/'work.json'
-            if group.is_symlink() or not work_path.is_file():
-                items.append(dict(kind='obsolete-copy', path=str(group), action='manual-review',
-                                  reason='retirement-location-unconfirmed'))
-                continue
             item = dict(kind='obsolete-copy', path=str(group), action='manual-review')
             try:
-                work = json.loads(work_path.read_text())
-                if work.get('platform') != platform:
+                item = _retired_copy_item(group, root=root, platform=platform, kind=kind,
+                                          after_verified_install=after_verified_install)
+                if item is None:
                     continue
-                # The retirement owner validates its work receipt and expected backup location.
-                found = retired_assets._work_for(Path(work['source_path']), folder, platform, work['kind'])
-                if found is None or found[0] != work_path:
-                    raise ValueError(f'retirement receipt mismatch: {work_path}')
-                backup = Path(work['backup_path'])
-                item.update(path=str(backup), work_path=str(work_path), original_path=work['source_path'])
-                if work['phase'] != 'complete':
-                    item['reason'] = 'retirement-record-cleanup-pending'
-                elif work['ownership'] != OWNERSHIP_GHOST_ALICE_MANAGED:
-                    item.update(action='preserved', reason='retired-external-changes')
-                elif any(child not in {backup, work_path} for child in group.iterdir()):
-                    item.update(action='preserved', reason='unrecorded-original-content')
-                elif os.path.lexists(backup) and (retired_assets.content_identity(backup) != work['content_identity'] or
-                        [backup.lstat().st_dev, backup.lstat().st_ino] != work.get('entry_identity')):
-                    item.update(action='preserved', reason='retirement-backup-changed')
-                elif (os.path.lexists(backup) and work['kind'] == 'skill' and not backup.is_symlink()
-                        and classify_skill_root(backup, expected_asset_id=backup.name,
-                                                whole_copy=True).ownership != OWNERSHIP_GHOST_ALICE_MANAGED):
-                    item.update(action='preserved', reason='retired-external-changes')
-                elif reason := _original_dependency_reason(backup, root=root, platform=platform):
-                    item.update(action='preserved', reason=reason)
-                else:
-                    item.update(action='would-remove', reason='retirement-complete')
-                    if apply_changes:
-                        if os.path.lexists(backup):
-                            _remove_path(backup)
-                        work_path.unlink()
-                        group.rmdir()
+                if item['action'] == 'would-remove':
+                    backup = Path(item['path'])
+                    if reason := _original_dependency_reason(backup, root=root, platform=platform):
+                        item.update(action='preserved', reason=reason)
+                    elif apply_changes:
+                        _remove_retired_copy(group, item)
                         item['action'] = 'removed'
             except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
                 item.update(action='manual-review', reason='original-cleanup-failed', errors=[str(error)])

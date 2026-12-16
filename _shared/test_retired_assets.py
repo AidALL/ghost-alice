@@ -62,7 +62,7 @@ class RetirementTests(unittest.TestCase):
     def works(self):
         return list((self.ghost / 'deprecated-skill-backups').glob('*/work.json'))
 
-    def test_batch_keeps_private_files_and_moves_only_the_managed_skill(self):
+    def test_batch_deletes_only_the_managed_skill_without_a_backup(self):
         private = self.skills / 'session-intent-guard'
         private.mkdir()
         (private / 'SKILL.md').write_bytes(b'private')
@@ -75,8 +75,7 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual({Path(json.loads(line)['path']).name for line in details}, set(retired_assets.RETIRED_SKILLS))
         self.assertEqual((private / 'SKILL.md').read_bytes(), b'private')
         self.assertFalse(managed.exists())
-        receipt, = self.works()
-        self.assertEqual((receipt.parent / managed.name / 'SKILL.md').read_text(encoding='utf-8'), 'original\n')
+        self.assertFalse((self.ghost / 'deprecated-skill-backups').exists())
         self.release.assert_called_once_with(root=self.ghost, platform='codex',
                                              destination=managed, kind='skill', provider='core')
 
@@ -91,6 +90,7 @@ class RetirementTests(unittest.TestCase):
             platform='claude', commands_root=commands, write_detail=details.append)
         self.assertEqual(unfinished, [])
         self.assertFalse(command.exists())
+        self.assertFalse((commands.parent / 'retired-command-backups').exists())
         self.release.assert_called_once_with(root=self.ghost, platform='claude',
                                              destination=command, kind='command', provider='core')
 
@@ -101,8 +101,8 @@ class RetirementTests(unittest.TestCase):
                 result = self.retire(asset)
                 self.assertEqual(result['action'], 'retired-managed')
                 self.assertFalse(asset.exists())
-                self.assertEqual((Path(result['backup_path']) / 'SKILL.md').read_text(), 'original\n')
-                self.assertEqual(json.loads(Path(result['work_path']).read_text())['phase'], 'complete')
+                self.assertNotIn('backup_path', result)
+                self.assertFalse((self.ghost / 'deprecated-skill-backups').exists())
                 self.release.assert_called_with(root=self.ghost, platform='codex', destination=asset,
                                                 kind='skill', provider='core')
 
@@ -167,7 +167,7 @@ class RetirementTests(unittest.TestCase):
         self.release.assert_called_once_with(root=self.ghost, platform='codex', destination=path,
                                              kind='skill', provider='core')
 
-    def test_old_checkout_link_requires_recorded_source_and_preserves_link_string(self):
+    def test_dangling_old_checkout_link_requires_recorded_source(self):
         old = self.root / 'old-checkout/jailbreak-detector'
         old.parent.mkdir()
         asset = self.skills / 'jailbreak-detector'
@@ -179,7 +179,8 @@ class RetirementTests(unittest.TestCase):
             source_path=str(old), dest_path=str(asset), install_mode='symlink')])))
         result = self.retire(asset)
         self.assertEqual(result['action'], 'retired-managed')
-        self.assertEqual(os.readlink(result['backup_path']), str(old))
+        self.assertFalse(asset.is_symlink())
+        self.assertFalse((self.ghost / 'deprecated-skill-backups').exists())
         self.assertFalse(old.exists())
 
     def test_old_checkout_marker_needs_its_recorded_source(self):
@@ -192,14 +193,61 @@ class RetirementTests(unittest.TestCase):
             source_path=str(old / asset.name), dest_path=str(asset), install_mode='copy')])))
         self.assertEqual(self.retire(asset)['action'], 'retired-managed')
 
-    def test_relative_retired_link_is_preserved_as_an_entry_and_resumes(self):
+    def test_retirement_unlinks_only_the_installed_link(self):
         asset = self.skills / 'jailbreak-detector'
-        target = '../source/jailbreak-detector'
-        asset.symlink_to(target)
-        first = self.retire(asset)
-        self.assertEqual(os.readlink(first['backup_path']), target)
-        self.assertEqual(self.retire(asset)['backup_path'], first['backup_path'])
-        self.assertFalse((self.source / asset.name).exists())
+        target = self.source / asset.name
+        target.mkdir()
+        (target / 'SKILL.md').write_bytes(b'checkout')
+        asset.symlink_to('../source/jailbreak-detector', target_is_directory=True)
+        self.assertEqual(self.retire(asset)['action'], 'retired-managed')
+        self.assertFalse(asset.is_symlink())
+        self.assertEqual((target / 'SKILL.md').read_bytes(), b'checkout')
+        self.assertFalse((self.ghost / 'deprecated-skill-backups').exists())
+        self.assertEqual(self.retire(asset)['action'], 'absent')
+
+    def test_upgrade_removes_only_the_legacy_link_recorded_by_this_host(self):
+        folder = self.ghost / 'deprecated-skill-backups'
+        backup = folder / ('a' * 32) / 'jailbreak-detector'
+        backup.parent.mkdir(parents=True)
+        backup.symlink_to(self.source / backup.name)
+        events = self.ghost / 'install-state/codex-events.jsonl'
+        events.parent.mkdir()
+        events.write_text(json.dumps(dict(action='retired-managed', phase='moved',
+            ownership='ghost-alice-managed', path=str(self.skills / backup.name),
+            backup_path=str(backup), link_target=str(backup.readlink()))) + '\n')
+        unrelated = folder / ('b' * 32) / backup.name
+        unrelated.parent.mkdir()
+        unrelated.symlink_to(self.root / 'private')
+        for host in ('claude', 'codex'):
+            rows = uninstall_cleanup.cleanup_obsolete_copies(
+                root=self.ghost, platform=host, completed=[], after_verified_install=True)
+            self.assertFalse([r for r in rows if r['action'] == 'manual-review'], rows)
+            self.assertEqual(backup.is_symlink(), host == 'claude')
+            self.assertTrue(unrelated.is_symlink())
+        self.assertFalse(backup.parent.exists())
+
+    def test_upgrade_keeps_unattributed_dated_link_and_changed_legacy_skill(self):
+        folder = self.ghost / 'deprecated-skill-backups'
+        folder.mkdir(parents=True)
+        link = folder / 'session-intent-guard-20260101T120000Z'
+        link.symlink_to(self.root / 'unknown')
+        changed = self.asset('harness-security-scan', modified=True)
+        saved = changed.rename(folder / 'harness-security-scan-20260101T120000Z')
+        rows = uninstall_cleanup.cleanup_obsolete_copies(
+            root=self.ghost, platform='codex', completed=[], after_verified_install=True)
+        self.assertEqual([item['action'] for item in rows], ['preserved', 'preserved'])
+        self.assertTrue(link.is_symlink())
+        self.assertEqual((saved / 'SKILL.md').read_text(), 'user change\n')
+
+    def test_retry_removes_only_the_empty_retirement_folder(self):
+        folder = self.ghost / 'deprecated-skill-backups'
+        empty = folder / ('a' * 32)
+        empty.mkdir(parents=True)
+        for apply in (False, True):
+            rows = uninstall_cleanup.cleanup_obsolete_copies(
+                root=self.ghost, platform='codex', completed=[], apply_changes=apply, after_verified_install=True)
+            self.assertEqual(rows[0]['action'], 'removed' if apply else 'would-remove')
+            self.assertEqual(folder.exists(), not apply)
 
     def test_pending_review_is_committed_before_record_release_and_not_duplicated(self):
         asset = self.asset(modified=True)
@@ -236,7 +284,7 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(len(self.entries()), 1)
 
     def test_interruption_before_move_resumes_only_unchanged_original(self):
-        asset = self.asset()
+        asset = self.asset(modified=True)
         with mock.patch.object(retired_assets, '_rename_path', side_effect=Interrupted):
             with self.assertRaises(Interrupted):
                 self.retire(asset)
@@ -249,7 +297,7 @@ class RetirementTests(unittest.TestCase):
         self.release.assert_not_called()
 
     def test_recreated_identical_original_is_not_the_recorded_entry(self):
-        asset = self.asset()
+        asset = self.asset(modified=True)
         with mock.patch.object(retired_assets, '_rename_path', side_effect=Interrupted):
             with self.assertRaises(Interrupted):
                 self.retire(asset)
@@ -376,15 +424,21 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(self.retire(asset)['action'], 'retired-managed')
         self.assertEqual(len(self.entries()), 1)
 
-    def test_clean_record_release_failure_keeps_backup_and_resumes(self):
+    def test_retry_releases_the_record_after_deleting_the_clean_skill(self):
         asset = self.asset()
+        manifest = self.ghost / 'install-state/codex.json'
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps(dict(platform='codex', targets=[
+            dict(target_name=asset.name, dest_path=str(asset))])))
         self.release.side_effect = OSError('snapshot denied')
         with self.assertRaisesRegex(OSError, 'snapshot denied'):
             self.retire(asset)
         self.assertFalse(asset.exists())
         self.assertEqual(self.entries(), [])
         self.release.side_effect = None
-        self.assertEqual(self.retire(asset)['action'], 'retired-managed')
+        self.assertFalse((self.ghost / 'deprecated-skill-backups').exists())
+        self.assertTrue(self.retire(asset)['records_released'])
+        self.assertEqual(self.release.call_count, 2)
 
     def test_cli_incomplete_result_has_nonzero_exit_and_keeps_independent_progress(self):
         first = self.asset('harness-security-scan')
@@ -402,7 +456,7 @@ class RetirementTests(unittest.TestCase):
         self.assertFalse(second.exists())
 
     def test_cli_record_failure_names_backup_and_work_while_original_is_absent(self):
-        asset = self.asset()
+        asset = self.asset(modified=True)
         self.release.side_effect = OSError('record denied')
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
@@ -415,14 +469,6 @@ class RetirementTests(unittest.TestCase):
         work = json.loads(work_path.read_text())
         self.assertIn(work['backup_path'], '\n'.join(item['errors']))
         self.assertIn(str(work_path), '\n'.join(item['errors']))
-
-    def test_completed_backup_stays_available_for_final_cleanup_owner(self):
-        asset = self.asset()
-        first = self.retire(asset)
-        again = self.retire(asset)
-        self.assertEqual(again['backup_path'], first['backup_path'])
-        self.assertEqual(len(self.works()), 1)
-        self.assertTrue(Path(first['backup_path']).exists())
 
     def test_marker_exclusions_remain_review_originals_after_retirement(self):
         cases = [('harness-security-scan', '.git/history'),

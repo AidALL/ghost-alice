@@ -1,7 +1,7 @@
 import json, os, sys
 from pathlib import Path
 from installer import locations
-from retired_assets import retire_command
+from retired_assets import RETIRED_COMMAND, retire_command
 from claude_commands import skill_command_body
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -30,11 +30,14 @@ def sync_platform(commands_dir, ext, make_content, label):
     """Generic sync logic for one platform."""
     global exit_code
     os.makedirs(commands_dir, exist_ok=True)
-    retired = Path(commands_dir) / "jailbreak-detector.md"
+    retired = Path(commands_dir) / RETIRED_COMMAND
     if mode != "check" and retired.exists():
         result = retire_command(retired, source_root=Path(__file__).resolve().parents[1])
         if result["action"] == "retired-managed":
-            print(f"  {info_c} Retired managed command preserved at {result['backup_path']}")
+            if 'backup_path' in result:
+                print(f"  {info_c} Retired managed command preserved at {result['backup_path']}")
+            else:
+                print(f"  {info_c} Removed discontinued command {retired}")
 
     existing = set()
     for entry in os.listdir(commands_dir):

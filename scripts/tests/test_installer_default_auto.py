@@ -18,7 +18,7 @@ README = REPO_ROOT / "README.md"
 ADDON_FIXTURE = REPO_ROOT / "_shared" / "tests" / "fixtures" / "dummy-addon"
 if str(REPO_ROOT / "_shared") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "_shared"))
-from installer_testing import checkout_copy, installer_env, run_pty as _run_pty, select_windows_installer_python  # noqa: E402
+from installer_testing import checkout_copy, installer_env, retired_skill_receipt, run_pty as _run_pty, select_windows_installer_python  # noqa: E402
 
 
 def _find_test_bash() -> str | None:
@@ -113,25 +113,6 @@ class RetiredSkillUpgradeTests(unittest.TestCase):
                                     source_path=(self.repo / self.old.name).as_posix(), install_mode='copy'))
         self.inventory.write_text(json.dumps(data), encoding='utf-8')
 
-    def interrupt_after_move(self):
-        import install_lock
-        import installed_payload
-
-        child = 'import subprocess, sys\nsys.exit(subprocess.call(sys.argv[1:]))'
-        with install_lock.command_lock(self.ghost / 'install.lock', owner='fixture'):
-            output = self.invoke([sys.executable, '-c', child, sys.executable, '-B',
-                                  '_shared/retired_assets.py', '--platform', 'codex',
-                                  '--skills-root', str(self.old.parent), '--source-root', str(self.repo),
-                                  '--ghost-root', str(self.ghost)], expected=1)
-        self.assertIn('or its child process', output)
-        receipt, = (self.ghost / 'deprecated-skill-backups').glob('*/work.json')
-        work = json.loads(receipt.read_text(encoding='utf-8'))
-        self.assertEqual(work['phase'], 'records-started')
-        self.assertFalse(self.old.exists())
-        self.assertEqual(Path(work['backup_path'], 'SKILL.md').read_bytes(), b'old skill\n')
-        self.assertIn(self.old.as_posix(), installed_payload.read(self.ghost)['targets'])
-        return receipt
-
     def assert_upgraded(self):
         import installed_payload
 
@@ -160,7 +141,7 @@ class RetiredSkillUpgradeTests(unittest.TestCase):
 
     def test_automatic_install_resumes_after_the_move(self):
         self.seed_old_skill()
-        self.interrupt_after_move()
+        retired_skill_receipt(self.ghost, self.old, phase='records-started')
         self.invoke([*self.entry, 'task-router'])
         self.assert_upgraded()
 
@@ -178,14 +159,17 @@ class RetiredSkillUpgradeTests(unittest.TestCase):
         self.update()
         self.assert_upgraded()
 
-    def test_update_uses_the_remaining_skills_and_resumes_after_the_move(self):
+    def test_update_removes_a_discontinued_skill_backed_up_without_a_receipt(self):
         import installed_payload
 
         self.invoke([*self.entry, '--local-source', 'task-router'])
         self.seed_old_skill()
-        self.interrupt_after_move()
+        group = self.ghost / 'deprecated-skill-backups' / ('b' * 32)
+        group.mkdir(parents=True)
+        self.old.rename(group / self.old.name)
         self.update()
         self.assert_upgraded()
+        self.assertFalse(group.parent.exists())
         rows = installed_payload.read(self.ghost)['targets'].values()
         self.assertEqual(sorted(row['name'] for row in rows if row['kind'] == 'skill'),
                          ['task-router', 'task-router'])
@@ -194,7 +178,7 @@ class RetiredSkillUpgradeTests(unittest.TestCase):
         import installed_payload
 
         self.seed_old_skill()
-        receipt = self.interrupt_after_move()
+        receipt = retired_skill_receipt(self.ghost, self.old, phase='records-started')
         original = receipt.read_bytes()
         backup = Path(json.loads(original)['backup_path'], 'SKILL.md')
         backup.write_bytes(b'changed after interruption\n')
@@ -463,7 +447,7 @@ class InstallerDefaultAutoTest(unittest.TestCase):
             self.assertNotIn("brainstorming → copied", result.stdout)
             self.assertNotIn("→ copied (copy-only compatibility mode)", result.stdout)
 
-    def test_install_sh_moves_deprecated_installed_skills_out_of_discovery_path(self) -> None:
+    def test_install_sh_deletes_deprecated_installed_skills(self) -> None:
         from installer_assets import write_ownership_marker
         bash = _find_test_bash()
         if not bash:

@@ -1,4 +1,4 @@
-"""Remove known managed retired assets from discovery while preserving recovery.
+"""Delete discontinued Core assets and retain external edits for review.
 
 Dependencies: Python 3.11+ standard library and existing installer classification
 and merge-companion manifest helpers. Unknown ownership is preserved.
@@ -19,7 +19,11 @@ import sys
 from datetime import datetime, timezone
 import uuid
 
-from installer_assets import _content_hashes, classify_skill_root, OWNERSHIP_GHOST_ALICE_MANAGED, OWNERSHIP_EXTERNALLY_MODIFIED_MANAGED
+from installer_assets import (
+    _content_hashes, classify_skill_root, path_entry_kind, remove_path,
+    OWNERSHIP_GHOST_ALICE_MANAGED, OWNERSHIP_EXTERNALLY_MODIFIED_MANAGED,
+)
+from claude_commands import command_body_matches, skill_command_body
 from install_destination import assert_mutation_path
 from installer import locations
 from install_transaction import _rename_path
@@ -29,6 +33,8 @@ import pending_manifest
 import state_retention
 
 RETIRED_SKILLS = ('harness-security-scan', 'session-intent-guard', 'jailbreak-detector')
+RETIRED_COMMAND = 'jailbreak-detector.md'
+COMMAND_TEMPLATE = skill_command_body('jailbreak-detector/SKILL.md')
 
 
 def _digest(value):
@@ -98,16 +104,75 @@ def _entry_identity(path):
     return [info.st_dev, info.st_ino]
 
 
+def _core_skill_marker(marker: dict) -> bool:
+    return (marker.get('owner') == 'ghost-alice' and not marker.get('addon_id')
+            and marker.get('provided_kind') == 'skill')
+
+
+def _recorded_link(backup: Path, root: Path, platform: str) -> bool:
+    """A moved symlink has no ownership marker. Match the host's recorded link text."""
+    target = str(backup.readlink())
+    for suffix in ('', '.1'):
+        log = root / 'install-state' / f'{platform}-events.jsonl{suffix}'
+        if not log.is_file():
+            continue
+        with log.open(encoding='utf-8') as stream:
+            for line in stream:
+                if backup.parent.name not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(event, dict) and event.get('action') == 'retired-managed'
+                        and event.get('phase') == 'moved' and 'work_path' not in event
+                        and event.get('ownership') == OWNERSHIP_GHOST_ALICE_MANAGED
+                        and event.get('backup_path') == str(backup) and event.get('link_target') == target):
+                    return True
+    return False
+
+
+def legacy_retired_copy(group: Path, *, root: Path, platform: str, kind: str) -> Path | None:
+    """Identify an unchanged Core entry in a retirement folder without work.json."""
+    if re.fullmatch(r'[0-9a-f]{32}', group.name):
+        entries = list(group.iterdir())
+        if len(entries) != 1:
+            return None
+        backup = entries[0]
+        name = backup.name
+    elif kind == 'skill' and (match := re.fullmatch(r'(.+)-\d{8}T\d{6}Z?(?:-\d+)?', group.name)):
+        backup, name = group, match[1]
+    else:
+        return None
+    if kind == 'command':
+        if (platform == 'claude' and name == RETIRED_COMMAND and path_entry_kind(backup) == 'non-directory'
+                and backup.is_file() and command_body_matches(backup.read_text(encoding='utf-8'),
+                                                              COMMAND_TEMPLATE, ignore_trailing_lf=True)):
+            return backup
+        return None
+    if name not in RETIRED_SKILLS:
+        return None
+    if backup.is_symlink():
+        return backup if _recorded_link(backup, root, platform) else None
+    classified = classify_skill_root(backup, expected_asset_id=name, whole_copy=True)
+    marker = classified.marker or {}
+    if (classified.ownership == OWNERSHIP_GHOST_ALICE_MANAGED and marker.get('platform') == platform
+            and _core_skill_marker(marker)):
+        return backup
+    return None
+
+
 def _work_for(path, backup_root, platform, kind):
     root = Path(backup_root)
-    if root.is_symlink():
-        raise ValueError(f'retirement backup root is a link: {root}')
-    if not root.exists():
+    root_kind = path_entry_kind(root)
+    if root_kind == 'absent':
         return None
+    if root_kind != 'directory':
+        raise ValueError(f'invalid retirement backup root: {root}')
     matches = []
     for folder in sorted(root.iterdir()):
         work_path = folder/'work.json'
-        if folder.is_symlink() or not folder.is_dir() or not _present(work_path):
+        if path_entry_kind(folder) != 'directory' or not _present(work_path):
             continue
         if work_path.is_symlink():
             raise ValueError(f'retirement work record is a link: {work_path}')
@@ -189,39 +254,50 @@ def _restore_no_replace(source, destination):
         raise OSError(code, 'atomic no-replace restore failed: '+os.strerror(code), str(source), None, str(destination))
 
 
-def _retire(path, *, ownership, backup_root, platform, source_root, pending_root, baseline=None,
-            link_target=None, kind='skill', evidence=None):
-    from uninstall_cleanup import platforms_referencing_target, release_target_records
+def _other_hosts(path, pending_root, platform):
+    from uninstall_cleanup import platforms_referencing_target
+
+    return platforms_referencing_target(path,
+        current_manifest=Path(pending_root)/'install-state'/f'{platform}.json', current_platform=platform)
+
+
+def _retire(path, *, ownership, backup_root, platform, pending_root, others, baseline=None,
+            kind='skill', evidence=None):
+    from uninstall_cleanup import release_target_records
 
     path = Path(path).absolute()
     pending_root = Path(pending_root)
-    previous = _work_for(path, backup_root, platform, kind)
-    if previous:
-        work_path, work = previous
-    else:
-        others = platforms_referencing_target(path,
-            current_manifest=pending_root/'install-state'/f'{platform}.json', current_platform=platform)
-        if others:
-            release_target_records(root=pending_root, platform=platform, destination=path, kind=kind, provider='core')
-            return dict(action='retired-incomplete', path=str(path), ownership=ownership,
-                        reason='shared-retired-asset-still-discoverable', shared_platforms=others,
-                        records_released=True)
-        identifier = uuid.uuid4().hex
-        backup = Path(backup_root).absolute()/identifier/path.name
-        work_path = backup.parent/'work.json'
-        entry_identity = _entry_identity(path)
-        identity = content_identity(path)
-        current_hash = (hashlib.sha256(str(path.readlink()).encode()).hexdigest() if link_target is not None else
-                        hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else _digest(_content_hashes(path)))
-        work = dict(schema_version=1, id=identifier, phase='prepared', platform=platform, provider='core', kind=kind,
-                    source_path=str(path), backup_path=str(backup), ownership=ownership,
-                    evidence=evidence or {}, content_identity=identity, entry_identity=entry_identity,
-                    current_hash=current_hash,
-                    snapshot_hash=_digest(baseline), pending_id='retired-'+identifier,
-                    created_at=datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'))
-        if link_target is not None:
-            work['link_target'] = link_target
-        _write_work(work_path, work)
+    if others:
+        release_target_records(root=pending_root, platform=platform, destination=path, kind=kind, provider='core')
+        return dict(action='retired-incomplete', path=str(path), ownership=ownership,
+                    reason='shared-retired-asset-still-discoverable', shared_platforms=others,
+                    records_released=True)
+    if ownership == OWNERSHIP_GHOST_ALICE_MANAGED:
+        assert_mutation_path(path.parent if path.is_symlink() else path)
+        remove_path(path)
+        release_target_records(root=pending_root, platform=platform, destination=path, kind=kind, provider='core')
+        return dict(action='retired-managed', path=str(path), ownership=ownership, platform=platform,
+                    provider='core', kind=kind, records_released=True)
+
+    identifier = uuid.uuid4().hex
+    backup = Path(backup_root).absolute()/identifier/path.name
+    work_path = backup.parent/'work.json'
+    current_hash = hashlib.sha256(path.read_bytes()).hexdigest() if kind == 'command' else _digest(_content_hashes(path))
+    work = dict(schema_version=1, id=identifier, phase='prepared', platform=platform, provider='core', kind=kind,
+                source_path=str(path), backup_path=str(backup), ownership=ownership,
+                evidence=evidence or {}, content_identity=content_identity(path), entry_identity=_entry_identity(path),
+                current_hash=current_hash, snapshot_hash=_digest(baseline), pending_id='retired-'+identifier,
+                created_at=datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'))
+    _write_work(work_path, work)
+    return _finish_retirement(work_path, work, pending_root)
+
+
+def _finish_retirement(work_path, work, pending_root):
+    """Finish a recorded move, including an interrupted upgrade."""
+    from uninstall_cleanup import release_target_records
+
+    path = Path(work['source_path'])
+    platform, kind = work['platform'], work['kind']
     backup = Path(work['backup_path'])
     result = dict(action='retired-managed', path=str(path), backup_path=str(backup), work_path=str(work_path),
                   ownership=work['ownership'], platform=platform, provider='core', kind=kind,
@@ -242,8 +318,7 @@ def _retire(path, *, ownership, backup_root, platform, source_root, pending_root
     if source_present:
         if work['phase'] != 'prepared':
             return dict(result, action='retired-incomplete', reason='retirement-original-recreated')
-        others = platforms_referencing_target(path,
-            current_manifest=pending_root/'install-state'/f'{platform}.json', current_platform=platform)
+        others = _other_hosts(path, pending_root, platform)
         if others:
             release_target_records(root=pending_root, platform=platform, destination=path, kind=kind, provider='core')
             return dict(result, action='retired-incomplete', reason='shared-retired-asset-still-discoverable',
@@ -309,21 +384,21 @@ def _inventory_target(path, pending_root, platform):
     return matches[0] if matches else None
 
 
-def _release_missing_skill_records(path, pending_root, platform, recorded):
-    """No move is pending. Release only a confirmed Core reference to the absent skill."""
+def _release_missing_records(path, pending_root, platform, kind, recorded=None):
+    """Release only a confirmed Core reference after the entry has gone."""
     from uninstall_cleanup import release_target_records
 
     targets = (installed_payload.read(pending_root) or {}).get('targets', {})
     key = installed_payload.target_key(path, targets)
     if key in targets:
         entry = targets[key]
-        if (not isinstance(entry, dict) or entry.get('kind') != 'skill' or
+        if (not isinstance(entry, dict) or entry.get('kind') != kind or
                 entry.get('provider') != 'core' or entry.get('name') != path.name or
                 platform not in installed_payload.target_hosts(key, entry)):
             return False
     elif not recorded:
         return False
-    release_target_records(root=pending_root, platform=platform, destination=path, kind='skill', provider='core')
+    release_target_records(root=pending_root, platform=platform, destination=path, kind=kind, provider='core')
     return True
 
 
@@ -332,33 +407,30 @@ def retire_skill(path, *, platform, source_root, pending_root):
     if path.name not in RETIRED_SKILLS:
         raise ValueError('asset is not a retired Core skill')
     backup_root = Path(pending_root)/'deprecated-skill-backups'
-    if _work_for(path, backup_root, platform, 'skill'):
-        return _retire(path, ownership=None, backup_root=backup_root, platform=platform,
-                       source_root=source_root, pending_root=pending_root)
+    if previous := _work_for(path, backup_root, platform, 'skill'):
+        return _finish_retirement(*previous, Path(pending_root))
     present = _present(path)
     recorded = _inventory_target(path, pending_root, platform)
     if recorded and (recorded['target_name'] != path.name or recorded.get('owner') == 'addon' or recorded.get('addon_id')):
         return dict(action='preserved' if present else 'absent', path=str(path), reason='different-inventory-target')
     if not present:
-        released = _release_missing_skill_records(path, pending_root, platform, recorded)
+        released = _release_missing_records(path, pending_root, platform, 'skill', recorded)
         return dict(action='absent', path=str(path), records_released=released)
-    classification = classify_skill_root(path, expected_asset_id=path.name, repo_root=Path(source_root), whole_copy=True)
-    evidence = dict(classification_reason=classification.reason)
+    others = _other_hosts(path, pending_root, platform)
     if path.is_symlink():
         target = path.resolve(strict=False)
         expected = (Path(source_root)/path.name).resolve(strict=False)
         recorded_source = recorded.get('source_path') if recorded else None
         if target == expected or (isinstance(recorded_source, str) and recorded_source
                                  and target == Path(recorded_source).resolve(strict=False)):
-            evidence.update(source_path=recorded_source or str(expected), install_target=recorded)
-            return _retire(path, ownership=OWNERSHIP_GHOST_ALICE_MANAGED,
-                backup_root=backup_root, platform=platform,
-                source_root=source_root, pending_root=pending_root, link_target=str(path.readlink()), evidence=evidence)
-        return dict(action='preserved', path=str(path), ownership=classification.ownership, reason='unproven-retired-link')
+            return _retire(path, ownership=OWNERSHIP_GHOST_ALICE_MANAGED, others=others,
+                           backup_root=backup_root, platform=platform, pending_root=pending_root)
+        return dict(action='preserved', path=str(path), reason='unproven-retired-link')
+    classification = classify_skill_root(path, expected_asset_id=path.name, repo_root=Path(source_root), whole_copy=True)
     if classification.ownership not in {OWNERSHIP_GHOST_ALICE_MANAGED, OWNERSHIP_EXTERNALLY_MODIFIED_MANAGED}:
         return dict(action='preserved', path=str(path), ownership=classification.ownership, reason=classification.reason)
     marker = classification.marker or {}
-    if marker.get('owner') != 'ghost-alice' or marker.get('addon_id') or marker.get('provided_kind') != 'skill':
+    if not _core_skill_marker(marker):
         return dict(action='preserved', path=str(path), reason='unproven-retired-core-marker')
     previous_source = marker.get('source_repo')
     recorded_source = recorded.get('source_path') if recorded else None
@@ -370,32 +442,34 @@ def retire_skill(path, *, platform, source_root, pending_root):
         return dict(action='preserved', path=str(path), reason='unproven-retired-source')
     if marker.get('platform') != platform and recorded is None:
         return dict(action='preserved', path=str(path), reason='unproven-retired-platform')
-    evidence.update(source_repo=previous_source, source_commit=marker.get('source_commit'), install_target=recorded)
-    return _retire(path, ownership=classification.ownership,
+    evidence = dict(classification_reason=classification.reason, source_repo=previous_source,
+                    source_commit=marker.get('source_commit'), install_target=recorded)
+    return _retire(path, ownership=classification.ownership, others=others,
         backup_root=backup_root, platform=platform,
-        source_root=source_root, pending_root=pending_root, baseline=marker, evidence=evidence)
+        pending_root=pending_root, baseline=marker, evidence=evidence)
 
 
 def retire_command(path, *, source_root, pending_root=None):
     path = Path(path).absolute()
     pending_root = Path(pending_root) if pending_root is not None else locations.record_root()
     backup_root = path.parent.parent/'retired-command-backups'
-    if path.name != 'jailbreak-detector.md':
+    if path.name != RETIRED_COMMAND:
         return {'action':'preserved', 'path':str(path)}
-    if _work_for(path, backup_root, 'claude', 'command'):
-        return _retire(path, ownership=None, backup_root=backup_root, platform='claude',
-                       source_root=source_root, pending_root=pending_root, kind='command')
+    if previous := _work_for(path, backup_root, 'claude', 'command'):
+        return _finish_retirement(*previous, pending_root)
     if not _present(path):
-        return dict(action='absent', path=str(path))
-    if not path.is_file() or path.is_symlink():
+        released = _release_missing_records(path, pending_root, 'claude', 'command')
+        return dict(action='absent', path=str(path), records_released=released)
+    others = _other_hosts(path, pending_root, 'claude')
+    if path_entry_kind(path) != 'non-directory' or not path.is_file():
         return {'action':'preserved', 'path':str(path), 'reason':'unknown-command-ownership'}
-    original = '@jailbreak-detector/SKILL.md\n\n$ARGUMENTS\n'
     content = path.read_text(encoding='utf-8')
     if not content.startswith('@jailbreak-detector/SKILL.md\n') or '$ARGUMENTS' not in content:
         return {'action':'preserved', 'path':str(path), 'reason':'unknown-command-ownership'}
-    ownership = OWNERSHIP_GHOST_ALICE_MANAGED if content.rstrip('\n') == original.rstrip('\n') else OWNERSHIP_EXTERNALLY_MODIFIED_MANAGED
-    return _retire(path, ownership=ownership, backup_root=backup_root,
-        platform='claude', source_root=source_root, pending_root=pending_root, baseline=original, kind='command',
+    unchanged = command_body_matches(content, COMMAND_TEMPLATE, ignore_trailing_lf=True)
+    ownership = OWNERSHIP_GHOST_ALICE_MANAGED if unchanged else OWNERSHIP_EXTERNALLY_MODIFIED_MANAGED
+    return _retire(path, ownership=ownership, backup_root=backup_root, others=others,
+        platform='claude', pending_root=pending_root, baseline=COMMAND_TEMPLATE, kind='command',
         evidence=dict(classification_reason='retired-command-template'))
 
 
@@ -410,7 +484,7 @@ def retire_obsolete_skills_and_command(
         for name in RETIRED_SKILLS
     ]
     if platform == 'claude' and commands_root is not None:
-        tasks.append((retire_command, commands_root / 'jailbreak-detector.md',
+        tasks.append((retire_command, commands_root / RETIRED_COMMAND,
                       dict(source_root=source_root, pending_root=ghost_root)))
 
     unfinished = []
