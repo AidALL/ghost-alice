@@ -2,6 +2,8 @@
 
 [🇺🇸 English](./addons.md) | [🇰🇷 한국어](../ko/reference/addons.md)
 
+[Documentation](../README.md)
+
 Addons extend a Ghost-ALICE OS install with optional capability packages on top of the core skills. This page guides the human user in choosing an addon install source among repositories, tenant packages and local development checkouts. They all enter through the same installer entrypoint.
 
 For the full install command surface, read [installation](../getting-started/installation.md). For how to package an addon you build or bring in, read the [addon authoring guide](https://github.com/AidALL/ghost-alice/wiki/Addon-Authoring).

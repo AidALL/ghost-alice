@@ -1,4 +1,4 @@
-"""Claude native intake origin: queue order, waiting records and notices.
+"""Claude native intake origin: input recording and transcript row ownership.
 
 Dependencies: Python standard library. Every ledger and transcript lives in a
 temporary directory; no test reads or writes an installed ledger.
@@ -9,15 +9,17 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
-import time
+import uuid
 import unittest
-from contextlib import closing
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'session-intent-analyzer' / 'scripts'))
 import session_intent_ledger as ledger
 import test_native_transcript as shapes
+import claude_context_adapter as adapter
+import native_transcript as native
+from test_claude_context_adapter import id_line_row, prefix_boundary
 
 SESSION = shapes.SESSION
 
@@ -36,116 +38,302 @@ class IntakeOriginQueueTests(unittest.TestCase):
         self.log.write_text('')
         self.coords = dict(root=self.root, platform='claude', session_id=SESSION)
 
-    def stage(self, text, row=None):
-        """Stage one hook observation, then append its native row when the host wrote one."""
-        prompt_id = row.get('promptId') if row else None
-        ledger.stage_native_input(**self.coords, raw_input=text, prompt_id=prompt_id, transcript_path=str(self.log))
+    def stage(self, text, row=None, *, prompt_id=None, boundary=None):
+        observation = ledger.build_input_observation(platform='claude', session_id=SESSION, raw_input=text)
+        if boundary is None:
+            boundary = native.capture_append_boundary(str(self.log))
+        ledger.stage_native_input(**self.coords, raw_input=text, prompt_id=prompt_id or (row or {}).get('promptId'),
+                                  observation=observation, transcript_boundary=boundary)
+        event_id = observation['input_event_id']
         if row is not None:
-            self.append(row)
-        return ledger.read_session_state(**self.coords)['pending_native_inputs'][-1]['transport_observation_id']
+            self.deliver(event_id, row)
+        return event_id
+
+    def legacy(self, text, prompt_id='typed'):
+        """Write the old on-disk delivery without an input ID or a recorded input."""
+        entry = dict(platform='claude', session_id=SESSION, native_prompt_id=prompt_id, observed_at=ledger.utc_now(),
+                     input_digest=digest(text), input_char_count=len(text), transport_observation_id=uuid.uuid4().hex,
+                     transcript_boundary=prefix_boundary(self.log.resolve(), self.log.read_bytes(), self.log.stat().st_size))
+        with ledger.storage_transaction(self.root) as connection:
+            state = ledger._load_state_for_update(connection, ledger.session_paths(**self.coords), 'claude', SESSION)
+            state['pending_native_inputs'].append(entry)
+            ledger._write_state_and_event(connection, state, dict(event='native-input-staged', ts=entry['observed_at'],
+                recording_path='hook', **{k: entry[k] for k in ('platform', 'session_id', 'transport_observation_id',
+                                                               'input_digest', 'input_char_count')}))
+        return entry['transport_observation_id']
+
+    def deliver(self, event_id, row):
+        key = row.get('uuid', 'user-' + event_id)
+        self.append(dict(row, uuid=key))
+        self.append(id_line_row(event_id, uuid='hook-' + key, parent=key))
 
     def append(self, row):
         with self.log.open('a', encoding='utf-8') as stream:
             stream.write(json.dumps(row) + '\n')
 
     def reconcile(self):
-        """The PreToolUse or Stop wrapper's call, after the host appended the turn's input."""
-        return ledger.reconcile_native_inputs(**self.coords, record_wait=True)
+        return ledger.reconcile_native_inputs(**self.coords)
 
     def events(self, name=None):
         return [event for event in ledger.read_session_events(**self.coords) if name is None or event['event'] == name]
 
+    def texts(self):
+        with ledger._read_connection(self.root) as connection:
+            return connection.execute('SELECT input_event_id,input_text FROM core_input_texts ORDER BY event_sequence').fetchall()
+
     def human(self, text):
-        self.stage(text, shapes.typed_human(text))
+        event_id = self.stage(text, shapes.typed_human(text))
         state = self.reconcile()
+        self.assertEqual(state['latest_input_event_id'], event_id)
         self.assertEqual(state['latest_input_digest'], digest(text))
+        self.assertFalse(state['pending_native_inputs'])
         return state
 
-    def assert_context_refuses_writes(self, state):
-        with self.assertRaisesRegex(ValueError, 'the context input of the current SDK-started turn does not provide the recorded input binding required for this write'):
-            ledger.record_turn(**self.coords, expected_input_event_id=state['latest_input_event_id'] or None,
-                               intent_delta={'current_goal': 'No authority from a non-human turn'})
+    def test_invalid_queue_entry_rolls_back_the_input_and_leaves_the_previous_queue_readable(self):
+        current = self.stage('first')
+        before = self.events()
+        observation = ledger.build_input_observation(platform='claude', session_id=SESSION, raw_input='second')
+        boundary = native.capture_append_boundary(str(self.log))
+        for invalid in (dict(observation=dict(observation, input_event_id='bad')),
+                        dict(transport_observation_id='bad'), dict(transcript_boundary='bad')):
+            with self.subTest(field=next(iter(invalid))):
+                args = dict(observation=observation, transcript_boundary=boundary)
+                with self.assertRaises(ValueError):
+                    ledger.stage_native_input(**self.coords, raw_input='second', prompt_id=None, **(args | invalid))
+        self.assertEqual(self.events(), before)
+        self.assertEqual(self.texts(), [(current, 'first')])
+        self.assertEqual(self.reconcile()['latest_input_event_id'], current)
 
-    def test_desktop_child_brief_is_sdk_context_without_human_authority(self):
-        brief = 'Implement the approved design.'
-        self.stage(brief, shapes.desktop_sdk(brief))
+    def test_hook_records_the_input_before_the_row_and_reconciliation_never_records_it_again(self):
+        text = 'A private message with trailing spaces.  '
+        event_id = self.stage(text)
         state = self.reconcile()
-        self.assertEqual(state['pending_native_inputs'], [])
-        self.assertTrue(state['current_context_input_event_id'])
-        self.assertEqual(state['latest_input_event_id'], '')
-        self.assertEqual([event['actor'] for event in self.events('native-input-resolved')], ['sdk'])
-        self.assert_context_refuses_writes(state)
+        entry, = state['pending_native_inputs']
+        self.assertEqual(state['latest_input_event_id'], event_id)
+        self.assertEqual(entry['input_event_id'], event_id)
+        self.assertEqual(self.texts(), [(event_id, text)])
+        self.assertNotIn(text, json.dumps([entry, self.events()]))
+        self.assertEqual([e['input_event_id'] for e in self.events()], [event_id, event_id])
+        self.deliver(event_id, dict(shapes.typed_human(text), promptId='different'))
+        self.assertFalse(self.reconcile()['pending_native_inputs'])
+        self.reconcile()
+        self.assertEqual([e['event'] for e in self.events()],
+                         ['input-observed', 'native-input-staged', 'native-input-resolved'])
+        self.assertEqual(self.texts(), [(event_id, text)])
 
-    def test_typed_input_after_a_brief_starts_the_child_intent_record(self):
-        brief, typed = 'Implement the approved design.', 'Try again'
-        self.stage(brief, shapes.desktop_sdk(brief))
-        self.stage(typed, shapes.typed_human(typed))
-        state = self.reconcile()
-        self.assertEqual(state['latest_input_digest'], digest(typed))
-        self.assertEqual(state['current_context_input_event_id'], '')
-        self.assertEqual([event['actor'] for event in self.events('native-input-resolved')], ['sdk', 'human'])
-        self.assertEqual(self.events('native-input-superseded'), [])
-        ledger.record_turn(**self.coords, expected_input_event_id=state['latest_input_event_id'],
-                           intent_delta={'current_goal': 'Typed input authorizes the child session'})
+    def test_equal_text_and_reverse_arrival_keep_each_input_on_its_own_row(self):
+        first = self.stage('Same')
+        second = self.stage('Same')
+        self.assertNotEqual(first, second)
+        self.deliver(second, dict(shapes.typed_human('Same'), uuid='second'))
+        self.deliver(first, dict(shapes.queued_human('Same'), uuid='first'))
+        self.assertFalse(self.reconcile()['pending_native_inputs'])
+        self.assertEqual([(e['input_event_id'], e['link_key']) for e in self.events('native-input-resolved')],
+                         [(first, 'first'), (second, 'second')])
+        self.assertEqual(self.texts(), [(first, 'Same'), (second, 'Same')])
 
-    def test_unlocated_row_before_a_human_row_no_longer_blocks_it(self):
-        missing = self.stage('Cross-session message without a matching native row.')
-        typed = 'Typed after the message.'
-        later = self.stage(typed, shapes.typed_human(typed))
-        state = self.reconcile()
-        self.assertEqual(state['pending_native_inputs'], [])
-        self.assertEqual(state['intake_status'], 'observed')
-        self.assertEqual(state['latest_input_digest'], digest(typed))
-        superseded = self.events('native-input-superseded')
-        self.assertEqual(len(superseded), 1)
-        self.assertEqual(superseded[0]['transport_observation_id'], missing)
-        self.assertEqual(superseded[0]['superseded_by_transport_observation_id'], later)
-        self.assertEqual((superseded[0]['actor'], superseded[0]['cause']), ('unknown', 'row-not-found'))
-        self.assertNotIn('native_row', superseded[0])
-        self.assertEqual(len(self.events('input-observed')), 1)
+    def test_an_unrecorded_prompt_never_supplies_an_equal_input_with_a_row(self):
+        event = self.stage('same')
+        self.append(dict(shapes.queued_human('same'), uuid='unrecorded'))
+        self.assertTrue(self.reconcile()['pending_native_inputs'])
+        self.deliver(event, dict(shapes.queued_human('same'), uuid='recorded'))
+        self.assertFalse(self.reconcile()['pending_native_inputs'])
+        self.assertEqual([e['link_key'] for e in self.events('native-input-resolved')], ['recorded'])
 
-    def test_unknown_row_without_a_later_human_waits_and_is_recorded_once(self):
-        before = self.human('Earlier typed request.')
-        text = 'A turn from a host that Ghost-ALICE does not recognize.'
-        blocked = self.stage(text, dict(shapes.desktop_sdk(text), entrypoint='claude-vscode'))
-        for _ in range(2):
-            state = self.reconcile()
-        self.assertEqual(len(state['pending_native_inputs']), 1)
-        self.assertEqual(state['latest_input_event_id'], before['latest_input_event_id'])
-        with self.assertRaisesRegex(ValueError, 'native input origin is pending'):
-            ledger.record_turn(**self.coords, expected_input_event_id=before['latest_input_event_id'],
-                               intent_delta={'current_goal': 'Pending origin refuses writes'})
-        waiting = self.events('native-input-waiting')
-        self.assertEqual(len(waiting), 1)
-        self.assertEqual(waiting[0]['transport_observation_id'], blocked)
-        self.assertTrue(waiting[0]['cause'].startswith('unknown-actor:'))
-        self.assertNotIn(text, json.dumps(waiting[0]))
-        self.assertEqual(state['native_input_waiting']['transport_observation_id'], blocked)
-
-    def test_a_row_text_that_cannot_be_encoded_does_not_fail_the_reconcile(self):
-        missing = self.stage('Prompt whose native row the host never wrote.')
-        # json.dumps escapes the unpaired surrogate; json.loads returns it as text that UTF-8 cannot encode.
+    def test_an_unlocated_input_keeps_its_text_and_never_claims_a_late_row(self):
+        first = self.stage('same')
         self.append(dict(shapes.typed_human('broken \ud800 row'), promptId=None))
-        typed = 'Typed after the broken row.'
-        self.stage(typed, shapes.typed_human(typed))
-        state = self.reconcile()
-        self.assertEqual(state['pending_native_inputs'], [])
-        self.assertEqual(state['latest_input_digest'], digest(typed))
-        superseded = self.events('native-input-superseded')
-        self.assertEqual([(event['transport_observation_id'], event['cause']) for event in superseded],
-                         [(missing, 'row-not-found')])
+        second = self.stage('same', dict(shapes.queued_human('same'), uuid='second'))
+        self.assertFalse(self.reconcile()['pending_native_inputs'])
+        self.deliver(first, dict(shapes.typed_human('same'), uuid='late'))
+        self.reconcile()
+        self.assertEqual([e['input_event_id'] for e in self.events('native-input-unlocated')], [first])
+        self.assertEqual([e['link_key'] for e in self.events('native-input-resolved')], ['second'])
+        self.assertEqual(self.texts(), [(first, 'same'), (second, 'same')])
 
-    def test_notice_check_reads_without_a_write_lock_when_nothing_is_due(self):
-        self.human('Typed request.')
-        blocker = sqlite3.connect(self.root / 'ghost-state.sqlite3', isolation_level=None)
-        blocker.execute('BEGIN IMMEDIATE')
-        try:
-            started = time.monotonic()
-            self.assertIsNone(ledger.claim_native_input_notice(**self.coords))
-            self.assertLess(time.monotonic() - started, 2)
-        finally:
-            blocker.execute('ROLLBACK')
-            blocker.close()
+    def test_two_possible_rows_never_bind_the_first_input(self):
+        event = self.stage('hello')
+        for key in ('one', 'two'):
+            self.deliver(event, dict(shapes.typed_human('hello'), uuid=key))
+        self.assertTrue(self.reconcile()['pending_native_inputs'])
+        self.assertFalse(self.events('native-input-resolved'))
+        self.stage('notice', shapes.queued_app_event('notice'))
+        self.assertFalse(self.reconcile()['pending_native_inputs'])
+        self.assertEqual(self.events('native-input-unlocated')[0]['input_event_id'], event)
+
+    def test_all_senders_get_a_link_key_and_an_input_but_only_sdk_gets_a_frozen_original(self):
+        unknown = shapes.queued(dict(type='queued_command', prompt='text', rowSource='local'))
+        cases = [('sdk', shapes.desktop_sdk('text')), ('human', shapes.queued_human('text')),
+                 ('unknown', unknown), ('context', shapes.queued_app_event('text')),
+                 ('notification', shapes.queued_peer('text'))]
+        ids = [self.stage('text', dict(row, uuid=actor)) for actor, row in cases]
+        state = self.reconcile()
+        self.assertFalse(state['pending_native_inputs'])
+        self.assertEqual(state['latest_input_event_id'], ids[-1])
+        self.assertEqual([(e['actor'], e['link_key'], e['input_event_id']) for e in self.events('native-input-resolved')],
+                         [(actor, actor, event) for (actor, _), event in zip(cases, ids)])
+        with ledger._read_connection(self.root) as connection:
+            self.assertEqual(connection.execute('SELECT input_event_id FROM core_context_intakes').fetchall(), [(ids[0],)])
+            self.assertEqual(ledger._context_input_binding(connection, self.root, state, ids[0])['native_input_record'], 1)
+
+    def test_pending_notification_cannot_block_writes_bound_to_the_first_input(self):
+        first = self.stage('first', shapes.typed_human('first'))
+        second = self.stage('notice')
+        ledger.record_turn(**self.coords, expected_input_event_id=first, intent_delta={'current_goal': 'Answer first'})
+        state = self.reconcile()
+        self.assertEqual((state['latest_input_event_id'], state['answered_input_event_id']), (second, first))
+        self.assertEqual(state['pending_native_inputs'][0]['input_event_id'], second)
+        self.assertEqual(state['intake_status'], 'observed')
+
+    def test_io_error_preserves_the_head_even_if_a_later_input_is_visible(self):
+        head = self.stage('missing')
+        self.stage('later', shapes.typed_human('later'))
+        before = self.events()
+        with mock.patch.object(adapter.TranscriptSnapshot, 'read', side_effect=PermissionError), \
+             mock.patch.object(ledger, '_later_located') as probe:
+            state = self.reconcile()
+            probe.assert_not_called()
+        self.assertEqual(self.events(), before)
+        self.assertEqual(state['pending_native_inputs'][0]['input_event_id'], head)
+        self.assertFalse(self.reconcile()['pending_native_inputs'])
+
+    def test_scan_starts_at_the_previous_boundary_when_the_row_predates_its_hook(self):
+        self.log.write_bytes(b'{}\n' * 2000)
+        self.stage('one', shapes.typed_human('one'))
+        start = self.log.stat().st_size
+        self.append(dict(shapes.queued_human('two'), uuid='second'))
+        second = self.stage('two')
+        self.append(id_line_row(second, uuid='hook', parent='second'))
+        state = self.reconcile()
+        self.assertFalse(state['pending_native_inputs'])
+        self.assertEqual(self.events('native-input-resolved')[-1]['native_row']['start_offset'], start)
+        self.assertGreater(state['native_input_last_boundary']['offset'], start)
+
+    def test_scan_chooses_the_earlier_offset_only_for_the_same_path(self):
+        previous = dict(path='a', offset=20)
+        state = dict(native_input_last_boundary=previous)
+        for candidate in (None, dict(path='a', offset=20), dict(path='a', offset=22)):
+            self.assertIs(ledger._scan_boundary(state, candidate), previous)
+        for candidate in (dict(path='a', offset=19), dict(path='b', offset=22)):
+            self.assertIs(ledger._scan_boundary(state, candidate), candidate)
+
+    def test_legacy_stage_requires_a_unique_prompt_id_and_text(self):
+        self.legacy('old')
+        self.append(shapes.queued_human('old'))
+        self.append(dict(shapes.typed_human('old'), promptId='other'))
+        self.assertTrue(self.reconcile()['pending_native_inputs'])
+        self.append(dict(shapes.typed_human('old'), uuid='original'))
+        state = self.reconcile()
+        self.assertFalse(state['pending_native_inputs'])
+        event, = self.events('staged-input-recorded')
+        self.assertEqual(state['latest_input_event_id'], event['event_id'])
+        self.assertEqual(self.texts(), [(event['event_id'], 'old')])
+        self.assertFalse(self.events('input-observed'))
+
+    def test_legacy_queue_cannot_replace_a_new_input_and_a_missing_legacy_row_gets_no_text(self):
+        self.legacy('absent')
+        self.legacy('old')
+        self.append(shapes.typed_human('old'))
+        current = self.stage('new', shapes.typed_human('new'))
+        self.assertEqual(self.reconcile()['latest_input_event_id'], current)
+        missing, old = self.events('staged-input-recorded')
+        self.assertEqual(self.events('native-input-unlocated')[0]['input_event_id'], missing['event_id'])
+        self.assertEqual(self.texts(), [(current, 'new'), (old['event_id'], 'old')])
+        self.assertFalse(self.events('staged-input-made-current'))
+
+    def test_an_assigned_row_cannot_be_taken_in_this_or_the_next_call(self):
+        boundary = native.capture_append_boundary(str(self.log))
+        first = self.stage('same', dict(shapes.typed_human('same'), uuid='original'))
+        second = self.stage('same', boundary=boundary)
+        self.append(id_line_row(second, uuid='other', parent='original'))
+        self.assertTrue(self.reconcile()['pending_native_inputs'])
+        self.assertTrue(self.reconcile()['pending_native_inputs'])
+        self.assertEqual([e['input_event_id'] for e in self.events('native-input-resolved')], [first])
+
+    def test_a_new_assignment_also_reserves_the_same_uuidless_row_in_a_copied_file(self):
+        self.legacy('same')
+        self.append(shapes.typed_human('same'))
+        original = self.log.read_bytes()
+        self.log = self.log.with_name('copy.jsonl')
+        self.log.touch()
+        later = self.legacy('same')
+        self.log.write_bytes(original)
+        for _ in range(2):
+            pending, = self.reconcile()['pending_native_inputs']
+            self.assertEqual(pending['transport_observation_id'], later)
+            self.assertEqual(len(self.events('native-input-resolved')), 1)
+
+    def test_a_duplicate_uuid_cannot_redirect_an_id_line_to_an_unrelated_row(self):
+        event = self.stage('same')
+        row = dict(shapes.typed_human('same'), uuid='duplicate')
+        self.deliver(event, row)
+        self.append(row)
+        self.assertTrue(self.reconcile()['pending_native_inputs'])
+        self.assertFalse(self.events('native-input-resolved'))
+
+    def test_a_broken_id_chain_cannot_free_its_prompt_for_a_legacy_delivery(self):
+        for duplicate in ('hook', 'middle', 'prompt', None):
+            with self.subTest(duplicate=duplicate):
+                self.root = self.root.parent / str(duplicate)
+                self.coords['root'] = self.root
+                self.log.write_bytes(b'')
+                self.legacy('same')
+                event = self.stage('same')
+                self.append(dict(shapes.typed_human('same'), uuid='prompt'))
+                self.append(dict(type='system', sessionId=SESSION, uuid='middle', parentUuid='prompt'))
+                self.append(id_line_row(event, uuid='hook', parent='middle'))
+                if duplicate:
+                    self.append(dict(type='system', sessionId=SESSION, uuid=duplicate, parentUuid='unrelated'))
+                state = self.reconcile()
+                self.assertEqual(len(state['pending_native_inputs']), 2 if duplicate else 0)
+                self.assertEqual([e['input_event_id'] for e in self.events('native-input-resolved')],
+                                 [] if duplicate else [event])
+                self.assertEqual(self.texts(), [(event, 'same')])
+
+    def test_legacy_assignment_under_an_old_file_key_reserves_only_a_matching_row(self):
+        self.log.write_bytes(b'{}\n' * 2000)
+        prefix = self.log.read_bytes()
+        for kind in ('native-input-resolved', 'native-input-superseded'):
+            with self.subTest(kind=kind):
+                self.root = self.root.parent / kind
+                self.coords['root'] = self.root
+                self.log.write_bytes(prefix)
+                transport = self.legacy('old')
+                self.append(shapes.typed_human('old'))
+                row = dict(cursor_key=digest('former device'), start_offset=len(prefix), end_offset=self.log.stat().st_size)
+                with ledger.storage_transaction(self.root) as connection:
+                    state = ledger._load_state_for_update(connection, ledger.session_paths(**self.coords), 'claude', SESSION)
+                    state['pending_native_inputs'] = []
+                    ledger._write_state_and_event(connection, state, dict(event=kind, ts=ledger.utc_now(), platform='claude',
+                        session_id=SESSION, transport_observation_id=transport, native_row=row, actor='unknown'))
+                self.log.write_bytes(prefix)
+                self.legacy('old')
+                self.append(shapes.typed_human('old'))
+                self.assertTrue(self.reconcile()['pending_native_inputs'])
+                self.log.write_bytes(prefix)
+                self.legacy('new')
+                self.append(shapes.typed_human('new'))
+                self.assertFalse(self.reconcile()['pending_native_inputs'])
+                self.assertEqual([text for _, text in self.texts()], ['new'])
+                self.assertEqual(self.events('native-input-resolved')[-1]['native_row']['start_offset'], len(prefix))
+
+    def test_legacy_same_prompt_id_and_same_text_on_two_rows_is_ambiguous(self):
+        self.legacy('same')
+        for key in ('first', 'second'):
+            self.append(dict(shapes.typed_human('same'), uuid=key))
+        self.assertTrue(self.reconcile()['pending_native_inputs'])
+        self.assertFalse(self.events('native-input-resolved'))
+        self.assertFalse(self.texts())
+
+    def test_recheck_of_a_moved_row_uses_absolute_offsets_and_session_and_content(self):
+        raw = json.dumps(dict(shapes.typed_human('a'), uuid='old')).encode() + b'\n'
+        row = dict(start_offset=10, end_offset=10 + len(raw), cursor_key='other-device')
+        match = ledger._native_row_match
+        self.assertEqual(match(adapter, raw, row, SESSION, digest('a'), 1, base=10), ('old', 'a'))
+        for invalid in (dict(row, start_offset=True), dict(row, start_offset=9), dict(row, end_offset=11 + len(raw))):
+            self.assertIsNone(match(adapter, raw, invalid, SESSION, digest('a'), 1, base=10))
+        self.assertIsNone(match(adapter, raw, row, 'other', digest('a'), 1, base=10))
+        self.assertIsNone(match(adapter, raw, row, SESSION, digest('b'), 1, base=10))
 
     def test_failed_reconcile_is_recorded_once_per_session_with_a_count(self):
         self.human('Typed request.')
@@ -188,65 +376,6 @@ class IntakeOriginQueueTests(unittest.TestCase):
         self.log.unlink()
         self.human('First message of a session whose transcript file does not exist yet.')
 
-    def test_generation_boundary_reconcile_records_no_wait(self):
-        self.stage('Prompt whose native row the host has not appended yet.')
-        before = ledger.read_session_state(**self.coords)
-        events = len(self.events())
-        state = ledger.reconcile_native_inputs(**self.coords)
-        self.assertEqual(state, before)
-        self.assertEqual(len(self.events()), events)
-        self.assertIsNone(ledger.claim_native_input_notice(**self.coords))
-
-    def test_notice_is_claimed_once_per_session_and_cause(self):
-        claim = lambda: ledger.claim_native_input_notice(**self.coords)
-        self.assertIsNone(claim())
-        self.stage('First message without a native row.')
-        self.reconcile()
-        notice = claim()
-        self.assertEqual((notice['cause'], notice['pending_count']), ('row-not-found', 1))
-        self.assertIsNone(claim())
-        self.human('Typed input clears the wait.')
-        self.assertEqual(self.reconcile()['native_input_waiting'], {})
-        self.assertIsNone(claim())
-        self.stage('Second message without a native row.')
-        self.reconcile()
-        self.assertEqual(len(self.events('native-input-waiting')), 2)
-        self.assertIsNone(claim())
-        text = 'Unrecognized host turn.'
-        self.human('Typed input clears the second wait.')
-        self.stage(text, dict(shapes.desktop_sdk(text), entrypoint='claude-vscode'))
-        self.reconcile()
-        self.assertTrue(claim()['cause'].startswith('unknown-actor:'))
-        self.assertEqual(len(self.events('native-input-notice')), 2)
-
-    def test_input_typed_while_claude_works_becomes_the_current_human_input(self):
-        text = 'Stop and use the other file.'
-        self.stage(text, shapes.queued_human(text))
-        state = self.reconcile()
-        self.assertEqual(state['pending_native_inputs'], [])
-        self.assertEqual(state['latest_input_digest'], digest(text))
-        self.assertEqual([event['actor'] for event in self.events('native-input-resolved')], ['human'])
-        ledger.record_turn(**self.coords, expected_input_event_id=state['latest_input_event_id'],
-                           intent_delta={'current_goal': 'Mid-turn correction'})
-
-    def test_queued_app_event_is_context_without_wait_or_original(self):
-        before = self.human('Typed request.')
-        event_text = '<ci-monitor-event>Auto-fix enabled.</ci-monitor-event>'
-        self.stage(event_text, shapes.queued_app_event(event_text))
-        state = self.reconcile()
-        self.assertEqual(state['pending_native_inputs'], [])
-        self.assertEqual(state['native_input_waiting'], {})
-        self.assertEqual(state['latest_input_event_id'], before['latest_input_event_id'])
-        self.assertEqual(state['current_context_input_event_id'], '')
-        self.assertEqual(state['intake_status'], 'observed')
-        self.assertEqual(self.events('native-input-resolved')[-1]['actor'], 'context')
-        self.assertEqual(self.events('native-input-waiting'), [])
-        with closing(sqlite3.connect(self.root / 'ghost-state.sqlite3')) as connection:
-            self.assertIsNone(connection.execute('SELECT 1 FROM core_context_intakes').fetchone())
-        ledger.record_turn(**self.coords, expected_input_event_id=state['latest_input_event_id'],
-                           intent_delta={'current_goal': 'The typed request keeps its authority'})
-        self.assertIsNone(ledger.claim_native_input_notice(**self.coords))
-
     def test_queued_app_event_keeps_the_human_route(self):
         event = self.human('Push the branch and open the pull request.')['latest_input_event_id']
         ledger.record_turn(**self.coords, expected_input_event_id=event, intent_delta={'acceptance_criteria': [
@@ -254,6 +383,7 @@ class IntakeOriginQueueTests(unittest.TestCase):
                  work_unit_id='publish', contract_revision=1)]})
         candidate = {
             'schema_version': 'response-route.v1',
+            'declared_remaining_work': dict(schema_version='declared-remaining-work.v1', control='active', items=[]),
             'routing_surface': {'response_mode': 'normal', 'boundary_contract': 'required',
                                 'reason': 'authorized publication'},
             'work_units': [dict(work_unit_id='publish', contract_revision=1, kind='execution', selectable=True,
@@ -269,47 +399,24 @@ class IntakeOriginQueueTests(unittest.TestCase):
         self.assertEqual(state['response_route']['status'], 'ready')
         self.assertEqual(ledger.read_response_route(**self.coords)['status'], 'ready')
         ledger.record_response_route(**self.coords, expected_input_event_id=event, candidate=candidate,
-                                     boundary_ref='boundary-1')
+                                     expected_revision=state['ledger_revision'], boundary_ref='boundary-1')
 
-    def test_queued_peer_hand_back_keeps_the_current_human_input(self):
-        before = self.human('Typed request.')
-        text = '<agent-message from="worker">Subagent hand-back.</agent-message>'
-        self.stage(text, shapes.queued_peer(text))
-        state = self.reconcile()
-        self.assertEqual(state['pending_native_inputs'], [])
-        self.assertEqual(state['latest_input_event_id'], before['latest_input_event_id'])
-        self.assertEqual(state['current_context_input_event_id'], '')
-        self.assertEqual(self.events('native-input-resolved')[-1]['actor'], 'notification')
-
-    def test_task_notification_keeps_the_current_human_input(self):
-        before = self.human('Typed request.')
-        text = '<task-notification>done</task-notification>'
-        origin = dict(kind='task-notification', producer='session-task')
-        self.stage(text, dict(shapes.typed_human(text), promptSource='system', turnOrigin='task_notification',
-                              origin=origin, promptId=None))
-        state = self.reconcile()
-        self.assertEqual(state['pending_native_inputs'], [])
-        self.assertEqual(state['latest_input_event_id'], before['latest_input_event_id'])
-
-    def test_first_reconcile_clears_a_queue_staged_before_the_fix(self):
-        note = '<system-reminder>Linked sessions now.</system-reminder>'
-        self.stage(note, shapes.desktop_sdk(note))
-        self.stage('<cross-session-message>Child finished.</cross-session-message>',
-                   dict(shapes.typed_human('Another Claude session sent a message: <cross-session-message>'
-                                           'Child finished.</cross-session-message>'), isMeta=True, promptId=None))
-        event_text = '<ci-monitor-event>Auto-fix enabled.</ci-monitor-event>'
-        self.stage(event_text, shapes.queued_app_event(event_text))
-        correction = 'Mid-turn correction.'
-        self.stage(correction, shapes.queued_human(correction))
-        typed = 'Latest typed request.'
-        self.stage(typed, dict(shapes.typed_human(typed), promptId='latest'))
-        state = self.reconcile()
-        self.assertEqual(state['pending_native_inputs'], [])
-        self.assertEqual(state['latest_input_digest'], digest(typed))
-        self.assertEqual(state['current_context_input_event_id'], '')
-        self.assertEqual([event['actor'] for event in self.events('native-input-resolved')],
-                         ['sdk', 'context', 'human', 'human'])
-        self.assertEqual([event['cause'] for event in self.events('native-input-superseded')], ['row-not-found'])
+    def test_a_new_input_is_recorded_where_the_number_of_copied_events_is_unknown(self):
+        copied = dict(event='input-observed', platform='claude', session_id=SESSION, event_id='copied',
+                      input_event_id='copied', input_digest=digest('Copied request.'), input_char_count=15)
+        paths = ledger.session_paths(**self.coords)
+        ledger.write_json(paths['state'], dict(ledger.default_state('claude', SESSION), latest_input_event_id='copied',
+                                               latest_input_digest=copied['input_digest'], latest_input_char_count=15))
+        paths['events'].write_text(json.dumps(copied) + '\n', encoding='utf-8')
+        ledger.migrate_session(**self.coords)
+        with ledger.storage_transaction(self.root) as connection:
+            # An earlier release copied the files without recording how many events they held.
+            self.assertEqual(connection.execute('DELETE FROM legacy_import_counts').rowcount, 1)
+        state = self.human('Typed after the copy.')
+        with ledger._read_connection(self.root) as connection:
+            recorded = ledger._recorded_input(connection, state, state['latest_input_event_id'])
+            self.assertIsNone(ledger._recorded_input(connection, state, 'copied'))
+        self.assertEqual(recorded[1:3], (digest('Typed after the copy.'), len('Typed after the copy.')))
 
     def test_reconcile_reads_each_transcript_once(self):
         for index in range(30):

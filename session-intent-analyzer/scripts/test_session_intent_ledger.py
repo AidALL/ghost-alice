@@ -5,6 +5,9 @@ Dependencies: Python 3.11+ standard library only.
 
 from __future__ import annotations
 
+import copy
+import functools
+import io
 import json
 import os
 import sqlite3
@@ -13,7 +16,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
 
@@ -185,6 +190,124 @@ class SessionIntentLedgerTests(unittest.TestCase):
         self.assertEqual(state["routing_keywords"], ["calendar"])
         self.assertEqual(state["open_questions"], [])
         self.assertEqual(state["constraints"], ["Do not send email"])
+
+    def test_read_intent_returns_the_inputs_that_no_record_has_named(self) -> None:
+        root = self.tmpdir / "ledger"
+        coordinates = dict(root=root, platform="codex", session_id="s")
+
+        def observe(text):
+            observation = self.ledger.build_input_observation(platform="codex", session_id="s", raw_input=text)
+            self.ledger.record_turn(**coordinates, raw_input=text, observation=observation, recording_path="hook")
+            return observation["input_event_id"]
+
+        def inputs():
+            """The current input, the answered input and the unnamed inputs that --read-intent returns."""
+            result = self.run_cli(root, "--session-id", "s", "--read-intent")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            reference = json.loads(result.stdout)
+            return tuple(reference[key] for key in ("input_event_id", "answered_input_event_id",
+                                                    "unnamed_input_event_ids"))
+
+        earlier = observe("Earlier request")
+        self.ledger.record_turn(**coordinates, expected_input_event_id=earlier,
+                                intent_delta={"current_goal": "Answer the earlier request", "routing_summary": "Earlier goal"})
+        first = observe("First request")
+        second = observe("Second request")  # sent while the response model answers the first request
+        self.assertEqual(inputs(), (second, earlier, [first, second]))
+        listing = self.run_cli(root, "--session-id", "s", "--list-inputs")
+        self.assertEqual(listing.returncode, 0, listing.stderr)
+        rows = json.loads(listing.stdout)["inputs"]
+        self.assertEqual([(row["input_event_id"], row["summary"]) for row in rows],
+                         [(earlier, "Earlier goal"), (first, None), (second, None)])
+        self.assertNotIn("First request", listing.stdout)
+        request = self.run_cli(root, "--session-id", "s", "--read-input", first)
+        self.assertEqual(json.loads(request.stdout), dict(platform="codex", session_id="s",
+                                                        input_event_id=first, text="First request"))
+        wrong = self.run_cli(root, "--session-id", "other", "--read-input", first)
+        self.assertEqual(json.loads(wrong.stdout)["reason"], "input-text-unavailable")
+        self.ledger.record_turn(**coordinates, expected_input_event_id=first,
+                                intent_delta={"current_goal": "Answer the first request"})
+        event = self.ledger.read_session_events(**coordinates)[-1]
+        self.assertEqual((event["event"], event["input_event_id"]), ("intent-updated", first))
+        self.assertEqual(inputs(), (second, first, [second]))
+        self.ledger.record_turn(**coordinates, expected_input_event_id=second,
+                                intent_delta={"current_goal": "Answer the second request"})
+        self.assertEqual(inputs(), (second, second, []))
+        absent = self.run_cli(self.tmpdir / "absent", "--session-id", "s", "--read-intent")
+        self.assertEqual(absent.returncode, 0, absent.stderr)
+        self.assertEqual(json.loads(absent.stdout)["unnamed_input_event_ids"], [])
+
+    def test_resume_returns_each_missing_input_once_in_receipt_order(self):
+        root = self.tmpdir / "ledger"
+        owner = dict(root=root, platform="codex", session_id="s")
+
+        def receive(text):
+            observation = ledger.build_input_observation(platform="codex", session_id="s", raw_input=text)
+            ledger.record_turn(**owner, raw_input=text, observation=observation, recording_path="hook")
+            return observation["input_event_id"]
+
+        start = receive("Review the document.")
+        correction = receive("Write it once.")
+        known = receive("Continue.")
+        question = "How far did you get?\r\nDo not edit the original.  "
+        combined = receive(question)
+        ledger.record_turn(**owner, expected_input_event_id=combined, intent_delta={"routing_summary": "Report progress"})
+        end = receive("Continue.")
+        result = self.run_cli(root, "--session-id", "s",
+                              "--read-input-range", "after", known, "before", end,
+                              "--read-input-range", "after", start, "before", known,
+                              "--read-input-range", "from", correction, "through", correction)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        reply = json.loads(result.stdout)
+        self.assertEqual(reply["input_count"], 2)
+        self.assertEqual(reply["input_slices"], [[1, 2], [0, 1], [0, 1]])
+        self.assertEqual(reply["inputs"], [
+            dict(input_event_id=correction, text="Write it once."),
+            dict(input_event_id=combined, text=question)])
+
+        result = self.run_cli(root, "--session-id", "s", "--read-input-range", "from", start, "through", known,
+                              "--read-input-range", "from", start, "before", "unknown")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("inputs", json.loads(result.stdout))
+
+        with ledger._read_connection(root) as connection:
+            empty = ledger._read_input_ranges(connection, "codex", "s", [("after", start, "before", correction)])
+            self.assertEqual((empty["inputs"], empty["input_slices"]), ([], [[0, 0]]))
+            for first, last in ((end, start), (known, known)):
+                with self.assertRaisesRegex(ledger.InputTextError, "invalid-input-range"):
+                    ledger._read_input_ranges(connection, "codex", "s", [("from", first, "before", last)])
+
+    def test_a_read_without_the_session_in_a_ledger_database_names_no_input_and_rejects_expected_values(self) -> None:
+        unrecorded = ("State input is not recorded in this session; "
+                      "name the input_event_id or answered_input_event_id that --read-intent returns")
+        changed = "State revision changed; read the reference to the response model's interpreted-as record again"
+        legacy = dict(schema_version="session-intent-ledger.v1", platform="codex", session_id="s", ledger_revision=3,
+                      latest_input_event_id="legacy-input", latest_input_char_count=len("Legacy request"),
+                      latest_input_digest=self.ledger.text_digest("Legacy request"))
+        self.ledger.write_json(self.ledger.session_paths(self.tmpdir / "legacy", "codex", "s")["state"], legacy)
+        self.ledger.record_turn(root=self.tmpdir / "other", platform="codex", session_id="other",
+                                raw_input="Request of another session")
+        cases = {
+            "no ledger database": (self.tmpdir / "absent", {}, False),
+            "no ledger database and a state in JSON files": (self.tmpdir / "legacy", legacy, False),
+            "no state of the session in the ledger database": (self.tmpdir / "other", {}, True),
+        }
+        for case, (root, state, database) in cases.items():
+            with self.subTest(case=case):
+                for flag in ("--read-intent", "--read-state"):
+                    result = self.run_cli(root, "--session-id", "s", flag)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    reference = json.loads(result.stdout)
+                    self.assertEqual(reference, self.ledger.intent_reference(state))
+                    self.assertEqual((reference["input_event_id"], reference["answered_input_event_id"],
+                                      reference["unnamed_input_event_ids"]),
+                                     (state.get("latest_input_event_id", ""), "", []))
+                for flags, error in ((("--expected-input-event-id", "legacy-input"), unrecorded),
+                                     (("--expected-revision", str(state.get("ledger_revision", 0))), changed)):
+                    result = self.run_cli(root, "--session-id", "s", "--read-state", *flags)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
+                self.assertIs(self.ledger.storage_database_path(root).exists(), database)
 
     def test_explicit_current_lists_replace_prior_values_and_omission_preserves_them(self):
         state = {"constraints": ["Read only"], "non_goals": ["Edit files"],
@@ -450,6 +573,30 @@ class SessionIntentLedgerTests(unittest.TestCase):
         rows = authority_events(self.ledger, paths["events"])
         self.assertNotEqual(rows[0]["event_id"], rows[1]["event_id"])
 
+    def test_explicit_root_never_needs_a_home_directory(self) -> None:
+        root = self.tmpdir / "explicit"
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(pathlib.Path, "home", side_effect=AssertionError("unexpected home lookup")), \
+                patch.object(ledger, "default_root", side_effect=AssertionError("unexpected default lookup")), \
+                patch("builtins.print"):
+            self.assertEqual(ledger.main(["--root", str(root), "--list-native-failures"]), 0)
+        self.assertFalse(root.exists())
+
+    def test_cli_reports_an_unavailable_default_root_without_a_traceback(self) -> None:
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(pathlib.Path, "home", side_effect=RuntimeError("no profile")):
+            with self.assertRaisesRegex(SystemExit, "GHOST_ALICE_GHOST_ROOT"):
+                ledger.main(["--list-native-failures"])
+
+    def test_explicit_root_cannot_bypass_unavailable_retirement_config(self) -> None:
+        root = self.tmpdir / "unverified"
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(pathlib.Path, "home", side_effect=RuntimeError("no profile")):
+            with self.assertRaisesRegex(ValueError, "GHOST_ALICE_GHOST_ROOT"):
+                with ledger.storage_transaction(root):
+                    self.fail("an unverified root must not be writable")
+        self.assertFalse(root.exists())
+
     def test_default_root_does_not_follow_the_current_checkout(self) -> None:
         repo = self.tmpdir / "ghost-alice"
         (repo / "skill-catalog").mkdir(parents=True)
@@ -550,17 +697,17 @@ for name in ('first-installation', 'second-installation'):
     def test_default_state_and_snapshot_carry_only_the_current_fields(self) -> None:
         state = self.ledger.default_state("codex", "fields")
         self.assertEqual(set(state), {
-            "acceptance_criteria", "canonical_input_event_id", "conduct_feedback", "constraints",
-            "created_at", "current_context_input_event_id", "current_goal", "decisions", "intake_status",
-            "latest_input_char_count", "latest_input_digest",
-            "latest_input_event_id", "ledger_revision", "native_input_cursors", "native_input_notified_causes",
-            "native_input_waiting", "non_goals", "open_questions", "pending_native_inputs", "platform",
-            "response_route", "schema_version", "session_id", "updated_at",
+            "acceptance_criteria", "answered_input_event_id", "conduct_feedback",
+            "constraints", "created_at", "current_goal", "decisions",
+            "intake_status", "latest_input_char_count", "latest_input_digest",
+            "latest_input_event_id", "ledger_revision", "native_input_last_boundary",
+            "non_goals", "non_input_revision", "open_questions", "pending_native_inputs",
+            "platform", "response_route", "schema_version", "session_id", "unrecorded_native_inputs", "updated_at",
             "work_units",
         })
         self.assertEqual(set(self.ledger.consumer_snapshot(state)), {
-            "acceptance_criteria", "active_decisions", "canonical_input_event_id", "conduct_feedback", "constraints",
-            "current_context_input_event_id", "current_goal", "decision_count", "intake_status",
+            "acceptance_criteria", "active_decisions", "answered_input_event_id", "conduct_feedback", "constraints",
+            "current_goal", "decision_count", "intake_status",
             "latest_input_char_count", "latest_input_digest", "latest_input_event_id",
             "latest_scope", "ledger_revision", "non_goals", "open_questions", "pending_native_input_count",
             "platform", "response_route", "schema_version", "session_id",
@@ -803,7 +950,7 @@ for name in ('first-installation', 'second-installation'):
             root=root,
             platform="codex",
             session_id="session-real",
-            raw_input="do not store this raw secret-token",
+            raw_input="only in the input text table",
             intent_delta={"current_goal": "consumer reads the same session ledger"},
             recording_path="hook",
         )
@@ -813,7 +960,11 @@ for name in ('first-installation', 'second-installation'):
         self.assertEqual(state["platform"], "codex")
         self.assertEqual(state["session_id"], "session-real")
         self.assertFalse((root / "codex" / "current-session.json").exists())
-        self.assertNotIn(b"secret-token", self.ledger.storage_database_path(root).read_bytes())
+        events = self.ledger.read_session_events(root=root, platform="codex", session_id="session-real")
+        self.assertNotIn("only in the input text table", json.dumps([state, events]))
+        with self.ledger._read_connection(root) as connection:
+            self.assertEqual(connection.execute("SELECT input_event_id,input_text FROM core_input_texts").fetchall(),
+                             [(state["latest_input_event_id"], "only in the input text table")])
 
     def test_unknown_session_does_not_replace_current_session_pointer(self) -> None:
         root = self.tmpdir / "ledger"
@@ -932,22 +1083,26 @@ for name in ('first-installation', 'second-installation'):
         self.assertEqual(state_after, state_before)
         self.assertEqual(events_after, events_before)
 
-    def test_cli_delta_snapshot_still_updates_and_prints_updated_snapshot(self) -> None:
+    def test_cli_snapshot_reports_its_own_update_when_another_writer_commits_before_output(self) -> None:
         root = self.tmpdir / "ledger"
-        self.ledger.write_current_session_pointer(root, "codex", "s-delta-snapshot")
-        delta = {"current_goal": "update then print snapshot"}
+        session = "s-delta-snapshot"
+        snapshot = ledger.consumer_snapshot
 
-        completed = self.run_cli(root, "--platform", "codex", "--session-id", "s-delta-snapshot",
-                                 "--delta-json", json.dumps(delta, ensure_ascii=False), "--snapshot")
-        self.assertEqual(completed.returncode, 0, completed.stderr)
+        def write_before_output(state):
+            ledger.record_turn(root=root, platform="codex", session_id=session, intent_delta={"current_goal": "second"})
+            return snapshot(state)
 
-        snapshot = json.loads(completed.stdout)
-        events_path = root / "codex" / "s-delta-snapshot" / "intent-events.jsonl"
-        rows = authority_events(self.ledger, events_path)
-
-        self.assertEqual(snapshot["current_goal"], "update then print snapshot")
-        self.assertEqual(rows[-1]["event"], "intent-updated")
-        self.assertEqual(rows[-1]["delta_keys"], ["current_goal"])
+        out = io.StringIO()
+        with patch.object(ledger, "consumer_snapshot", write_before_output), patch("sys.stdout", out):
+            self.assertEqual(ledger.main(["--root", str(root), "--session-id", session,
+                                          "--delta-json", '{"current_goal":"first"}', "--snapshot"]), 0)
+        result = json.loads(out.getvalue())
+        first, second = ledger.read_session_events(root=root, platform="codex", session_id=session)
+        self.assertEqual(first["event"], "intent-updated")
+        self.assertEqual(first["delta_keys"], ["current_goal"])
+        self.assertEqual(result["current_goal"], "first")
+        self.assertEqual(result["ledger_revision"], first["ledger_revision"])
+        self.assertGreater(second["ledger_revision"], first["ledger_revision"])
 
     def test_raw_input_records_digest_only_observation(self) -> None:
         root = self.tmpdir / "ledger"
@@ -992,6 +1147,771 @@ class IntentEventLabelTests(unittest.TestCase):
         self.assertIn("event_id", rows[0])
         self.assertEqual(rows[1]["event"], "intent-updated")
         self.assertNotIn("event_id", rows[1])
+
+
+# The statements with which an earlier release creates the tables of a ledger database, character for character.
+EARLIER_RELEASE_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS sessions (
+        platform TEXT NOT NULL, session_id TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK(revision >= 0), input_event_id TEXT NOT NULL,
+        state_json TEXT NOT NULL, PRIMARY KEY(platform, session_id))""",
+    """CREATE TABLE IF NOT EXISTS intent_events (
+        platform TEXT NOT NULL, session_id TEXT NOT NULL, sequence INTEGER NOT NULL,
+        mutation_id TEXT, event_json TEXT NOT NULL,
+        PRIMARY KEY(platform, session_id, sequence),
+        FOREIGN KEY(platform, session_id) REFERENCES sessions(platform, session_id))""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS intent_mutations
+        ON intent_events(platform, session_id, mutation_id) WHERE mutation_id IS NOT NULL""",
+    """CREATE TABLE IF NOT EXISTS canonical_intakes (
+        platform TEXT NOT NULL, session_id TEXT NOT NULL, input_event_id TEXT NOT NULL,
+        input_digest TEXT NOT NULL, input_char_count INTEGER NOT NULL CHECK(input_char_count >= 0),
+        event_sequence INTEGER NOT NULL CHECK(event_sequence > 0), PRIMARY KEY(platform, session_id),
+        FOREIGN KEY(platform, session_id, event_sequence)
+        REFERENCES intent_events(platform, session_id, sequence))""",
+    """CREATE TABLE IF NOT EXISTS core_context_intakes (
+        platform TEXT NOT NULL, session_id TEXT NOT NULL, input_event_id TEXT NOT NULL,
+        payload_json TEXT NOT NULL, staged_sequence INTEGER NOT NULL, resolved_sequence INTEGER NOT NULL,
+        PRIMARY KEY(platform,session_id,input_event_id),
+        FOREIGN KEY(platform,session_id,staged_sequence) REFERENCES intent_events(platform,session_id,sequence),
+        FOREIGN KEY(platform,session_id,resolved_sequence) REFERENCES intent_events(platform,session_id,sequence))""",
+    """CREATE TRIGGER IF NOT EXISTS immutable_context_intake_update
+            BEFORE UPDATE ON core_context_intakes
+            BEGIN SELECT RAISE(ABORT, 'immutable context intake'); END""",
+    """CREATE TRIGGER IF NOT EXISTS immutable_context_intake_delete
+            BEFORE DELETE ON core_context_intakes
+            BEGIN SELECT RAISE(ABORT, 'immutable context intake'); END""",
+    """CREATE TABLE IF NOT EXISTS legacy_migrations (
+        platform TEXT NOT NULL, session_id TEXT NOT NULL, sources_json TEXT NOT NULL,
+        imported_at TEXT NOT NULL, PRIMARY KEY(platform, session_id),
+        FOREIGN KEY(platform, session_id) REFERENCES sessions(platform, session_id))""",
+    """CREATE TABLE IF NOT EXISTS session_discovery (
+        platform TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+        FOREIGN KEY(platform, session_id) REFERENCES sessions(platform, session_id))""",
+)
+
+
+def create_earlier_release_database(path, version=2):
+    """Create the ledger database of an earlier release, which lacks the tables that this release adds."""
+    with closing(sqlite3.connect(path)) as connection:
+        for statement in EARLIER_RELEASE_SCHEMA:
+            connection.execute(statement)
+        ledger._shared_module("ledger_criteria").create_schema(connection)
+        ledger._shared_module("ledger_registrations").initialize(connection)
+        connection.execute(f"PRAGMA user_version = {version}")
+        connection.commit()
+
+
+def fingerprint(text):
+    return dict(input_digest=ledger.text_digest(text), input_char_count=len(text))
+
+
+class LedgerTableTests(unittest.TestCase):
+    NEW_TABLES = {"core_input_texts", "core_input_summaries", "legacy_import_counts"}
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = pathlib.Path(directory.name)
+
+    def schema(self, path):
+        """The version of a database and the (type, name, table, SQL) of what it declares."""
+        with closing(sqlite3.connect(path)) as connection:
+            return (connection.execute("PRAGMA user_version").fetchone()[0],
+                    set(connection.execute("SELECT type,name,tbl_name,sql FROM sqlite_master")))
+
+    def tables(self, declared):
+        return {name for kind, name, _, _ in declared if kind == "table"}
+
+    def test_the_first_write_adds_the_new_tables_to_the_database_of_an_earlier_release(self):
+        for version in (1, 2):
+            with self.subTest(version=version):
+                root = self.root / str(version)
+                root.mkdir()
+                path = ledger.storage_database_path(root)
+                create_earlier_release_database(path, version)
+                _, before = self.schema(path)
+                self.assertFalse(self.NEW_TABLES & self.tables(before))
+                with ledger.storage_transaction(root):
+                    pass
+                after_version, after = self.schema(path)
+                self.assertEqual(after_version, version)
+                self.assertLessEqual(before, after)
+                self.assertLessEqual(self.NEW_TABLES, self.tables(after))
+
+    def test_a_new_database_declares_the_tables_and_triggers_of_an_earlier_release_unchanged(self):
+        earlier = self.root / "earlier.sqlite3"
+        create_earlier_release_database(earlier)
+        with ledger.storage_transaction(self.root):
+            pass
+        (earlier_version, before), (version, declared) = map(self.schema, (
+            earlier, ledger.storage_database_path(self.root)))
+        self.assertEqual(version, earlier_version)
+        self.assertLessEqual(before, declared)
+        self.assertLessEqual(self.NEW_TABLES, self.tables(declared))
+
+    def test_a_recorded_input_text_is_neither_changed_nor_deleted(self):
+        row = ("claude", "session-a", "input-1", "typed text", 1)
+        with ledger.storage_transaction(self.root) as connection:
+            ledger._save_state(connection, ledger.default_state("claude", "session-a"))
+            ledger._append_event(connection, "claude", "session-a", dict(event="input-observed"), 1)
+            connection.execute("INSERT INTO core_input_texts VALUES(?,?,?,?,?)", row)
+            for statement in ("UPDATE core_input_texts SET input_text='changed'", "DELETE FROM core_input_texts"):
+                with self.subTest(statement=statement):
+                    with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable input text"):
+                        connection.execute(statement)
+            self.assertEqual(connection.execute("SELECT * FROM core_input_texts").fetchall(), [row])
+
+    def test_a_recorded_input_summary_is_neither_changed_nor_deleted(self):
+        row = ("claude", "session-a", 1, "Summary of the input")
+        with ledger.storage_transaction(self.root) as connection:
+            ledger._save_state(connection, ledger.default_state("claude", "session-a"))
+            ledger._append_event(connection, "claude", "session-a", dict(event="intent-updated"), 1)
+            connection.execute("INSERT INTO core_input_summaries VALUES(?,?,?,?)", row)
+            for statement in ("UPDATE core_input_summaries SET summary='changed'", "DELETE FROM core_input_summaries"):
+                with self.subTest(statement=statement):
+                    with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable input summary"):
+                        connection.execute(statement)
+            self.assertEqual(connection.execute("SELECT * FROM core_input_summaries").fetchall(), [row])
+
+
+class InputEventCase(unittest.TestCase):
+    """One Claude session in an open ledger transaction, and the events that a test appends to it."""
+
+    OWNER = ("claude", "session-a")
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = pathlib.Path(directory.name)
+        self.connection = self.enterContext(ledger.storage_transaction(self.root))
+        self.state = ledger.default_state(*self.OWNER)
+        ledger._save_state(self.connection, self.state)
+
+    def append(self, name, owner=OWNER, **fields):
+        """Append an event; return its sequence."""
+        sequence = ledger._next_event_sequence(self.connection, *owner)
+        ledger._append_event(self.connection, *owner,
+                             dict(fields, event=name, platform=owner[0], session_id=owner[1]), sequence)
+        return sequence
+
+    def observed(self, event_id, text="typed text", **fields):
+        return self.append("input-observed", event_id=event_id, input_event_id=event_id, **fingerprint(text), **fields)
+
+    def staged(self, transport, text="typed text", **fields):
+        """The staging event of an input; that of an earlier release does not name the input."""
+        return self.append("native-input-staged", ts="2026-01-01T00:00:00Z", recording_path="hook",
+                           transport_observation_id=transport, **fingerprint(text), **fields)
+
+    def resolved(self, transport, input_event_id, actor="human", **fields):
+        return self.append("native-input-resolved", transport_observation_id=transport, actor=actor,
+                           input_event_id=input_event_id, **fields)
+
+    def staged_id(self, transport, name="staged-input-recorded"):
+        """The ID of a staged input that the named event records; each release computes it with that event's name."""
+        return ledger.json_digest(dict(event=name, platform="claude", session_id="session-a",
+                                       transport_observation_id=transport))
+
+    def promoted(self, transport, text="typed text", name="input-observed"):
+        """The events with which an earlier release promotes a staged input; return the input's ID."""
+        event_id = self.staged_id(transport, name)
+        self.append(name, event_id=event_id, input_event_id=event_id, **fingerprint(text))
+        self.resolved(transport, event_id)
+        return event_id
+
+    def events(self, name):
+        rows = self.connection.execute("SELECT sequence,event_json FROM intent_events WHERE platform=? AND session_id=?"
+                                       " ORDER BY sequence", self.OWNER)
+        return [(sequence, event) for sequence, event in ((sequence, json.loads(raw)) for sequence, raw in rows)
+                if event["event"] == name]
+
+    def texts(self):
+        return self.connection.execute("SELECT input_event_id,input_text,event_sequence FROM core_input_texts"
+                                       " ORDER BY event_sequence").fetchall()
+
+
+class InputLookupTests(InputEventCase):
+    def test_a_range_rejects_text_from_another_receipt_or_with_a_different_digest(self):
+        # Simulate a damaged ledger. Normal repeated messages have distinct IDs.
+        earlier = self.observed("B", "Edit the original.")
+        self.observed("A")
+        self.observed("B", "Do not edit the original.")
+        changed = self.observed("X", "Keep it.")
+        self.observed("C")
+        self.connection.executemany("INSERT INTO core_input_texts VALUES(?,?,?,?,?)", [
+            (*self.OWNER, "B", "Edit the original.", earlier), (*self.OWNER, "X", "Edit it.", changed)])
+        reply = ledger._read_input_ranges(self.connection, *self.OWNER, [("after", "A", "before", "C")])
+        self.assertEqual(reply["inputs"], [
+            dict(input_event_id="B", reason="input-text-mismatch"),
+            dict(input_event_id="X", reason="input-text-mismatch")])
+
+    def test_late_link_keeps_the_first_receipt_before_pending_and_missing_inputs(self):
+        transport = "1" * 32
+        self.staged(transport)
+        waiting = "2" * 32
+        self.staged(waiting)
+        self.state["pending_native_inputs"] = [dict(platform="claude", session_id="session-a",
+            transport_observation_id=waiting, **fingerprint("typed text"))]
+        ledger._save_state(self.connection, self.state)
+        self.observed("missing")
+        first = self.staged_id(transport, "input-observed")
+        sequence = self.observed(first)
+        self.resolved(transport, first)
+        self.connection.execute("INSERT INTO core_input_texts VALUES(?,?,?,?,?)",
+                                (*self.OWNER, first, "typed text", sequence))
+        self.connection.commit()
+        listing = ledger.list_input_records(root=self.root, platform="claude", session_id="session-a")
+        self.assertEqual([row["input_event_id"] for row in listing["inputs"]], [first, None, "missing"])
+        reply = ledger._read_input_ranges(self.connection, *self.OWNER, [("from", first, "through", "missing")])
+        self.assertEqual(reply["inputs"], [
+            dict(input_event_id=first, text="typed text"),
+            dict(input_event_id=None, reason="input-identity-pending"),
+            dict(input_event_id="missing", reason="input-text-unavailable")])
+
+    def test_input_events_are_selected_by_name_session_and_input_id(self):
+        session_b, codex = ("claude", "session-b"), ("codex", "session-a")
+        for owner in (session_b, codex):
+            ledger._save_state(self.connection, ledger.default_state(*owner))
+        self.append("input-observed", session_b, event_id="b-1")
+        self.append("native-input-staged", transport_observation_id="1" * 32)
+        self.append("input-observed", event_id="a-1")
+        self.append("intent-updated", input_event_id="a-1")
+        self.append("user-input-observed", event_id="a-2")
+        self.append("staged-input-recorded", event_id="a-3")
+        self.append("staged-input-made-current", input_event_id="a-3")
+        self.append("input-observed", codex, event_id="c-1")
+
+        def found(platform, **conditions):
+            return [(session_id, sequence, event["event_id"]) for session_id, sequence, event
+                    in ledger._input_events(self.connection, platform, **conditions)]
+
+        session_a = [("session-a", 2, "a-1"), ("session-a", 4, "a-2"), ("session-a", 5, "a-3")]
+        self.assertEqual(found("claude"), [*session_a, ("session-b", 1, "b-1")])
+        self.assertEqual(found("codex"), [("session-a", 1, "c-1")])
+        self.assertEqual(found("claude", session_id="session-a"), session_a)
+        self.assertEqual(found("claude", session_id="session-c"), [])
+        self.assertEqual(found("claude", event_ids={"a-3", "b-1", "c-1"}),
+                         [("session-a", 5, "a-3"), ("session-b", 1, "b-1")])
+        self.assertEqual(found("claude", session_id="session-a", event_ids=["a-1", "b-1"]), [("session-a", 2, "a-1")])
+        self.assertEqual(ledger._input_events(self.connection, "codex"), [("session-a", 1, dict(
+            event="input-observed", platform="codex", session_id="session-a", event_id="c-1"))])
+
+    def test_input_events_are_selected_by_any_number_of_input_ids(self):
+        self.observed("a-1")
+        # A build of SQLite decides how many parameters one statement can have.
+        self.connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 10)
+        ids = {f"other-{number}" for number in range(10)} | {"a-1"}
+        self.assertEqual([event["event_id"] for _, _, event in ledger._input_events(
+            self.connection, "claude", session_id="session-a", event_ids=ids)], ["a-1"])
+
+    def test_an_event_without_lineage_matches_its_input_only_when_lineage_is_not_required(self):
+        whole = dict(event="input-observed", platform="claude", session_id="session-a", event_id="a-1",
+                     input_event_id="a-1", **fingerprint("typed text"))
+        without = {key: value for key, value in whole.items() if key != "input_event_id"}
+        expected = (*self.OWNER, "a-1", whole["input_digest"], whole["input_char_count"])
+        cases = {
+            "its own lineage": (whole, True, True),
+            "no lineage": (without, False, True),
+            "the lineage of another input": (dict(whole, input_event_id="a-2"), False, False),
+            "an empty lineage": (dict(whole, input_event_id=None), False, False),
+            "a name that is no input": (dict(without, event="intent-updated"), False, False),
+            "an older name": (dict(whole, event="user-input-observed"), True, True),
+            "a staged input": (dict(whole, event="staged-input-recorded"), True, True),
+            "another platform": (dict(without, platform="codex"), False, False),
+            "another session": (dict(without, session_id="session-b"), False, False),
+            "another input": (dict(without, event_id="a-2"), False, False),
+            "another digest": (dict(without, input_digest=ledger.text_digest("other")), False, False),
+            "another count": (dict(without, input_char_count=1), False, False),
+            "no object": ([], False, False),
+        }
+        for name, (event, required, not_required) in cases.items():
+            with self.subTest(event=name):
+                self.assertIs(ledger._observation_matches(event, *expected), required)
+                self.assertIs(ledger._observation_matches(event, *expected, lineage_required=False), not_required)
+
+    def test_the_event_at_a_sequence_is_compared_with_the_input(self):
+        values = tuple(fingerprint("typed text").values())
+        sequence = self.observed("a-1")
+        bare = self.append("user-input-observed", event_id="a-2", **fingerprint("typed text"))
+        compare = functools.partial(ledger._observation_at_sequence, self.connection, *self.OWNER)
+        self.assertTrue(compare(sequence, "a-1", *values))
+        self.assertTrue(compare(bare, "a-2", *values, lineage_required=False))
+        for name, arguments in {"no event": (bare + 1, "a-1", *values), "another input": (sequence, "a-2", *values),
+                                "another text": (sequence, "a-1", ledger.text_digest("other"), values[1]),
+                                "no lineage": (bare, "a-2", *values)}.items():
+            with self.subTest(event=name):
+                self.assertFalse(compare(*arguments))
+
+    def test_a_row_event_leads_to_the_input_whose_row_it_records(self):
+        transport = "1" * 32
+        names = ("input-observed", "user-input-observed", "staged-input-recorded")
+        ids = {name: self.staged_id(transport, name) for name in names}
+        self.assertEqual(ledger._staged_input_ids(*self.OWNER, transport), ids)
+        # An earlier release wrote the input that was current then, whoever sent the row.
+        event = dict(event="native-input-resolved", transport_observation_id=transport, input_event_id="current")
+        resolve = functools.partial(ledger._resolved_input_id, *self.OWNER)
+        for recorded, expected in (*(((name,), ids[name]) for name in names), (names, ids["input-observed"]), ((), None)):
+            with self.subTest(recorded=recorded):
+                input_ids = {"current", *(ids[name] for name in recorded)}
+                self.assertEqual(ledger._staged_input_id(*self.OWNER, transport, input_ids), expected)
+                self.assertEqual(resolve(event, input_ids), expected)
+        for link_key in ("row", None):
+            with self.subTest(link_key=link_key):
+                self.assertEqual(resolve(dict(event, link_key=link_key), set(ids.values())), "current")
+
+    def test_the_sequence_of_an_input_is_the_place_where_it_was_received(self):
+        first, second, notification, waiting, fifth, lost = (digit * 32 for digit in "123456")
+        for transport in (first, second, notification, waiting):
+            self.staged(transport)  # 1 to 4
+        promoted = [self.promoted(first), self.promoted(second, name="user-input-observed")]  # 5 and 6, 7 and 8
+        self.resolved(notification, promoted[1], actor="context")  # 9
+        recorded = [self.staged_id(transport) for transport in (notification, waiting)]
+        for event_id, transport, staged in zip(recorded, (notification, waiting), (3, 4)):  # 10 and 11
+            self.append("staged-input-recorded", event_id=event_id, input_event_id=event_id,
+                        transport_observation_id=transport, staged_sequence=staged)
+        self.observed("hook")  # 12
+        self.staged(fifth, input_event_id="hook")  # 13
+        self.resolved(fifth, "hook", link_key="row")  # 14
+        self.append("user-input-observed", event_id="older")  # 15
+        without_staging = self.promoted(lost)  # 16 and 17
+        self.append("input-observed", event_id=["no ID"])  # 18
+        session_b = ("claude", "session-b")
+        ledger._save_state(self.connection, ledger.default_state(*session_b))
+        self.append("input-observed", session_b, event_id="b-1")
+        self.assertEqual(ledger._input_sequences(self.connection, *self.OWNER), {
+            promoted[0]: 1, promoted[1]: 2, recorded[0]: 3, recorded[1]: 4, "hook": 12, "older": 15,
+            without_staging: 16})
+
+    def test_the_last_observed_input_is_the_one_that_was_received_last(self):
+        first, second = "1" * 32, "2" * 32
+        last = functools.partial(ledger._last_observed_sequence, self.connection, *self.OWNER)
+        self.staged(first)  # 1
+        self.staged(second)  # 2
+        self.assertEqual(last(), 0)
+        event_id = self.staged_id(second)
+        self.append("staged-input-recorded", event_id=event_id, input_event_id=event_id,
+                    transport_observation_id=second, staged_sequence=2)  # 3
+        self.assertEqual(last(), 0)
+        self.promoted(first)  # 4 and 5, after the second input, which was received after the first
+        self.assertEqual(last(), 1)
+        self.append("input-observed", event_id=["no ID"])  # 6
+        self.assertEqual(last(), 1)
+        self.append("user-input-observed", event_id="later")  # 7
+        self.assertEqual(last(), 7)
+
+    def test_an_input_stays_recorded_after_a_later_one(self):
+        transport = "1" * 32
+        self.staged(transport, "first text")  # 1
+        first = self.promoted(transport, "first text")  # 2 and 3
+        self.observed("second", "second input")  # 4
+        expected = {first: (1, *fingerprint("first text").values(), 2),
+                    "second": (4, *fingerprint("second input").values(), 4)}
+        for event_id, values in expected.items():
+            self.assertEqual(ledger._recorded_input(self.connection, self.state, event_id), values)
+        for event_id in ("unknown", "", None):
+            self.assertIsNone(ledger._recorded_input(self.connection, self.state, event_id))
+        self.assertEqual(ledger._recorded_inputs(self.connection, self.state), expected)
+        self.assertEqual(ledger._recorded_inputs(self.connection, self.state, {"second", "unknown"}),
+                         {"second": expected["second"]})
+
+    def test_an_input_with_two_events_or_a_malformed_fingerprint_is_not_recorded(self):
+        whole = fingerprint("typed text")
+        cases = {
+            "no digest": dict(whole, input_digest=None),
+            "a digest without its prefix": dict(whole, input_digest="0" * 71),
+            "a short digest": dict(whole, input_digest="sha256:0"),
+            "no count": dict(whole, input_char_count=None),
+            "a boolean count": dict(whole, input_char_count=True),
+            "a negative count": dict(whole, input_char_count=-1),
+            "a fractional count": dict(whole, input_char_count=1.0),
+            "a count that is text": dict(whole, input_char_count="10"),
+        }
+        for name, fields in cases.items():
+            self.append("input-observed", event_id=name, input_event_id=name, **fields)
+        self.append("input-observed", event_id="no lineage", **whole)
+        self.append("input-observed", event_id=["no ID"], **whole)
+        self.append("input-observed", **whole)
+        for event_id in (*cases, "no lineage"):
+            with self.subTest(input=event_id):
+                self.assertIsNone(ledger._recorded_input(self.connection, self.state, event_id))
+        self.observed("twice")
+        self.assertEqual(set(ledger._recorded_inputs(self.connection, self.state)), {"twice"})
+        self.append("user-input-observed", event_id="twice", input_event_id="twice", **whole)
+        self.assertIsNone(ledger._recorded_input(self.connection, self.state, "twice"))
+        self.assertEqual(ledger._recorded_inputs(self.connection, self.state), {})
+
+    def test_only_the_requested_input_returns_its_own_row(self):
+        for number in (1, 2):
+            event_id, transport = f"input-{number}", f"{number:032x}"
+            self.observed(event_id)
+            self.staged(transport, input_event_id=event_id)
+            self.resolved(transport, event_id, link_key=f"row-{number}", native_row=dict(
+                cursor_key="/transcript.jsonl", start_offset=number, end_offset=number + 1))
+        self.assertEqual(ledger._input_row_locators(self.connection, *self.OWNER, ["input-1"]), {
+            "input-1": dict(link_key="row-1", native_row=dict(
+                cursor_key="/transcript.jsonl", start_offset=1, end_offset=2), current=False)})
+
+    def test_a_codex_input_is_keyed_by_the_turn_that_its_input_event_records(self):
+        codex = ("codex", "session-a")
+        ledger._save_state(self.connection, ledger.default_state(*codex))
+
+        def recorded(event_id, text, **fields):
+            return self.append("input-observed", codex, event_id=event_id, input_event_id=event_id,
+                               **fingerprint(text), **fields)
+
+        first = recorded("c-1", "first request", link_key="turn-1")
+        steer = recorded("c-2", "steer request", link_key="turn-1")  # sent during the turn of the first request
+        later = recorded("c-3", "later request", link_key="turn-2")
+        recorded("c-4", "request of an earlier release")  # an earlier release records no key
+        recorded("c-5", "request without a turn", link_key=None)
+        recorded("c-6", "request with an empty turn", link_key="")
+        self.append("input-observed", ("claude", "session-a"), event_id="h-1", input_event_id="h-1",
+                    link_key="turn-1", **fingerprint("request of another platform"))
+        self.assertEqual(ledger._keyed_inputs(self.connection, *codex), {
+            "turn-1": [("c-1", first, fingerprint("first request")["input_digest"]),
+                       ("c-2", steer, fingerprint("steer request")["input_digest"])],
+            "turn-2": [("c-3", later, fingerprint("later request")["input_digest"])]})
+
+    def test_a_claude_input_is_keyed_by_the_row_that_its_row_event_records(self):
+        observed = self.observed("h-1", "typed text")
+        self.staged("1" * 32, input_event_id="h-1")
+        self.resolved("1" * 32, "h-1", link_key="uuid-1")
+        self.resolved("2" * 32, "h-1", link_key="uuid-1")  # the same key again adds the input once
+        self.resolved("3" * 32, "h-1", link_key=None)  # a row event without a key
+        transport = "4" * 32
+        staged = self.staged(transport, "staged text")  # an earlier release staged the input
+        staged_id = self.staged_id(transport)
+        self.append("staged-input-recorded", event_id=staged_id, input_event_id=staged_id,
+                    transport_observation_id=transport, staged_sequence=staged, **fingerprint("staged text"))
+        self.resolved(transport, staged_id, link_key="uuid-4")
+        self.staged("5" * 32)
+        self.promoted("5" * 32)  # an earlier release recorded the row event without a key
+        session_b = ("claude", "session-b")
+        ledger._save_state(self.connection, ledger.default_state(*session_b))
+        self.append("input-observed", session_b, event_id="b-1", input_event_id="b-1", **fingerprint("typed text"))
+        self.append("native-input-resolved", session_b, transport_observation_id="6" * 32, actor="human",
+                    input_event_id="b-1", link_key="uuid-1")
+        self.assertEqual(ledger._keyed_inputs(self.connection, *self.OWNER), {
+            "uuid-1": [("h-1", observed, fingerprint("typed text")["input_digest"])],
+            "uuid-4": [(staged_id, staged, fingerprint("staged text")["input_digest"])]})
+
+
+class StagedInputTests(InputEventCase):
+    """Inputs that an earlier release staged and did not record."""
+
+    TRANSPORT = "1" * 32
+
+    def setUp(self):
+        super().setUp()
+        self.staged(self.TRANSPORT, "staged text")
+        self.input_id = self.staged_id(self.TRANSPORT)
+
+    def inputs(self):
+        """The session's input events by their input IDs."""
+        return {event["event_id"]: (sequence, event) for _, sequence, event in ledger._input_events(
+            self.connection, "claude", session_id="session-a")}
+
+    def staging_events(self):
+        """The (sequence, event) of each staged input's staging event, by the input's transport."""
+        return {event["transport_observation_id"]: (sequence, event)
+                for sequence, event in self.events("native-input-staged")}
+
+    def record(self, transport=TRANSPORT, **values):
+        """Record a staged input as a transaction that has recorded no input yet does."""
+        return ledger._record_staged_input(self.connection, self.state, self.staging_events()[transport], self.inputs(),
+                                           **values)
+
+    def test_the_input_gets_one_input_event_and_does_not_become_the_current_input(self):
+        sequence, event = self.record()
+        self.assertEqual(self.record(), (sequence, event))
+        self.assertEqual(self.events("staged-input-recorded"), [(sequence, event)])
+        self.assertEqual({key: value for key, value in event.items() if key != "mutation_id"}, dict(
+            ts="2026-01-01T00:00:00Z", event="staged-input-recorded", platform="claude", session_id="session-a",
+            event_id=self.input_id, input_event_id=self.input_id, transport_observation_id=self.TRANSPORT,
+            staged_sequence=1, ledger_revision=1, **fingerprint("staged text")))
+        self.assertEqual(self.state, dict(ledger.default_state(*self.OWNER), ledger_revision=1,
+                                          created_at=self.state["created_at"], updated_at=self.state["updated_at"]))
+        self.assertEqual(ledger._stored_state(self.connection, *self.OWNER), self.state)
+        self.assertEqual(self.texts(), [])
+
+    def test_replaying_staged_inputs_preserves_one_record_per_input(self):
+        transports = [f"{number:032x}" for number in range(2, 5)]
+        for transport in transports:
+            self.staged(transport)
+        staged, inputs = self.staging_events(), self.inputs()
+
+        for transport in (*transports, *transports):
+            ledger._record_staged_input(self.connection, self.state, staged[transport], inputs, text="typed text")
+        self.assertEqual(len(self.events("staged-input-recorded")), len(transports))
+        self.assertEqual(inputs, self.inputs())
+        self.assertEqual(len(self.texts()), len(transports))
+
+    def test_an_input_that_the_earlier_release_promoted_gets_no_second_event(self):
+        for name, transport in (("input-observed", "2" * 32), ("user-input-observed", "3" * 32)):
+            with self.subTest(event=name):
+                self.staged(transport, "staged text")
+                promoted = self.promoted(transport, "staged text", name)
+                (observed,) = self.events(name)
+                self.assertEqual(observed[1]["event_id"], promoted)
+                self.assertEqual(self.record(transport, text="staged text"), observed)
+                self.assertEqual(self.events("staged-input-recorded"), [])
+                self.assertEqual(self.texts()[-1], (promoted, "staged text", observed[0]))
+
+    def test_the_text_is_recorded_once_and_only_when_it_is_the_staged_text(self):
+        sequence, event = self.record(text="other text")
+        self.assertEqual(self.texts(), [])
+        for text in ("staged text", "staged text", None, "other text"):
+            self.assertEqual(self.record(text=text), (sequence, event))
+            self.assertEqual(self.texts(), [(self.input_id, "staged text", sequence)])
+        self.assertEqual(len(self.events("staged-input-recorded")), 1)
+
+    def test_the_place_of_the_row_is_recorded_with_the_input(self):
+        row = dict(cursor_key="/transcript.jsonl", start_offset=10, end_offset=90)
+        sequence, event = self.record(native_row=row)
+        self.assertEqual(event["native_row"], row)
+        self.assertEqual(self.events("staged-input-recorded"), [(sequence, event)])
+
+    def test_the_input_is_recorded_as_the_current_input_once_it_is_made_current(self):
+        self.state["response_route"] = dict(status="ready", input_event_id="earlier")
+        sequence, event = self.record()
+        self.assertIsNone(ledger._recorded_input(self.connection, self.state, self.input_id))
+        before = copy.deepcopy(self.state)
+        ledger._make_staged_input_current(self.connection, self.state, event)
+        values = fingerprint("staged text")
+        self.assertEqual(self.state, dict(
+            before, ledger_revision=2, intake_status="observed", latest_input_event_id=self.input_id,
+            latest_input_digest=values["input_digest"], latest_input_char_count=values["input_char_count"]))
+        self.assertEqual(ledger._stored_state(self.connection, *self.OWNER), self.state)
+        self.assertEqual(self.connection.execute("SELECT * FROM canonical_intakes").fetchall(),
+                         [(*self.OWNER, self.input_id, *values.values(), sequence)])
+        self.assertEqual(ledger._recorded_input(self.connection, self.state, self.input_id),
+                         (1, *values.values(), sequence))
+        ((made_current, record),) = self.events("staged-input-made-current")
+        self.assertGreater(made_current, sequence)
+        self.assertEqual({key: value for key, value in record.items() if key not in ("ts", "mutation_id")}, dict(
+            event="staged-input-made-current", platform="claude", session_id="session-a",
+            input_event_id=self.input_id, transport_observation_id=self.TRANSPORT, ledger_revision=2))
+
+    def test_a_designation_of_another_input_does_not_record_this_one(self):
+        self.staged("2" * 32)
+        self.record()
+        _, other = self.record("2" * 32)
+        ledger._make_staged_input_current(self.connection, self.state, other)
+        self.assertIsNone(ledger._recorded_input(self.connection, self.state, self.input_id))
+        self.assertEqual(set(ledger._recorded_inputs(self.connection, self.state)), {other["event_id"]})
+        session_b = ("claude", "session-b")
+        ledger._save_state(self.connection, ledger.default_state(*session_b))
+        self.append("staged-input-made-current", session_b, input_event_id=self.input_id)
+        self.assertIsNone(ledger._recorded_input(self.connection, self.state, self.input_id))
+
+
+class NonInputRevisionTests(InputEventCase):
+    """The revision of the session's last record of the response model, which an expected revision may not precede."""
+
+    def write_event(self, event):
+        ledger._write_state_and_event(self.connection, self.state, dict(event, platform="claude", session_id="session-a"))
+
+    def test_a_record_of_the_response_model_is_one_of_its_writes_or_carries_a_delta(self):
+        for event, expected in ((dict(event="intent-updated"), True),
+                                (dict(event="acceptance-criteria-ownership-bound"), True),
+                                (dict(event="response-route-recorded"), True),
+                                (dict(event="input-observed", delta_keys=["current_goal"]), True),
+                                (dict(event="input-observed", delta_keys=[]), False),
+                                (dict(event="input-observed"), False),
+                                (dict(event="staged-input-made-current"), False),
+                                (dict(event="native-input-resolved"), False),
+                                (dict(event="stop-input-bound"), False)):
+            with self.subTest(event=event):
+                self.assertIs(ledger._is_model_record(event), expected)
+
+    def test_only_a_record_of_the_response_model_moves_the_non_input_revision(self):
+        others = ("input-observed", "user-input-observed", "staged-input-recorded", "staged-input-made-current",
+                  "native-input-staged", "native-input-resolved", "native-input-unlocated", "native-input-superseded",
+                  "native-input-waiting", "stop-input-bound", "an-event-that-no-release-records")
+        records = (dict(event="intent-updated"), dict(event="acceptance-criteria-ownership-bound"),
+                   dict(event="response-route-recorded"),
+                   dict(event="input-observed", delta_keys=["current_goal"]))  # an earlier release's input with a delta
+        self.assertEqual((self.state["answered_input_event_id"], self.state["non_input_revision"]), ("", 0))
+        for record in records:
+            for name in others:
+                with self.subTest(event=name, after=record):
+                    before = self.state["non_input_revision"]
+                    self.write_event(dict(event=name))
+                    self.assertEqual(self.state["non_input_revision"], before)
+                    self.assertGreater(self.state["ledger_revision"], before)
+            with self.subTest(event=record):
+                self.write_event(record)
+                self.assertEqual(self.state["non_input_revision"], self.state["ledger_revision"])
+            self.assertEqual(ledger._stored_state(self.connection, *self.OWNER)["non_input_revision"],
+                             self.state["non_input_revision"])
+
+
+class NamedInputTests(unittest.TestCase):
+    """Records of the response model that name the input they answer while the hook records later inputs."""
+
+    OWNER = ("codex", "session-a")
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = pathlib.Path(directory.name)
+        self.coordinates = dict(root=self.root, platform="codex", session_id="session-a")
+
+    def observe(self, text, **values):
+        """Record an input with the other values of the same call; return the input's ID."""
+        observation = ledger.build_input_observation(platform="codex", session_id="session-a", raw_input=text)
+        ledger.record_turn(**self.coordinates, raw_input=text, observation=observation, **values)
+        return observation["input_event_id"]
+
+    def database(self):
+        return closing(sqlite3.connect(ledger.storage_database_path(self.root).as_uri() + "?mode=ro", uri=True))
+
+    def events(self):
+        """The (sequence, event) of the session's events in order."""
+        with self.database() as connection:
+            return [(sequence, json.loads(raw)) for sequence, raw in connection.execute(
+                "SELECT sequence,event_json FROM intent_events WHERE platform=? AND session_id=? ORDER BY sequence",
+                self.OWNER)]
+
+    def summaries(self):
+        with self.database() as connection:
+            return connection.execute("SELECT * FROM core_input_summaries ORDER BY event_sequence").fetchall()
+
+    def unnamed(self):
+        with ledger._read_connection(self.root) as connection:
+            return ledger.unnamed_input_event_ids(connection, ledger.read_session_state(
+                **self.coordinates, transaction=connection))
+
+    def test_a_delta_sent_with_a_later_input_is_recorded_for_the_input_that_the_call_names(self):
+        first = self.observe("First request", recording_path="hook")
+        self.observe("Second request", recording_path="hook")
+        delta = {"current_goal": "Answer the first request", "routing_keywords": ["summary"],
+                 "routing_summary": "The first request asks for a summary"}
+        third = self.observe("Third request", intent_delta=delta, expected_input_event_id=first)
+        *_, (input_sequence, observed), (sequence, updated) = self.events()
+        self.assertEqual((observed["event"], observed["event_id"], observed["input_event_id"]),
+                         ("input-observed", third, third))
+        self.assertNotIn("delta_keys", observed)
+        self.assertNotIn("intent_delta_digest", observed)
+        self.assertEqual(sequence, input_sequence + 1)
+        self.assertEqual((updated["event"], updated["input_event_id"], updated["delta_keys"],
+                          updated["intent_delta_digest"]),
+                         ("intent-updated", first, sorted(delta), ledger.json_digest(delta)))
+        self.assertEqual(self.summaries(), [(*self.OWNER, sequence, delta["routing_summary"])])
+        state = ledger.read_session_state(**self.coordinates)
+        self.assertEqual((state["latest_input_event_id"], state["answered_input_event_id"],
+                          state["keywords_input_event_id"]), (third, first, first))
+        self.assertEqual(updated["ledger_revision"], observed["ledger_revision"] + 1)
+        self.assertEqual((state["ledger_revision"], state["non_input_revision"]), (updated["ledger_revision"],) * 2)
+
+    def test_the_first_input_sent_with_a_delta_is_named_by_the_event_of_the_delta(self):
+        delta = {"current_goal": "Answer the first request"}
+        first = self.observe("First request", intent_delta=delta)
+        (_, observed), (_, updated) = self.events()
+        self.assertEqual((observed["event"], observed["event_id"], observed["input_event_id"]),
+                         ("input-observed", first, first))
+        self.assertNotIn("delta_keys", observed)
+        self.assertEqual((updated["event"], updated["input_event_id"], updated["delta_keys"]),
+                         ("intent-updated", first, ["current_goal"]))
+        state = ledger.read_session_state(**self.coordinates)
+        self.assertEqual((state["answered_input_event_id"], state["current_goal"]), (first, delta["current_goal"]))
+        self.assertEqual(self.unnamed(), [])
+
+    def test_a_record_without_a_delta_names_the_input_that_it_answers(self):
+        first = self.observe("First request", recording_path="hook")
+        second = self.observe("Second request", recording_path="hook")
+        self.assertEqual(self.unnamed(), [first, second])
+        ledger.record_turn(**self.coordinates, expected_input_event_id=first)
+        *_, (_, updated) = self.events()
+        self.assertEqual((updated["event"], updated["input_event_id"]), ("intent-updated", first))
+        self.assertNotIn("delta_keys", updated)
+        self.assertEqual(ledger.read_session_state(**self.coordinates)["answered_input_event_id"], first)
+        self.assertEqual(self.unnamed(), [second])
+        self.assertEqual(self.summaries(), [])
+
+    def test_an_input_that_an_earlier_release_recorded_with_its_delta_in_one_event_is_named(self):
+        # Up to 0.6.1 a call with an input and a delta recorded one input-observed event whose input_event_id is the
+        # input's own ID.
+        first = self.observe("First request", recording_path="hook")
+        second = self.observe("Second request", recording_path="hook")
+        delta = {"current_goal": "Answer the first request"}
+        with ledger.storage_transaction(self.root) as connection:
+            ((sequence, raw),) = connection.execute("""SELECT sequence,event_json FROM intent_events
+                WHERE platform=? AND session_id=? AND json_extract(event_json,'$.event_id')=?""",
+                (*self.OWNER, first)).fetchall()
+            event = dict(json.loads(raw), intent_delta_status="recorded", intent_delta_digest=ledger.json_digest(delta),
+                         delta_keys=sorted(delta))
+            connection.execute("UPDATE intent_events SET event_json=? WHERE platform=? AND session_id=? AND sequence=?",
+                               (json.dumps(event, ensure_ascii=False, sort_keys=True), *self.OWNER, sequence))
+        self.assertEqual((event["event"], event["input_event_id"]), ("input-observed", first))
+        self.assertTrue(ledger._is_model_record(event))
+        self.assertEqual(self.unnamed(), [second])
+
+    def test_a_record_whose_input_id_is_not_a_string_names_no_input(self):
+        # Core imports an earlier release's events file without checking each field, so a stored record can hold any
+        # JSON value in input_event_id. The test writes such a value into a stored record directly.
+        first = self.observe("First request", recording_path="hook")
+        second = self.observe("Second request", recording_path="hook")
+        ledger.record_turn(**self.coordinates, expected_input_event_id=first)
+        with ledger.storage_transaction(self.root) as connection:
+            sequence, raw = connection.execute("""SELECT sequence,event_json FROM intent_events
+                WHERE platform=? AND session_id=? ORDER BY sequence DESC LIMIT 1""", self.OWNER).fetchone()
+            event = dict(json.loads(raw), input_event_id=[first])
+            connection.execute("UPDATE intent_events SET event_json=? WHERE platform=? AND session_id=? AND sequence=?",
+                               (json.dumps(event, ensure_ascii=False, sort_keys=True), *self.OWNER, sequence))
+        self.assertEqual(event["event"], "intent-updated")
+        self.assertEqual(self.unnamed(), [first, second])
+
+
+class AnsweredInputTests(unittest.TestCase):
+    def test_intake_alone_supplies_context_but_does_not_name_an_input_for_stop(self):
+        with tempfile.TemporaryDirectory() as temp:
+            coords = dict(root=pathlib.Path(temp), platform="codex", session_id="intake")
+            ledger.record_turn(**coords, raw_input="How far did the export get?", recording_path="hook")
+            state = ledger.read_response_selection(**coords).state
+            self.assertEqual(state["canonical_input_event_id"], state["latest_input_event_id"])
+            stop = ledger.read_response_selection(**coords, matches_input=lambda event: True)
+            self.assertFalse(stop.state.get("canonical_input_event_id"))
+            self.assertIsNone(stop.route)
+
+
+class SharedModuleTests(unittest.TestCase):
+    """The ledger checks the file of a Core helper once for each module object that holds the helper's name."""
+
+    NAME = "source_reference"
+    SHARED = str(SCRIPT_DIR.parents[1] / "_shared")
+
+    def resolved(self, call):
+        """The number of paths that a call resolves, and the call's result."""
+        with patch.object(pathlib.Path, "resolve", autospec=True, side_effect=pathlib.Path.resolve) as resolve:
+            result = call()
+        return resolve.call_count, result
+
+    def test_a_helper_is_checked_again_only_when_another_module_object_holds_its_name(self):
+        module = ledger._shared_module(self.NAME)
+        self.assertIs(module, sys.modules[self.NAME])
+        self.assertEqual(self.resolved(lambda: [ledger._shared_module(self.NAME) for _ in range(3)]), (0, [module] * 3))
+        # The digest functions call _shared_module for each digest.
+        count, _ = self.resolved(lambda: [ledger.text_digest("typed text"), ledger.json_digest(["typed text"])])
+        self.assertEqual(count, 0)
+        replacement = types.ModuleType(self.NAME)
+        replacement.__file__ = module.__file__
+        sys.modules[self.NAME] = replacement
+        try:
+            count, result = self.resolved(lambda: ledger._shared_module(self.NAME))
+            self.assertGreater(count, 0)
+            self.assertIs(result, replacement)
+            self.assertEqual(self.resolved(lambda: ledger._shared_module(self.NAME)), (0, replacement))
+        finally:
+            sys.modules[self.NAME] = module
+        count, result = self.resolved(lambda: ledger._shared_module(self.NAME))
+        self.assertGreater(count, 0)
+        self.assertIs(result, module)
+
+    def test_a_stored_helper_still_puts_the_shared_folder_on_the_import_path(self):
+        module = ledger._shared_module(self.NAME)
+        with patch.object(sys, "path", [entry for entry in sys.path if entry != self.SHARED]):
+            self.assertIs(ledger._shared_module(self.NAME), module)
+            self.assertEqual(sys.path[0], self.SHARED)
 
 
 if __name__ == "__main__":

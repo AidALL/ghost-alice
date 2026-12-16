@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claude_context_adapter
@@ -10,6 +11,16 @@ import native_transcript
 
 
 class HomeDirectoryTests(unittest.TestCase):
+    def test_an_installation_path_does_not_supply_a_user_home(self):
+        source = dict(GHOST_ALICE_GHOST_ROOT='/installed')
+        with patch.object(Path, 'home', side_effect=RuntimeError('no profile')):
+            self.assertEqual(install_destination.ghost_root(env=source), Path('/installed'))
+            with self.assertRaisesRegex(ValueError, 'home directory') as error:
+                native_transcript.codex_home(source)
+            self.assertNotIn('GHOST_ALICE_GHOST_ROOT', str(error.exception))
+            with self.assertRaisesRegex(ValueError, 'GHOST_ALICE_GHOST_ROOT'):
+                install_destination.ghost_root(env={})
+
     def test_home_then_the_windows_variables_then_the_interpreter(self):
         self.assertEqual(install_destination.home_directory(dict(HOME='/h', USERPROFILE='/u')), Path('/h'))
         self.assertEqual(install_destination.home_directory(dict(HOME=' ', USERPROFILE='/u')), Path('/u'))

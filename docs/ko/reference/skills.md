@@ -2,6 +2,8 @@
 
 [🇺🇸 English](../../reference/skills.md) | [🇰🇷 한국어](./skills.md)
 
+[문서 목록](../README.md)
+
 설치 가능한 스킬 카탈로그는 [skill-catalog/skills.json](https://github.com/AidALL/ghost-alice/blob/main/skill-catalog/skills.json)이고, `scripts/build_catalog.py`가 각 스킬의 `SKILL.md` 머리말에서 이 파일을 생성합니다.
 
 이 문서는 기여자가 확인할 자료의 위치만 안내합니다. 현재 스킬 수, 스킬 목록과 라우팅 메타데이터는 카탈로그에서 변경되므로 이 문서에 중복 기록하지 않습니다.

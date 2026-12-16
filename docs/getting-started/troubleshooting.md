@@ -2,6 +2,8 @@
 
 [🇺🇸 English](./troubleshooting.md) | [🇰🇷 한국어](../ko/getting-started/troubleshooting.md)
 
+[Documentation](../README.md)
+
 This document is a fast recovery playbook for cases where a user cannot pull the latest repository docs while installing or updating Ghost-ALICE. The GitHub Wiki home links to this guide online, so users can read it without updating their checkout.
 
 - Wiki: [GitHub Wiki home](https://github.com/AidALL/ghost-alice/wiki)
@@ -20,7 +22,7 @@ This document is a fast recovery playbook for cases where a user cannot pull the
 - [Installation stopped after a skill backup](#installation-stopped-after-a-skill-backup)
 - [Git Hook Registration Failure](#git-hook-registration-failure)
 - [Native Hook Trust And Reload](#native-hook-trust-and-reload)
-- [Intake Warning And Doctor Lists](#intake-warning-and-doctor-lists)
+- [Input Records And Diagnostics](#input-records-and-diagnostics)
 
 ## Git Update Recovery
 
@@ -164,7 +166,7 @@ If `Doctor` or `Status` reports a pending merge warning, the installer created a
 
 If the installer stops after moving an old skill such as `jailbreak-detector`, open the details log named on screen. Find the line with `retired-incomplete`. Check the host and the original path (`path`), then read `reason` and any `errors`. A message about writing the install record after the move means the file may already be in the backup folder while the host still lists the skill.
 
-- If the log says only the holder of `install.lock` or its child can write the record, wait for the previous installer to exit. Leave the lock file, backup and `work.json` in place. Run [v0.6.2](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.2) or later to finish removing the discontinued skill. Running a saved v0.6.1 package with `--local-source` runs that package's old installer again.
+- If the log says only the holder of `install.lock` or its child can write the record, wait for the previous installer to exit. Leave the lock file, backup and `work.json` in place. To finish removing the discontinued skill, run an installer from [v0.6.2](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.2) or later. With `--local-source`, check the version of the installer in the selected folder.
 - If the installation has a registered source and each selected host still has a supported Core skill, follow [Update](./installation.md#update) to keep each host's selection. To repeat an automatic installation from a checkout, run `bash install.sh` or, in Windows PowerShell, `.\install.cmd` from that checkout. Without skill names these install the default Core set. Repeat any host or skill choices you made, omitting discontinued skills.
 - If the installer reports `retirement-content-changed` or `retirement-path-collision`, keep both paths intact. Compare the original and backup paths in the log with the files on disk before retrying. The installer will stop again while the recorded contents differ or both paths exist.
 
@@ -178,7 +180,7 @@ The installer stops with exit code 1 when it cannot write `core.hooksPath` to th
 
 ## Native Hook Trust And Reload
 
-Check installation, hook trust and running-host adoption separately. On Windows, Codex looks up each hook by its native path in `hooks.state`. An older installer used forward slashes, so a hook could appear as `untrusted` even with a matching hash. A `modified` state means the stored hash does not match the current hook.
+Check installation, hook trust and running-host adoption separately. On Windows, Codex looks up each hook by its native path in `hooks.state`. If the stored path uses forward slashes (`/`), Codex can mark the hook as `untrusted` even when its hash matches. A `modified` state means the stored hash does not match the current hook.
 
 1. Back up your local configuration and run the Core installer. It migrates old path keys and preserves disabled hooks. When replacing a managed command, it updates `trusted_hash` only if the saved hash matched the previous command. If Codex still asks for trust after reload, review the command before accepting. If several obsolete registrations map to one replacement, it stays disabled. Review its command in Codex before enabling it.
 2. Use the host's available reload controls. If the active host still uses an older command or trust entry, fully exit and reopen it; starting another conversation alone is not proof of reload.
@@ -186,14 +188,12 @@ Check installation, hook trust and running-host adoption separately. On Windows,
 
 Keep Ghost-ALICE hooks and audit records enabled. If a registration is missing, repeat step 1. Reuse completed business checks under the [evidence reuse rule](../../architecture.md#evidence-and-native-delivery).
 
-## Intake Warning And Doctor Lists
+## Input Records And Diagnostics
 
-Claude Code can show ``Ghost-ALICE intake: records that need an input that Core code matched to the host's transcript row (the response model's `interpreted-as` record, the response route and the completion records) are paused in this session because <reason> (<cause>). They resume at your next input in this session. Later waits with this cause are only recorded; `bash install.sh --doctor` lists them.``. Core code could not match the session's latest prompt to a transcript row carrying the host's human-origin markers, for example for a message another session sent or a prompt whose transcript row it could not find. The session waits for the next input whose transcript row carries the host's human-origin markers. The work that your instructions authorize continues, but Core code stores no `interpreted-as` record that the response model writes, response route or completion until then. The warning appears once per session and cause; later waits with the same cause are only recorded. An [agent visibility profile](./installation.md#agent-visibility-profile) can turn a hook's empty result into a plain-text line; that hook cannot carry the warning, so the warning appears with the next PreToolUse or Stop.
+The Claude Code and Codex input hooks record nonempty prompts on receipt. A Claude Code input ID remains valid while Core locates its transcript row. Identical text alone cannot identify that row.
 
-1. Send your next input in that session as usual. When Core code matches the prompt's digest and character count to a transcript row carrying the host's human-origin markers, it records that input as the current input and resumes the dependent recording.
-2. Run `bash install.sh --doctor` (Windows: `.\install.cmd --doctor`). `native-intake-waits` lists the sessions that still wait, with the cause. `native-intake-failures` lists the sessions where Core's intake step failed, with the error type, the count and the last time; the hook continued past each failure.
-3. If a session still waits after your own typed input, or `native-intake-failures` keeps growing, share those doctor lines with the maintainer. Do not edit the ledger by hand.
+From the installer folder run `bash install.sh --doctor` or, on Windows, `.\install.cmd --doctor`. The `native-intake-failures` list reports exceptions while linking Claude Code inputs to transcript rows, with the type, count and last occurrence per session. If the count keeps growing, redact sensitive details and share the affected diagnostic lines with the maintainer. Leave the ledger intact.
 
-Doctor's `hook-failures` section reads hook logs across host folders for the last 14 days. It counts hook invocations with an intake failure recorded in the hook log instead of the ledger, a child launch failure, a Stop notice preparation failure or a Stop notice file-write failure. A row with several failure fields counts once. The section shows at most the five sessions with the most recent failures, with each session's count and latest failure details. It excludes intake summaries already recorded in the ledger and Stop notice judgments about the response model's work. Its count is separate from the ledger's `native-intake-failures` count.
+Doctor's `hook-failures` section reads hook logs across host folders for the last 14 days. It counts hook invocations with an intake failure recorded in the hook log instead of the ledger, a child launch failure, a Stop notice preparation failure or a file-write failure reported by a legacy hook. A row with several failure fields counts once. The section shows at most the five sessions with the most recent failures, with each session's count and latest failure details. It excludes intake summaries already recorded in the ledger and Stop notice judgments about the response model's work. Its count is separate from the ledger's `native-intake-failures` count.
 
 Doctor's `intake-hook-degraded` section reads `ledger-degraded.json` under the selected platform's configured ledger root and lists the session, recorded reason and time. This marker reports an intake-hook processing error; the hook can write it after storing the input if session metadata generation fails, and can leave it behind if marker deletion fails. It is neither a complete failure history nor proof that the input was not stored. Doctor's temporary golden test checks current runtime behavior separately. Doctor reports unreadable logs or markers, leaves the original records unchanged and does not change `overall` or the exit code because of these lists.

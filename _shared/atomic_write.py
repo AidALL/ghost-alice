@@ -96,12 +96,19 @@ def write_bytes(path: Path | str, data: bytes, *, sync_folder: bool = False,
                 f"Failed to clean up temporary file {temp_path}: {cleanup_error}"
             )
         raise
-    if sync_folder and os.name != "nt":
-        folder = os.open(target.parent, os.O_RDONLY)
-        try:
-            os.fsync(folder)
-        finally:
-            os.close(folder)
+    if sync_folder:
+        fsync_folder(target.parent)
+
+
+def fsync_folder(folder: Path | str) -> None:
+    """Flush directory entries on hosts that can open a directory for fsync."""
+    if os.name == "nt":
+        return
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def write_json(path: Path | str, value: Any, *, sort_keys: bool = False, sync_folder: bool = False,

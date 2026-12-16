@@ -4,13 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Ghost-ALICE OS — AI 작업 기록과 검토</title>
-  <meta name="description" content="Ghost-ALICE는 AI가 답하기 전에 결과를 요청과 대조해 빠뜨린 부분을 보완하도록 돕는다. 사용한 파일의 경로와 실행한 명령은 사용자의 컴퓨터에 기록한다.">
+  <meta name="description" content="Ghost-ALICE는 AI가 답하기 전에 요청과 결과를 대조하고 빠뜨린 부분을 보완하도록 돕습니다. 사용한 파일 경로와 실행한 명령은 사용자 컴퓨터에 기록합니다.">
   <link rel="alternate" hreflang="en" href="https://aidall.github.io/ghost-alice/">
   <link rel="alternate" hreflang="ko" href="https://aidall.github.io/ghost-alice/index_ko.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ghost-ALICE OS">
   <meta property="og:title" content="Ghost-ALICE OS">
-  <meta property="og:description" content="Ghost-ALICE는 AI가 답하기 전에 결과를 요청과 대조해 빠뜨린 부분을 보완하도록 돕는다. 사용한 파일의 경로와 실행한 명령은 사용자의 컴퓨터에 기록한다.">
+  <meta property="og:description" content="Ghost-ALICE는 AI가 답하기 전에 요청과 결과를 대조하고 빠뜨린 부분을 보완하도록 돕습니다. 사용한 파일 경로와 실행한 명령은 사용자 컴퓨터에 기록합니다.">
   <meta property="og:url" content="https://aidall.github.io/ghost-alice/index_ko.html">
   <meta property="og:image" content="https://aidall.github.io/ghost-alice/imgs/Ghost-ALICE_logo.png">
   <meta property="og:image:alt" content="Ghost-ALICE OS 로고">
@@ -57,11 +57,11 @@
       <div class="wrap hero-grid">
         <div class="hero-logo-lockup"><img src="imgs/Ghost-ALICE_logo.png" alt="Ghost-ALICE OS" width="1254" height="1254" fetchpriority="high"></div>
         <div class="intro">
-          <h1 id="hero-heading">AI가 답하기 전에<br><em>요청과 결과를 대조한다</em></h1>
-          <p class="lead">Ghost-ALICE를 설치하면 AI가 요청을 어떻게 이해했는지 먼저 설명한다. 빠뜨린 부분은 보완하고, 확인하지 못한 내용은 따로 밝힌다. 사용한 파일의 경로와 실행한 명령은 내 컴퓨터에 기록된다.</p>
+          <h1 id="hero-heading">AI가 답하기 전에<br><em>요청과 결과를 대조합니다</em></h1>
+          <p class="lead">AI는 결과가 사용자의 목적에 맞는지 확인하고 빠뜨린 부분을 보완합니다. 확인하지 못한 내용은 따로 밝힙니다. Ghost-ALICE는 파일 경로와 실행한 명령, 앱이 전달한 사용자 입력 원문과 답변 본문을 이 컴퓨터에 저장합니다. <a href="./docs/ko/getting-started/uninstall.html">Ghost-ALICE를 제거해도</a> 저장된 입력과 답변은 남습니다.</p>
           <a class="jump" href="#get-started">설치·업데이트 <span aria-hidden="true">↓</span></a>
           <div class="support">
-            <div id="support-label">현재 지원 <a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.6.4">Core 0.6.4</a></div>
+            <div id="support-label">공개 릴리스 <a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.6.4">Core 0.6.4</a></div>
             <table aria-labelledby="support-label">
               <tr><th scope="row">생성 백엔드</th><th scope="col">Claude</th><th scope="col">GPT</th></tr>
               <tr><th scope="row">설치 대상 앱</th><td>Claude Code</td><td>Codex</td></tr>
@@ -97,7 +97,7 @@
       <div class="wrap install">
         <div class="instruction">
           <h2 id="install-heading">설치 및 업데이트</h2>
-          <p>처음 쓰는 앱은 한 번 실행해 초기 설정을 마친다. 작업을 저장한 뒤 새 PowerShell 창이나 터미널에 운영체제에 맞는 명령을 복사해 붙여넣고 Enter를 누른다.</p>
+          <p>지원 앱을 한 번 열어 초기 설정을 마치고 작업을 저장하세요. 아래 명령은 새 터미널에서 실행하며 GitHub의 <code>main</code>을 설치합니다.</p>
         </div>
         <div class="platform">
           <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
@@ -108,7 +108,7 @@
           <details><summary>명령 보기</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
         </div>
         <div class="notes">
-          <p>표시된 앱을 닫아도 될 때만 <code>y</code>와 Enter를 누른다. 설치 후 앱을 다시 연다. <a href="https://git-scm.com/downloads">Git 필수</a> · <a href="https://learn.microsoft.com/ko-kr/powershell/scripting/install/installing-powershell-on-windows">Windows는 PowerShell 7.6 이상 필수</a></p>
+          <p>종료할 프로그램과 방법을 확인하고 동의할 때만 <code>y</code>를 입력하세요. <a href="./docs/ko/getting-started/installation.html#설치-전-프로그램-종료">인스톨러가 프로그램을 종료하는 방법</a>을 확인하세요. 설치 후 앱을 다시 여세요. <a href="https://git-scm.com/downloads">Git 필수</a> · <a href="https://learn.microsoft.com/ko-kr/powershell/scripting/install/installing-powershell-on-windows">Windows는 PowerShell 7.6 이상 필수</a></p>
           <p><a href="./docs/ko/getting-started/installation.html#설치가-멈췄을-때">설치가 멈췄을 때</a> · <a href="./docs/ko/getting-started/installation.html#업데이트">업데이트 안내</a></p>
         </div>
       </div>
@@ -116,17 +116,18 @@
     <section class="wrap block" id="features" aria-labelledby="features-heading">
       <h2 id="features-heading">AI가 작업을 검토하는 과정</h2>
       <ol class="steps">
-        <li><h3>요청 해석과 작업 범위</h3><p>AI는 작업의 목적과 범위를 먼저 밝힌다. 요청을 어떻게 해석하느냐에 따라 할 일이 달라지면 사용자에게 묻는다.</p><a href="https://github.com/AidALL/ghost-alice/wiki/설계-원칙">설계 원칙 <span aria-hidden="true">↗</span></a></li>
-        <li><h3>파일과 명령 사용 내역</h3><p>Ghost-ALICE는 앱이 알려 준 도구 사용 내역에서 파일 경로와 실행 명령을 기록한다.</p><a href="https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#io-trace-transparency-rule">도구 호출 기록 방식 <span aria-hidden="true">↗</span></a></li>
-        <li><h3>결과 확인과 수정</h3><p>AI는 원본 자료나 테스트 결과를 근거로 요청한 조건을 하나씩 확인한다. 빠뜨린 부분이 있으면 허용된 범위에서 수정하고 다시 확인한다.</p><a href="https://github.com/AidALL/ghost-alice/wiki/검증과-증거">검증과 증거 <span aria-hidden="true">↗</span></a></li>
+        <li><h3>요청 해석과 작업 범위</h3><p>도구가 필요한 작업에서 AI는 요청을 새로 해석하거나 해석을 바꾸면 자신이 이해한 목표와 제약을 보여 줍니다. 사용자가 해석을 바로잡으면 AI는 정정 내용과 충돌하는 작업을 멈춥니다.</p><a href="https://github.com/AidALL/ghost-alice/wiki/설계-원칙">설계 원칙 <span aria-hidden="true">↗</span></a></li>
+        <li><h3>파일과 명령 사용 내역</h3><p>Ghost-ALICE는 앱이 알려 준 도구 사용 내역에서 파일 경로와 실행 명령을 기록합니다.</p><a href="https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#io-trace-transparency-rule">도구 호출 기록 방식 <span aria-hidden="true">↗</span></a></li>
+        <li><h3>결과 확인과 수정</h3><p>AI는 원본 자료나 테스트 결과를 근거로 요청한 조건을 하나씩 확인합니다. 빠뜨린 부분이 있으면 허용된 범위에서 수정하고 다시 확인합니다.</p><a href="https://github.com/AidALL/ghost-alice/wiki/검증과-증거">검증과 증거 <span aria-hidden="true">↗</span></a></li>
       </ol>
     </section>
     <section class="wrap block" id="how-it-works" aria-labelledby="how-heading">
       <h2 id="how-heading">작동 방식</h2>
       <div class="explanation">
-        <p>첫 설치 때 인스톨러는 설정 폴더가 있는 지원 앱을 찾아 작업 지침과 스킬, 훅을 설치한다. AI는 지침에 따라 작업하고, 훅은 앱이 알린 도구 호출을 기록한다. Core는 세션 기록을 로컬 데이터베이스에 저장한다.</p>
-        <p>Ghost-ALICE는 작업을 검토할 수 있도록 기록을 남긴다. 명령 실행이나 AI의 답변을 강제로 막지는 않는다.</p>
-        <a href="./architecture_ko.html">Core 아키텍처</a> · <a href="https://github.com/AidALL/ghost-alice/blob/main/boundary-contract/SKILL.md">작업 범위 선언</a> · <a href="https://github.com/AidALL/ghost-alice/wiki/설계-원칙#구조의-경계">구조의 경계</a>
+        <p>첫 설치 때 인스톨러는 설정 폴더가 있는 지원 앱을 찾아 작업 지침과 스킬, 훅을 설치합니다. AI는 지침에 따라 작업하고, 훅은 앱이 알린 도구 호출을 기록합니다. Core는 세션 기록을 로컬 데이터베이스에 저장합니다.</p>
+        <p>명령 실행 권한과 답변 표시는 앱이 관리합니다. Ghost-ALICE의 Stop 안내는 답변을 바꾸거나 다음 작업을 실행하지 않습니다.</p>
+        <p><strong>답변 전달</strong> · AI는 답변을 한 번 제출하고 앱은 그 답변을 표시합니다. Core는 앱이 Stop으로 보낸 답변을 저장하고 확인한 입력과 작업 선택을 연결합니다. 검토가 필요하면 권한을 받은 검토 모델이 답변 키로 본문을 조회합니다.</p>
+        <a href="./docs/ko/reference/reply-review.html">답변 제출과 사후 검토</a> · <a href="./architecture_ko.html">Core 아키텍처</a> · <a href="https://github.com/AidALL/ghost-alice/blob/main/boundary-contract/SKILL.md">작업 범위 선언</a> · <a href="https://github.com/AidALL/ghost-alice/wiki/설계-원칙#구조의-경계">구조의 경계</a>
       </div>
     </section>
     <section class="wrap block" id="routes" aria-labelledby="docs-heading">
@@ -144,7 +145,7 @@
     </section>
     <section class="wrap block" id="addons" aria-labelledby="addons-heading">
       <h2 id="addons-heading">애드온</h2>
-      <div class="explanation"><p>애드온 저장소나 로컬 폴더에서 스킬과 훅을 추가할 수 있다. 애드온을 설치해도 AI에 새 작업 권한이 생기지 않는다.</p>
+      <div class="explanation"><p>애드온 저장소나 로컬 폴더에서 스킬과 훅을 추가할 수 있습니다. 애드온을 설치해도 AI에 새 작업 권한이 생기지 않습니다.</p>
         <a href="./docs/ko/reference/addons.html">애드온 설치</a> · <a href="https://github.com/AidALL/ghost-alice/wiki/애드온-작성">애드온 작성</a>
       </div>
     </section>

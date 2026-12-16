@@ -18,6 +18,15 @@ import test_response_route
 import context_lifecycle as lifecycle
 import test_claude_context_intake as intake_fixtures
 
+UNAVAILABLE_ROW = 'The transcript row for the bound input is unavailable'
+
+
+def stored_dispositions(root, *references):
+    """The stored context dispositions with the given references, in that order."""
+    with closing(sqlite3.connect(Path(root) / 'ghost-state.sqlite3')) as connection:
+        return [json.loads(connection.execute('SELECT payload_json FROM core_context_dispositions WHERE reference=?',
+                                              (reference,)).fetchone()[0]) for reference in references]
+
 
 class ContextLifecycleTests(unittest.TestCase):
     def setUp(self):
@@ -57,6 +66,24 @@ class ContextLifecycleTests(unittest.TestCase):
     def select(self, request=None):
         result = lifecycle.select_request(request or self.request, self.fixture.root, self.home)
         return result.request, list(result.observations)
+
+    def keyed_intake(self, text, turn_id):
+        """Record an input as the Codex hook records it: with its turn's ID as the input's answer link key."""
+        ledger = test_response_route.ledger
+        ledger.record_turn(**self.fixture.coords, raw_input=text, recording_path='hook', link_key=turn_id)
+        return ledger.read_session_state(**self.fixture.coords)['latest_input_event_id']
+
+    def use_keyed_first_input(self, turn_id='first-turn'):
+        """Replace the ledger with one whose first input carries the turn ID that the first prompt's row carries."""
+        fresh = test_response_route.ResponseRouteTests()
+        fresh.setUp()
+        self.addCleanup(fresh.doCleanups)
+        self.fixture = fresh
+        self.source['GHOST_ALICE_SESSION_INTENT_ROOT'] = str(fresh.root)
+        fresh.event = self.keyed_intake('implement first', turn_id)
+        self.first_prompt['internal_chat_message_metadata_passthrough'] = dict(turn_id=turn_id)
+        self.write_rows()
+        return fresh.event
 
     def test_codex_mixed_input_binds_text_and_preserves_the_complete_native_message(self):
         self.first_prompt['content'] = [dict(type='input_text', text='implement '),
@@ -381,7 +408,7 @@ class ContextLifecycleTests(unittest.TestCase):
         choice = dict(kind='output', locate_text='consumed navigation body',
                       summary='Source selection established.', next_need='Reopen when source selection changes.')
         result = f.api.record_response_route(**f.coords, expected_input_event_id=f.event,
-            candidate=f.candidate(), boundary_ref='test-boundary',
+            expected_revision=f.revision(), candidate=f.candidate(), boundary_ref='test-boundary',
             context_selection=[choice], context_source=self.source)
         self.assertEqual(result['status'], 'ready')
         self.assertEqual(result['context_disposition']['selected_count'], 1)
@@ -399,7 +426,7 @@ class ContextLifecycleTests(unittest.TestCase):
             return dict(status='recorded', references=['judgment'])
         with patch('response_context_use.record_use_judgments', record, create=True):
             result = f.api.record_response_route(**f.coords, expected_input_event_id=f.event,
-                candidate=f.candidate(), boundary_ref='test-boundary',
+                expected_revision=f.revision(), candidate=f.candidate(), boundary_ref='test-boundary',
                 context_use_judgments=judgments, context_source=self.source)
         self.assertEqual(received, [(f.event, judgments)])
         self.assertEqual(result['context_use_judgments']['status'], 'recorded')
@@ -412,7 +439,7 @@ class ContextLifecycleTests(unittest.TestCase):
         with patch('response_context_use.record_use_judgments', side_effect=ValueError('unobserved source'), create=True):
             with self.assertRaisesRegex(ValueError, 'unobserved'):
                 f.api.record_response_route(**f.coords, expected_input_event_id=f.event,
-                    candidate=f.candidate(), boundary_ref='new-boundary',
+                    expected_revision=f.revision(), candidate=f.candidate(), boundary_ref='new-boundary',
                     context_use_judgments=[], context_source=self.source)
         self.assertEqual(f.api.read_response_route(**f.coords), before)
 
@@ -423,7 +450,7 @@ class ContextLifecycleTests(unittest.TestCase):
         invalid = dict(kind='output', locate_text='consumed navigation body', summary='', next_need='Retain locator')
         with self.assertRaises(ValueError):
             f.api.record_response_route(**f.coords, expected_input_event_id=f.event,
-                candidate=candidate, boundary_ref='test-boundary',
+                expected_revision=before['ledger_revision'], candidate=candidate, boundary_ref='test-boundary',
                 context_selection=[invalid], context_source=self.source)
         self.assertEqual(f.api.ledger.read_session_state(**f.coords), before)
         self.assertEqual(self.select()[1], [])
@@ -484,9 +511,10 @@ class ContextLifecycleTests(unittest.TestCase):
         self.assertEqual(changes, [])
 
     def test_new_input_carries_consumed_state_and_preserves_explicit_original_relookup(self):
-        self.record()
+        first = self.use_keyed_first_input()
+        receipt = self.record()
         self.fixture.intake('read the original again')
-        next_prompt = dict(self.first_prompt, content=[dict(type='input_text', text='read the original again')])
+        next_prompt = dict(type='message', role='user', content=[dict(type='input_text', text='read the original again')])
         self.rows.append(dict(type='response_item', payload=next_prompt))
         self.write_rows()
         request = dict(self.request, input=[next_prompt,self.call,self.output,
@@ -497,8 +525,117 @@ class ContextLifecycleTests(unittest.TestCase):
         self.assertEqual(actual['input'][-1], request['input'][-1])
         self.assertEqual(actual['input'][0], next_prompt)
         self.assertNotIn('consumed navigation body', actual['input'][2]['output'][0]['text'])
-        with self.assertRaises(ValueError):
+        # The record names the earlier input; its turn ID finds that input's row, not the current one.
+        later = self.record()
+        self.assertEqual(later['status'], 'recorded')
+        earlier, recorded = stored_dispositions(self.fixture.root, receipt['reference'], later['reference'])
+        self.assertEqual(recorded['input_binding']['input_event_id'], first)
+        self.assertEqual(recorded['input_binding'], earlier['input_binding'])
+        self.assertEqual(recorded['native_input_digest'], earlier['native_input_digest'])
+
+    def test_record_naming_the_earlier_keyless_of_two_equal_inputs_fails(self):
+        self.fixture.intake('implement first')
+        self.rows.append(dict(type='response_item', payload=copy.deepcopy(self.first_prompt)))
+        self.write_rows()
+        # Without a key, only the current input is found at the last prompt row, so the earlier input gets no row.
+        with self.assertRaises(lifecycle.ContextSelectionRejected) as rejected:
             self.record()
+        self.assertEqual(str(rejected.exception), UNAVAILABLE_ROW)
+
+    def test_later_repetition_does_not_invalidate_a_decision_on_its_original_prefix(self):
+        first = self.use_keyed_first_input()
+        previous = self.record(event=first)
+        self.keyed_intake('implement first', 'first-turn')
+        self.rows.append(dict(type='response_item', payload=self.first_prompt))
+        later = self.keyed_intake('another request', 'next-turn')
+        self.rows.append(dict(type='response_item', payload=dict(type='message', role='user',
+            content=[dict(type='input_text', text='another request')],
+            internal_chat_message_metadata_passthrough=dict(turn_id='next-turn'))))
+        self.write_rows()
+        updated = lifecycle.record_disposition(self.source, later, [], selection_mode='update')
+        payload = stored_dispositions(self.fixture.root, updated['reference'])[0]
+        self.assertEqual(payload['retained'], [dict(reference=previous['reference'], selected_index=0)])
+
+    def test_named_input_binding_survives_a_damaged_work_selection_record_and_the_unnamed_binding_is_rejected(self):
+        ledger = test_response_route.ledger
+        event = self.fixture.event
+        binding = lifecycle.context_input_binding(self.source, event)
+        self.assertEqual(binding['input_event_id'], event)
+        with ledger.storage_transaction(self.fixture.root) as connection:
+            connection.execute("""UPDATE sessions SET state_json=json_set(state_json,'$.response_route.registration_sequence',9999)
+                WHERE platform='codex' AND session_id='current'""")
+        with self.assertRaises(ValueError) as stored:
+            ledger.read_session_state(**self.fixture.coords)
+        self.assertEqual(lifecycle.context_input_binding(self.source, event), binding)
+        # The call without an input ID reads the whole stored state and fails with the error of that read.
+        with self.assertRaises(ValueError) as unnamed:
+            lifecycle.context_input_binding(self.source)
+        self.assertIs(type(unnamed.exception), type(stored.exception))
+        self.assertEqual(str(unnamed.exception), str(stored.exception))
+
+    def test_disposition_and_review_judgments_naming_the_first_input_succeed_after_a_steer_input(self):
+        import completion_assessment
+        import response_context_use
+        import source_lookup
+        ledger = test_response_route.ledger
+        first = self.use_keyed_first_input('first-turn')
+        f = self.fixture
+        ledger.record_turn(**f.coords, expected_input_event_id=first,
+                           intent_delta={'acceptance_criteria': [f.criterion('first')]})
+        source_file = Path(f.tmp.name) / 'PLAN.json'
+        source_file.write_text(json.dumps({'needed': 'source body needed for this response'}))
+        observation = source_lookup.lookup(source_file, pointer='/needed')
+        self.rows.append(dict(type='response_item', payload=dict(type='custom_tool_call', call_id='lookup',
+            name='exec', input='read selected original')))
+        self.write_rows()
+        use = response_context_use.record_use(self.source, first, observation,
+            purpose='Compare the selected original for this answer')
+        self.rows.append(dict(type='response_item', payload=dict(type='custom_tool_call_output', call_id='lookup',
+            output=[dict(type='input_text', text=json.dumps(dict(observation, use_reference=use['reference'])))])))
+        self.write_rows()
+        snapshot = ledger.read_session_state(**f.coords)
+        self.assertEqual(snapshot['latest_input_event_id'], first)
+        # A steer input joins the running turn, so Codex records it under the same turn ID.
+        steer_text = 'also compare the second source'
+        second = self.keyed_intake(steer_text, 'first-turn')
+        self.rows.append(dict(type='response_item', payload=dict(type='message', role='user',
+            content=[dict(type='input_text', text=steer_text)],
+            internal_chat_message_metadata_passthrough=dict(turn_id='first-turn'))))
+        self.write_rows()
+        self.assertNotEqual(second, first)
+        named = snapshot['latest_input_event_id']
+        f.record(event=named)
+        disposition = self.record(event=named)
+        self.assertEqual(disposition['status'], 'recorded')
+        text = 'The selected original supports this comparison.'
+        candidate = completion_assessment.prepare_response_review(self.source, response_text=text,
+            source_paths=[str(source_file)], claim_statements=[text])
+        source_ids = [candidate['sources'][0]['source_id']]
+        review = dict(claims=[dict(binding_id=binding['binding_id'], verdict='supported', source_ids=source_ids,
+                rationale='The looked-up original states the compared value.') for binding in candidate['bindings']],
+            response=dict(binding_id=candidate['response_binding']['binding_id'], verdict='supported',
+                source_ids=source_ids, rationale='The complete answer matches the looked-up original.'))
+        judgment = dict(use_reference=use['reference'], disposition='replace',
+            summary='The original supports the comparison.', next_need='Retrieve the original if the comparison changes.')
+        with self.assertRaisesRegex(completion_assessment.CompletionAssessmentError, 'same input'):
+            completion_assessment.record_response_review(self.source, candidate['candidate_reference'], review,
+                context_use_judgments=[judgment], expected_input_event_id=second)
+        with closing(sqlite3.connect(f.root / 'ghost-state.sqlite3')) as connection:
+            self.assertEqual(connection.execute('SELECT count(*) FROM core_completion_responses').fetchone()[0], 0)
+            self.assertIsNone(connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='core_response_use_judgments'").fetchone())
+        reviewed = completion_assessment.record_response_review(self.source, candidate['candidate_reference'], review,
+            context_use_judgments=[judgment], expected_input_event_id=named)
+        self.assertEqual(reviewed['status'], 'reviewed')
+        self.assertEqual(reviewed['context_use_judgments']['judgment_count'], 1)
+        stored = stored_dispositions(f.root, disposition['reference'])[0]
+        with closing(sqlite3.connect(f.root / 'ghost-state.sqlite3')) as connection:
+            judged = json.loads(connection.execute('SELECT payload_json FROM core_response_use_judgments WHERE reference=?',
+                (reviewed['context_use_judgments']['references'][0],)).fetchone()[0])
+        self.assertEqual(stored['input_binding']['input_event_id'], first)
+        self.assertEqual(judged['input_binding']['input_event_id'], first)
+        self.assertEqual(judged['native_input_record'], 2)
+        self.assertEqual(stored['native_input_digest'], judged['native_input_digest'])
 
     def test_missing_or_foreign_native_owner_cannot_publish(self):
         for owner in ('other', None):
@@ -598,19 +735,20 @@ class ContextLifecycleTests(unittest.TestCase):
         self.assertEqual(actual['input'][2]['output'][1], self.output['output'][1])
 
 
-class ClaudeContextLifecycleTests(unittest.TestCase):
+class _ClaudeLifecycleFixture(unittest.TestCase):
     """Existing material uses native coordinates without pre-binding every read."""
-    def setUp(self):
+    def setUp(self, session='current'):
+        self.session = session
         self.fixture = test_response_route.ResponseRouteTests()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
-        self.fixture.coords['platform'] = 'claude'
+        self.fixture.coords.update(platform='claude', session_id=session)
         self.event = self.fixture.intake('continue actual work')
         self.home = Path(self.fixture.tmp.name) / 'claude'
-        self.log = self.home / 'projects' / 'native-project' / 'current.jsonl'
+        self.log = self.home / 'projects' / 'native-project' / (session + '.jsonl')
         self.log.parent.mkdir(parents=True)
         self.source = dict(GHOST_ALICE_SESSION_INTENT_ROOT=str(self.fixture.root),
-            GHOST_ALICE_PLATFORM='claude', GHOST_ALICE_SESSION_ID='current',
+            GHOST_ALICE_PLATFORM='claude', GHOST_ALICE_SESSION_ID=session,
             GHOST_ALICE_CLAUDE_DIR=str(self.home))
         self.thinking = dict(type='thinking', thinking='signed native reasoning', signature='fixture-signature')
         self.unsigned = dict(type='text', text='unsigned prior context')
@@ -635,7 +773,7 @@ class ClaudeContextLifecycleTests(unittest.TestCase):
             next_need='Retrieve original wording when the source decision changes.')
 
     def row(self, role, content, **extra):
-        return dict(type=role, sessionId='current', isSidechain=False,
+        return dict(type=role, sessionId=self.session, isSidechain=False,
             message=dict(role=role, content=copy.deepcopy(content)), **extra)
 
     def write_rows(self):
@@ -643,7 +781,7 @@ class ClaudeContextLifecycleTests(unittest.TestCase):
 
     def request(self):
         return dict(model='fixture', thinking={'type': 'disabled'}, system=[dict(type='text', text='necessary system source')],
-            messages=[copy.deepcopy(row['message']) for row in self.rows])
+            messages=[copy.deepcopy(row['message']) for row in self.rows if 'message' in row])
 
     def record(self, choices=None, source=None, event=None):
         return lifecycle.record_disposition(self.source if source is None else source,
@@ -653,16 +791,18 @@ class ClaudeContextLifecycleTests(unittest.TestCase):
         return lifecycle.select_request(self.request() if request is None else request,
             self.fixture.root, self.home, platform='claude', session_id=session)
 
+    def stage_row(self, row, text, prompt_id=None):
+        observation = intake_fixtures.stage_input(self.fixture.coords, self.log, text, prompt_id)
+        row.update(uuid=f'input-{len(self.rows) + 1}', sessionId=self.session)
+        self.rows.extend([row, intake_fixtures.input_id_row(row, observation)])
+        self.write_rows()
+        return observation['input_event_id']
+
     def stage_next_input(self, text, *, origin='human'):
-        import test_response_route as fixture_module
-        core = fixture_module.ledger
-        core.stage_native_input(root=self.fixture.root, platform='claude', session_id='current',
-            raw_input=text, prompt_id='next-native-input', transcript_path=str(self.log))
-        self.rows.append(self.row('user', text, promptId='next-native-input',
-            origin={'kind': origin}, promptSource='sdk', turnOrigin='human' if origin == 'human' else 'sdk'))
-        with self.log.open('a') as stream:
-            stream.write(json.dumps(self.rows[-1]) + '\n')
-        return core
+        row = self.row('user', text, promptId='next-native-input', origin={'kind': origin},
+                       promptSource='sdk', turnOrigin='human' if origin == 'human' else 'sdk')
+        self.stage_row(row, text, row['promptId'])
+        return test_response_route.ledger
 
     def append_publication_call(self, name='Bash', identifier='publish-context'):
         self.rows.append(self.row('assistant', [dict(type='tool_use', id=identifier, name=name,
@@ -684,6 +824,72 @@ class ClaudeContextLifecycleTests(unittest.TestCase):
         return lifecycle.select_request(request, self.fixture.root, self.home, platform='claude',
             session_id='current', native_betas=('context-management-2025-06-27',))
 
+    def resolve_input_row(self, input_event_id, *, link_key=None, native_row=None):
+        """Record a native-input-resolved event that names the input's transcript row by the row's key, its position or both."""
+        core = test_response_route.ledger
+        with core.storage_transaction(self.fixture.root) as connection:
+            core._append_event(connection, 'claude', self.session, dict(ts=core.utc_now(), event='native-input-resolved',
+                platform='claude', session_id=self.session, transport_observation_id=os.urandom(16).hex(), actor='human',
+                native_row=native_row, input_event_id=input_event_id, link_key=link_key))
+
+    def row_position(self, record):
+        """The key of the transcript file and the byte range of the row with the given one-based number."""
+        import native_transcript
+        lines = self.log.read_bytes().splitlines(keepends=True)
+        start = sum(len(line) for line in lines[:record - 1])
+        return dict(cursor_key=native_transcript.cursor_key(self.log), start_offset=start,
+                    end_offset=start + len(lines[record - 1]))
+
+    def queue_human_input(self, text):
+        """Stage and reconcile input the user typed while Claude worked, which the host writes as a queued_command row."""
+        import test_native_transcript as shapes
+        core = test_response_route.ledger
+        self.stage_row(shapes.queued_human(text), text)
+        return core.reconcile_native_inputs(**self.fixture.coords)['latest_input_event_id']
+
+    def originals(self, input_event_id):
+        """The record and message that _claude_originals uses for the named input, with the locator Core code reads."""
+        core = test_response_route.ledger
+        binding = lifecycle.context_input_binding(self.source, input_event_id)
+        with core._read_connection(self.fixture.root) as connection:
+            locator = core._input_row_locator(connection, 'claude', 'current', input_event_id)
+        _, _, record, item = lifecycle._claude_originals(self.source, dict(platform='claude', session_id='current'),
+                                                         binding, locator)
+        return record, item
+
+    @staticmethod
+    def user_message(text):
+        return dict(type='message', role='user', content=[dict(type='text', text=text)])
+
+    def assert_first_input_row_after_queued_rows(self):
+        """A queued human input follows the first input; the last input row varies; the first input keeps its row."""
+        import test_native_transcript as shapes
+        second = self.queue_human_input('Also compare the second source while you work.')
+        self.assertNotEqual(second, self.event)
+        queued = list(self.rows)
+        last_rows = {
+            'queued human input': None,
+            'task notification': shapes.queued(dict(type='queued_command', commandMode='task-notification',
+                origin=dict(kind='task-notification', producer='session-task'),
+                prompt='<task-notification>done</task-notification>')),
+            'app event': shapes.queued_app_event(),
+            'Try again': shapes.queued(dict(type='queued_command', commandMode='prompt', prompt='Try again',
+                                            rowSource='local')),
+        }
+        for name, row in last_rows.items():
+            with self.subTest(last_input_row=name):
+                self.rows = queued + ([] if row is None else [dict(row, sessionId='current')])
+                self.write_rows()
+                self.assertEqual(self.originals(self.event), (5, self.user_message('continue actual work')))
+
+
+class ClaudeContextLifecycleTests(_ClaudeLifecycleFixture):
+    def setUp(self, session='current'):
+        super().setUp(session)
+        self.rows[4]['uuid'] = 'original-input'
+        self.write_rows()
+        self.resolve_input_row(self.event, link_key='original-input')
+
     def test_queued_human_carries_forward_the_choice_without_losing_image_blocks(self):
         import test_native_transcript as shapes
         import test_response_route as fixture_module
@@ -694,11 +900,7 @@ class ClaudeContextLifecycleTests(unittest.TestCase):
             queued['sessionId'] = 'current'
             prompt = queued['attachment']['prompt']
             text = prompt if isinstance(prompt, str) else prompt[-1]['text']
-            fixture_module.ledger.stage_native_input(**self.fixture.coords, raw_input=text,
-                prompt_id=None, transcript_path=str(self.log))
-            self.rows.append(queued)
-            with self.log.open('a') as stream:
-                stream.write(json.dumps(queued) + '\n')
+            self.stage_row(queued, text)
             state = fixture_module.ledger.reconcile_native_inputs(**self.fixture.coords)
             request['messages'].append(dict(role='user', content=copy.deepcopy(prompt)))
             result = self.select(request)
@@ -720,7 +922,7 @@ class ClaudeContextLifecycleTests(unittest.TestCase):
         self.assertEqual(result.request['messages'][-2:], self.request()['messages'][-2:])
 
 
-    def test_queued_notifications_preserve_current_input_and_apply_existing_choice(self):
+    def test_queued_notifications_become_current_and_apply_existing_choice(self):
         import test_native_transcript as shapes
         import test_response_route as fixture_module
         self.record()
@@ -732,17 +934,14 @@ class ClaudeContextLifecycleTests(unittest.TestCase):
             with self.subTest(origin=row['attachment'].get('origin', 'app-event')):
                 row['sessionId'] = 'current'
                 prompt = row['attachment']['prompt']
-                fixture_module.ledger.stage_native_input(**self.fixture.coords, raw_input=prompt,
-                    prompt_id=None, transcript_path=str(self.log))
-                self.rows.append(row)
-                with self.log.open('a') as stream:
-                    stream.write(json.dumps(row) + '\n')
+                event = self.stage_row(row, prompt)
                 state = fixture_module.ledger.reconcile_native_inputs(**self.fixture.coords)
                 request['messages'].append(dict(role='user', content=prompt))
                 result = self.select(request)
-                self.assertEqual(state['latest_input_event_id'], self.event)
+                self.assertEqual(state['latest_input_event_id'], event)
+                self.assertFalse(state['pending_native_inputs'])
                 self.assertEqual(result.state, 'selected')
-                self.assertEqual(result.observations[0]['current_input_event_id'], self.event)
+                self.assertEqual(result.observations[0]['current_input_event_id'], event)
                 self.assertEqual(result.request['messages'][-1], request['messages'][-1])
         row['sessionId'] = 'foreign'
         self.write_rows()
@@ -974,28 +1173,30 @@ class ClaudeContextLifecycleTests(unittest.TestCase):
             platform='claude', session_id='current', native_betas=('context-management-2025-06-27',))
         self.assertEqual((result.state, result.reason), ('selected', 'server-context-omit-requested'))
         self.assertEqual(result.request['messages'], request['messages'])
-        self.assertEqual(result.request['messages'][-1]['content'], self.rows[-1]['message']['content'])
+        self.assertEqual(result.request['messages'][-1]['content'], self.rows[-2]['message']['content'])
         self.assertEqual(self.log.read_bytes(), native_before)
         after = core.read_session_state(**self.fixture.coords)
         self.assertFalse(after['pending_native_inputs'])
-        self.assertNotEqual(after['latest_input_event_id'], before['latest_input_event_id'])
+        self.assertNotEqual(before['latest_input_event_id'], self.event)
+        self.assertEqual(after['latest_input_event_id'], before['latest_input_event_id'])
         count = len(core.read_session_events(**self.fixture.coords))
         lifecycle.prepare_native_request(request, self.fixture.root, self.home,
             platform='claude', session_id='current', native_betas=('context-management-2025-06-27',))
         self.assertEqual(len(core.read_session_events(**self.fixture.coords)), count)
 
-    def test_generation_never_promotes_unknown_origin_to_apply_an_old_selection(self):
+    def test_generation_applies_the_selection_when_a_located_input_has_unknown_origin(self):
         self.record([dict(self.choice, disposition='omit')])
-        core = self.stage_next_input('Unknown source remains pending', origin='unclassified')
+        core = self.stage_next_input('Unknown source has a located row', origin='unclassified')
         before = core.read_session_state(**self.fixture.coords)
         request = dict(self.request(), thinking={'type': 'adaptive'})
         result = lifecycle.prepare_native_request(request, self.fixture.root, self.home,
             platform='claude', session_id='current', native_betas=('context-management-2025-06-27',))
-        self.assertEqual(result.state, 'preserved')
-        self.assertEqual(result.request, request)
+        self.assertEqual((result.state, result.reason), ('selected', 'server-context-omit-requested'))
+        self.assertEqual(result.request['messages'], request['messages'])
         after = core.read_session_state(**self.fixture.coords)
         self.assertEqual(after['latest_input_event_id'], before['latest_input_event_id'])
-        self.assertEqual(after['pending_native_inputs'], before['pending_native_inputs'])
+        self.assertFalse(after['pending_native_inputs'])
+        self.assertEqual(core.read_session_events(**self.fixture.coords)[-1]['actor'], 'unknown')
 
     def test_new_native_input_does_not_authorize_an_older_wire_request(self):
         self.record([dict(self.choice, disposition='omit')])
@@ -1006,7 +1207,7 @@ class ClaudeContextLifecycleTests(unittest.TestCase):
         self.assertEqual(result.state, 'preserved')
         self.assertEqual(result.request, old_request)
 
-    def test_generation_cannot_authenticate_a_replaced_native_source(self):
+    def test_generation_accepts_a_byte_identical_replacement(self):
         self.record([dict(self.choice, disposition='omit')])
         core = self.stage_next_input('Only the committed original may establish current input')
         before = core.read_session_state(**self.fixture.coords)
@@ -1016,10 +1217,11 @@ class ClaudeContextLifecycleTests(unittest.TestCase):
         request = dict(self.request(), thinking={'type': 'adaptive'})
         result = lifecycle.prepare_native_request(request, self.fixture.root, self.home,
             platform='claude', session_id='current', native_betas=('context-management-2025-06-27',))
-        self.assertEqual(result.state, 'preserved')
-        self.assertEqual(result.request, request)
-        self.assertEqual(core.read_session_state(**self.fixture.coords)['latest_input_event_id'],
-                         before['latest_input_event_id'])
+        self.assertEqual((result.state, result.reason), ('selected', 'server-context-omit-requested'))
+        self.assertEqual(result.request['messages'], request['messages'])
+        after = core.read_session_state(**self.fixture.coords)
+        self.assertFalse(after['pending_native_inputs'])
+        self.assertEqual(after['latest_input_event_id'], before['latest_input_event_id'])
 
     def test_generation_intake_storage_failure_does_not_forward(self):
         request = dict(self.request(), thinking={'type': 'adaptive'})
@@ -1204,7 +1406,9 @@ class ClaudeContextLifecycleTests(unittest.TestCase):
     def test_disposition_carries_forward_under_next_input_and_exact_binding(self):
         receipt = self.record()
         next_event = self.fixture.intake('continue source analysis')
-        self.rows.append(self.row('user', 'continue source analysis', promptSource='sdk', turnOrigin='sdk'))
+        self.rows.append(self.row('user', 'continue source analysis', promptSource='sdk', turnOrigin='sdk',
+                                  uuid='continued-input'))
+        self.resolve_input_row(next_event, link_key='continued-input')
         self.write_rows()
         result = self.select()
         self.assertEqual(result.state, 'selected')
@@ -1212,8 +1416,14 @@ class ClaudeContextLifecycleTests(unittest.TestCase):
         self.assertEqual(result.observations[0]['current_input_event_id'], next_event)
         self.assertEqual(result.observations[0]['disposition_input_event_id'], self.event)
         self.assertEqual(result.request['messages'][-1], self.request()['messages'][-1])
-        with self.assertRaises(ValueError):
-            self.record()
+        # The record names the earlier input; the key recorded for it finds that input's row, not the current one.
+        later = self.record()
+        self.assertEqual(later['status'], 'recorded')
+        earlier, recorded = stored_dispositions(self.fixture.root, receipt['reference'], later['reference'])
+        self.assertEqual(recorded['input_binding']['input_event_id'], self.event)
+        self.assertEqual(recorded['input_binding'], earlier['input_binding'])
+        self.assertEqual((recorded['native_input_record'], recorded['native_input_digest']),
+                         (5, earlier['native_input_digest']))
 
     def test_changed_current_input_and_missing_explicit_session_preserve_request(self):
         self.record()
@@ -1224,14 +1434,6 @@ class ClaudeContextLifecycleTests(unittest.TestCase):
                 result = self.select(candidate, session=session)
                 self.assertEqual(result.request, candidate)
                 self.assertEqual(result.observations, ())
-
-    def test_latest_user_role_prompt_row_does_not_fall_back_to_an_old_matching_input(self):
-        self.record()
-        self.rows.append(self.row('user', 'another SDK prompt', promptSource='sdk', turnOrigin='sdk'))
-        self.write_rows()
-        self.assertEqual(self.select().state, 'preserved')
-        with self.assertRaises(ValueError):
-            self.record()
 
     def test_current_input_cannot_be_substituted_when_prior_equal_text_is_absent(self):
         self.rows[0]['message']['content'] = 'continue actual work'
@@ -1359,8 +1561,78 @@ class ClaudeContextLifecycleTests(unittest.TestCase):
                 self.assertEqual(result.observations, ())
 
 
+class ClaudeOriginalRowTests(_ClaudeLifecycleFixture):
+    def test_claude_originals_use_the_keyed_input_row_after_queued_rows(self):
+        self.rows[4]['uuid'] = 'first-input-row'
+        self.write_rows()
+        self.resolve_input_row(self.event, link_key='first-input-row')
+        self.assert_first_input_row_after_queued_rows()
+
+    def test_claude_originals_use_the_input_row_at_its_recorded_position_after_queued_rows(self):
+        position = self.row_position(5)
+        self.resolve_input_row(self.event, native_row=position)
+        with test_response_route.ledger._read_connection(self.fixture.root) as connection:
+            locator = test_response_route.ledger._input_row_locator(connection, 'claude', self.session, self.event)
+        self.assertEqual((locator['link_key'], locator['native_row']), (None, position))
+        self.assert_first_input_row_after_queued_rows()
+
+    def test_claude_originals_reject_a_recorded_key_without_a_row_instead_of_using_the_current_row(self):
+        self.resolve_input_row(self.event, link_key='row-absent-from-the-transcript')
+        with self.assertRaises(lifecycle.ContextSelectionRejected) as rejected:
+            self.originals(self.event)
+        self.assertEqual(str(rejected.exception), UNAVAILABLE_ROW)
+
+    def test_claude_originals_reject_a_recorded_position_without_a_row_instead_of_using_the_current_row(self):
+        import native_transcript
+        end = self.log.stat().st_size
+        self.resolve_input_row(self.event, native_row=dict(cursor_key=native_transcript.cursor_key(self.log),
+                                                           start_offset=end, end_offset=end + 1))
+        with self.assertRaises(lifecycle.ContextSelectionRejected) as rejected:
+            self.originals(self.event)
+        self.assertEqual(str(rejected.exception), UNAVAILABLE_ROW)
+
+    def test_claude_originals_reject_unkeyed_inputs_even_when_current(self):
+        for event in (self.event, None):
+            with self.assertRaisesRegex(lifecycle.ContextSelectionRejected, UNAVAILABLE_ROW):
+                self.originals(event)
+        for text in ('continue source analysis', 'continue actual work'):
+            current = self.fixture.intake(text)
+            self.rows.append(self.row('user', text, promptSource='sdk', turnOrigin='sdk'))
+            self.write_rows()
+            for event in (self.event, current):
+                with self.subTest(text=text, event=event), self.assertRaisesRegex(
+                        lifecycle.ContextSelectionRejected, UNAVAILABLE_ROW):
+                    self.originals(event)
+
+    def test_record_naming_the_earlier_keyless_of_two_equal_inputs_fails(self):
+        self.fixture.intake('continue actual work')
+        self.rows.append(self.row('user', 'continue actual work', promptSource='sdk', turnOrigin='sdk'))
+        self.write_rows()
+        with self.assertRaises(lifecycle.ContextSelectionRejected) as rejected:
+            self.record()
+        self.assertEqual(str(rejected.exception), UNAVAILABLE_ROW)
+
+    def test_original_key_or_position_still_selects_row_five_after_another_sdk_prompt(self):
+        for evidence in ('key', 'position'):
+            with self.subTest(evidence=evidence):
+                self.setUp()
+                if evidence == 'key':
+                    self.rows[4]['uuid'] = 'original-key'
+                    self.write_rows()
+                    self.resolve_input_row(self.event, link_key='original-key')
+                else:
+                    self.resolve_input_row(self.event, native_row=self.row_position(5))
+                self.record()
+                self.rows.append(self.row('user', 'another SDK prompt', promptSource='sdk', turnOrigin='sdk'))
+                self.write_rows()
+                self.assertEqual(self.select().state, 'selected')
+                stored = stored_dispositions(self.fixture.root, self.record()['reference'])[0]
+                self.assertEqual((stored['input_binding']['input_event_id'], stored['native_input_record']),
+                                 (self.event, 5))
+
+
 class ContextInputLookupTests(unittest.TestCase):
-    """The procedure's three ledger lookups choose the input that context_input_binding binds."""
+    """The intent lookup names the latest input, including one awaiting its transcript row."""
 
     LEDGER = Path(__file__).resolve().parents[1] / 'session-intent-analyzer' / 'scripts' / 'session_intent_ledger.py'
 
@@ -1381,18 +1653,14 @@ class ContextInputLookupTests(unittest.TestCase):
         return json.loads(completed.stdout)
 
     def selected_input(self):
-        """Omit the input argument while intake is pending; otherwise prefer a nonempty context input to the latest human input."""
-        if self.lookup('--read-state', '--pointer', '/intake_status')['value'] == 'pending-native-origin':
-            return None
-        context = self.lookup('--read-state', '--pointer', '/current_context_input_event_id', absent=True)
-        return (context and context['value']) or self.lookup('--read-intent')['input_event_id']
+        return self.lookup('--read-intent')['input_event_id']
 
     def test_claude_human_input_selects_the_bound_input(self):
         self.claude.stage(actor='human')
         self.claude.reconcile()
         self.assertEqual(self.selected_input(), self.claude.binding()['input_event_id'])
 
-    def test_claude_sdk_context_input_takes_precedence_over_the_latest_human_input(self):
+    def test_sdk_input_has_its_own_latest_id_after_a_human_input(self):
         self.claude.stage(actor='human')
         self.claude.reconcile()
         human = self.lookup('--read-intent')['input_event_id']
@@ -1403,20 +1671,22 @@ class ContextInputLookupTests(unittest.TestCase):
         self.assertNotEqual(selected, human)
         self.assertEqual(selected, self.claude.binding()['input_event_id'])
 
-    def test_pending_native_origin_omits_the_input_argument(self):
-        self.claude.stage(actor='human')
-        self.assertIsNone(self.selected_input())
+    def test_pending_input_has_an_id_but_unnamed_context_waits_for_its_row(self):
+        observation = self.claude.stage(actor='human')
+        self.assertEqual(self.selected_input(), observation['input_event_id'])
+        with self.assertRaisesRegex(lifecycle.ContextSelectionRejected, 'Native content intake remains pending'):
+            self.claude.binding()
         self.claude.reconcile()
         self.assertEqual(self.selected_input(), self.claude.binding()['input_event_id'])
 
-    def test_a_session_stored_without_the_context_field_selects_the_latest_input(self):
+    def test_obsolete_sdk_context_id_cannot_override_the_latest_input(self):
         self.claude.stage(actor='human')
         self.claude.reconcile()
         owner = (self.claude.coords['platform'], self.claude.coords['session_id'])
         with closing(sqlite3.connect(Path(self.claude.coords['root']) / 'ghost-state.sqlite3')) as connection, connection:
             state = json.loads(connection.execute('SELECT state_json FROM sessions WHERE platform=? AND session_id=?',
                                                   owner).fetchone()[0])
-            del state['current_context_input_event_id']
+            state['current_context_input_event_id'] = 'obsolete-sdk-input'
             connection.execute('UPDATE sessions SET state_json=? WHERE platform=? AND session_id=?',
                                (json.dumps(state), *owner))
         self.assertEqual(self.selected_input(), self.claude.binding()['input_event_id'])

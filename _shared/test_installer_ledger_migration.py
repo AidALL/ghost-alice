@@ -1,4 +1,5 @@
 """The installer switches stopped ledger writers together or restores the prior installation."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ import install_transaction
 import installed_payload
 import ledger_access
 import runtime_config
+from symlink_testing import fixture_symlink
 from installer import gateway_participant, transaction
 from installer_testing import destination_fixture, installer_env, installer_observations
 
@@ -39,6 +41,7 @@ class LedgerMigrationTests(unittest.TestCase):
         install_hooks.install_hook('claude', destination=self.value)
         # The hook fixture publishes actual runtime code; the service record still owns its state.
         self.effects = gateway_testing.FakeEffects(self.home, running=True, agent=self.reg.agent)
+        self.enterContext(mock.patch.object(gateway_participant.gateway_platform, 'service_domain', return_value='gui/501'))
         self.participant = gateway_participant.GatewayParticipant(self.reg.ghost, self.reg.service(),
                                                                   effects=self.effects, platform='darwin')
         self.enterContext(mock.patch.object(gateway_participant, 'participants', return_value=[self.participant]))
@@ -102,6 +105,16 @@ class LedgerMigrationTests(unittest.TestCase):
         self.assertEqual(self.reg.state_path.read_bytes(), original)
         self.assertEqual(self.effects.calls, [])
 
+    def test_move_rejects_linked_roots_before_journal_or_gateway_changes(self):
+        for role, linked in (('source', self.a), ('destination', self.b)):
+            with self.subTest(root=linked), \
+                    mock.patch.object(transaction, 'is_link_or_reparse_point', side_effect=lambda p: p == linked), \
+                    mock.patch.object(install_transaction.Journal, 'begin') as begin:
+                with self.assertRaisesRegex(ValueError, f'unlinked {role}'):
+                    self.migrate()
+                begin.assert_not_called()
+                self.assertEqual(self.effects.service_calls(), [])
+
     def test_new_move_does_not_delete_source_changes_after_snapshot_validation(self):
         snapshot = self.ledger.snapshot_roots
         proof = self.a / 'changed-after-snapshot.txt'
@@ -123,7 +136,7 @@ class LedgerMigrationTests(unittest.TestCase):
         external = self.home / 'unrelated'
         external.mkdir()
         (external / 'keep.txt').write_text('unrelated data')
-        self.b.symlink_to(external, target_is_directory=True)
+        fixture_symlink(self.b, external, target_is_directory=True)
         before = {path: path.read_bytes() for path in (self.reg.state_path, runtime_config.config_path())}
         with self.assertRaisesRegex(ValueError, 'unlinked destination'):
             self.migrate()
@@ -161,11 +174,16 @@ class LedgerMigrationTests(unittest.TestCase):
     def test_move_preserves_a_regular_file_at_the_ledger_destination(self):
         data = b'original bytes at the fixed path'
         self.b.write_bytes(data)
-        result = self.migrate()
+        with mock.patch.object(install_transaction.Journal, 'begin', wraps=install_transaction.Journal.begin) as begin:
+            result = self.migrate()
         self.assertTrue(self.b.is_file(), result)
         self.assertEqual(self.b.read_bytes(), data)
-        self.assertEqual(result.status, 'restored', result)
         self.assertTrue(self.a.is_dir())
+        self.assertEqual(result.status, 'failed', result)
+        self.assertIn(str(self.b), result.detail)
+        self.assertEqual(self.effects.service_calls(), [])
+        self.assertTrue(self.effects.running)
+        begin.assert_not_called()
 
     def test_move_preserves_a_regular_file_created_during_the_snapshot(self):
         data = b'bytes created after enumeration'
@@ -204,20 +222,26 @@ class LedgerMigrationTests(unittest.TestCase):
         ordinary.write_text('unrelated')
         missing = root / 'missing-journal'
         missing.mkdir()
+        observed = transaction.LedgerLocations({self.a: dict(hosts={'claude': {}})}, retired_roots=(self.a,))
+        retained = transaction.retain_record_source_writers(self.reg.ghost, observed)
+        self.assertNotIn(str(ordinary / install_transaction.JOURNAL_FILENAME), retained.errors)
+        self.assertIn(str(missing / install_transaction.JOURNAL_FILENAME), retained.errors)
+        self.assertEqual(ordinary.read_text(), 'unrelated')
+
+    def test_retention_reports_a_broken_link_to_a_journal(self):
+        root = install_transaction.rollbacks_root(self.reg.ghost)
+        root.mkdir(exist_ok=True)
         protected = self.home / 'private-journal-target'
         protected.mkdir()
         linked = root / 'linked-journal'
-        linked.symlink_to(protected / 'missing-target')
+        fixture_symlink(linked, protected / 'missing-target')
         observed = transaction.LedgerLocations({self.a: dict(hosts={'claude': {}})}, retired_roots=(self.a,))
         protected.chmod(0)
         try:
             retained = transaction.retain_record_source_writers(self.reg.ghost, observed)
         finally:
             protected.chmod(0o700)
-        self.assertNotIn(str(ordinary / install_transaction.JOURNAL_FILENAME), retained.errors)
-        self.assertIn(str(missing / install_transaction.JOURNAL_FILENAME), retained.errors)
         self.assertIn(str(linked / install_transaction.JOURNAL_FILENAME), retained.errors)
-        self.assertEqual(ordinary.read_text(), 'unrelated')
 
     @unittest.skipUnless(os.name == 'posix' and os.geteuid() != 0, 'requires POSIX directory permissions')
     def test_inaccessible_journal_entries_report_each_path_and_preserve_host_holds(self):
@@ -318,10 +342,8 @@ class LedgerMigrationTests(unittest.TestCase):
             self.assertEqual(self.migrate().status, 'cleanup_failed')
         for folder in install_transaction.rollbacks_root(self.reg.ghost).iterdir():
             shutil.rmtree(folder)
-        import sqlite3
-        with sqlite3.connect(self.a / 'ghost-state.sqlite3') as connection:
+        with closing(sqlite3.connect(self.a / 'ghost-state.sqlite3')) as connection:
             connection.execute('PRAGMA wal_checkpoint(TRUNCATE)')
-        connection.close()
         self.assertFalse((self.a / 'ghost-state.sqlite3-wal').exists())
         self.ledger.record_turn(root=self.b, platform='claude', session_id='same-session', raw_input='new B input')
         import install_lock
@@ -341,6 +363,15 @@ class LedgerMigrationTests(unittest.TestCase):
         self.assertFalse(self.a.exists())
         self.assertEqual(self.ledger.read_session_state(root=self.b, platform='claude', session_id='same-session')['latest_input_digest'],
                          self.ledger.text_digest('new B input'))
+
+    def test_retired_source_is_kept_when_destination_becomes_a_reparse_point(self):
+        with mock.patch.object(install_transaction, 'cleanup_completed', return_value=()):
+            self.assertEqual(self.migrate().status, 'cleanup_failed')
+        before = {p: p.read_bytes() for p in (self.a / 'ghost-state.sqlite3', runtime_config.config_path())}
+        with mock.patch.object(transaction, 'is_link_or_reparse_point', side_effect=lambda path: path == self.b):
+            with self.assertRaisesRegex(install_transaction.InstallTransactionError, 'retired location'):
+                transaction.cleanup_retired_ledgers()
+        self.assertEqual({p: p.read_bytes() for p in before}, before)
 
     def test_changed_source_or_rebound_host_prevents_completed_journal_deletion(self):
         with mock.patch.object(install_transaction, 'cleanup_completed', return_value=()):
@@ -410,20 +441,20 @@ class LedgerMigrationTests(unittest.TestCase):
                                 intent_delta={'acceptance_criteria': [dict(first, selectable=False)]})
         db = self.ledger.storage_database_path(self.b)
         # Restore only the deliberately damaged test row, so the valid withdrawal stays committed.
-        with sqlite3.connect(db) as connection:
+        with closing(sqlite3.connect(db)) as connection, connection:
             saved = connection.execute("SELECT * FROM current_criteria WHERE criterion_id='AC2'").fetchone()
             connection.execute("DELETE FROM current_criteria WHERE criterion_id='AC2'")
         with self.assertRaisesRegex(ValueError, 'current_criteria'):
             transaction.cleanup_retired_ledgers()
         self.assertTrue(self.a.is_dir())
-        with sqlite3.connect(db) as connection:
+        with closing(sqlite3.connect(db)) as connection, connection:
             placeholders = ','.join('?' for _ in saved)
             connection.execute(f"INSERT INTO current_criteria VALUES ({placeholders})", saved)
             connection.execute("UPDATE current_criteria SET selectable=0 WHERE criterion_id='AC2'")
         with self.assertRaisesRegex(ValueError, 'current_criteria'):
             transaction.cleanup_retired_ledgers()
         self.assertTrue(self.a.is_dir())
-        with sqlite3.connect(db) as connection:
+        with closing(sqlite3.connect(db)) as connection, connection:
             connection.execute("UPDATE current_criteria SET selectable=1 WHERE criterion_id='AC2'")
         self.assertEqual(transaction.cleanup_retired_ledgers(), (self.a,))
         self.assertFalse(self.a.exists())
@@ -522,7 +553,7 @@ class LedgerMigrationTests(unittest.TestCase):
         config = self.reg.claude / 'settings.json'
         physical = config.with_name('user-settings.json')
         config.rename(physical)
-        config.symlink_to(physical.name)
+        fixture_symlink(config, physical.name)
         originals = {path: path.read_bytes() for path in (physical, self.reg.state_path, runtime_config.config_path())}
         self.b.mkdir()
         (self.b / 'retained.txt').write_text('existing B')
@@ -719,7 +750,7 @@ class LedgerMigrationTests(unittest.TestCase):
     def test_interrupted_publication_recovers_linked_gateway_state_and_service(self):
         physical = self.home / 'external-state.json'
         self.reg.state_path.rename(physical)
-        self.reg.state_path.symlink_to(physical)
+        fixture_symlink(self.reg.state_path, physical)
         before = physical.read_bytes()
         with mock.patch.object(installed_payload, 'update', side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):

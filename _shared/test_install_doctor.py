@@ -557,8 +557,8 @@ class NodeRuntimeStatusTest(unittest.TestCase):
                     self.assertIn("missing", detail)
 
 
-class NativeIntakeWaitsTest(unittest.TestCase):
-    def test_doctor_lists_waiting_native_inputs_from_the_installed_ledger(self):
+class NativeIntakeFailuresTest(unittest.TestCase):
+    def test_doctor_does_not_count_a_missing_row_as_an_intake_failure(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "session-intent-analyzer" / "scripts"))
         import session_intent_ledger as ledger
         with tempfile.TemporaryDirectory() as tmp:
@@ -567,19 +567,23 @@ class NativeIntakeWaitsTest(unittest.TestCase):
             transcript = root / "waiting.jsonl"
             transcript.write_text("", encoding="utf-8")
             coords = dict(root=ledger_root, platform="claude", session_id="waiting-session")
-            ledger.stage_native_input(**coords, raw_input="Session message without a native row",
-                                      prompt_id=None, transcript_path=str(transcript))
-            ledger.reconcile_native_inputs(**coords, record_wait=True)
+            prompt = "Session message without a native row"
+            observation = ledger.build_input_observation(platform="claude", session_id=coords["session_id"],
+                                                         raw_input=prompt)
+            boundary = ledger._shared_module("native_transcript").capture_append_boundary(str(transcript))
+            ledger.stage_native_input(**coords, raw_input=prompt, prompt_id=None, observation=observation,
+                                      transcript_boundary=boundary)
+            state = ledger.reconcile_native_inputs(**coords)
+            self.assertEqual(len(state["pending_native_inputs"]), 1)
+            self.assertEqual(state["latest_input_event_id"], observation["input_event_id"])
             ghost = root / ".ghost-alice"
             ghost.mkdir()
             (ghost / "config.json").write_text(json.dumps(
                 {"install_locations": {"claude": {"ledger_root": str(ledger_root)}}}), encoding="utf-8")
-            lines = install_doctor._native_intake_wait_lines(ghost, "claude")
-            codex = install_doctor._native_intake_wait_lines(ghost, "codex")
-        self.assertEqual(lines[0], "native-intake-waits: 1")
-        self.assertIn("waiting-session", lines[1])
-        self.assertIn("row-not-found", lines[1])
-        self.assertEqual(codex, ["native-intake-waits: unavailable (no installed ledger root)"])
+            lines = install_doctor._native_intake_failure_lines(ghost, "claude")
+            codex = install_doctor._native_intake_failure_lines(ghost, "codex")
+        self.assertEqual(lines, ["native-intake-failures: 0"])
+        self.assertEqual(codex, ["native-intake-failures: unavailable (no installed ledger root)"])
 
     def test_doctor_lists_recorded_native_intake_failures(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "session-intent-analyzer" / "scripts"))
@@ -607,9 +611,9 @@ class NativeIntakeWaitsTest(unittest.TestCase):
             (broken / "ghost-state.sqlite3").write_text("not a database", encoding="utf-8")
             (ghost / "config.json").write_text(json.dumps(
                 {"install_locations": {"claude": {"ledger_root": str(broken)}}}), encoding="utf-8")
-            lines = install_doctor._native_intake_wait_lines(ghost, "claude")
+            lines = install_doctor._native_intake_failure_lines(ghost, "claude")
         self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith("native-intake-waits: unavailable ("))
+        self.assertTrue(lines[0].startswith("native-intake-failures: unavailable ("))
 
 
 class NodeRuntimeRunPathCase(unittest.TestCase):
@@ -760,10 +764,10 @@ class NodeRuntimeRunPathCase(unittest.TestCase):
 
 
 class NodeRuntimeRunPathTest(NodeRuntimeRunPathCase):
-    def test_run_prints_native_intake_waits_without_changing_the_result(self) -> None:
+    def test_run_reports_native_intake_failures_without_wait_notices(self) -> None:
         result, output = self._run("claude", path_node=self._runtime())
         self.assertEqual(result, 0, output)
-        self.assertIn("native-intake-waits: unavailable (no installed ledger root)", output)
+        self.assertNotIn("native-intake-waits", output)
         self.assertIn("native-intake-failures: unavailable (no installed ledger root)", output)
 
     def test_strict_codex_uses_node_from_codex_home_config_after_path_loss(self) -> None:
@@ -1390,6 +1394,16 @@ class IntakeDegradeDoctorTest(NodeRuntimeRunPathCase):
         hook._write_degrade_marker(self.ledger_root, platform, {"session_id": session}, "ledger-write-failed")
         return self.ledger_root / platform / session / "ledger-degraded.json"
 
+    def test_doctor_reads_the_shared_marker_name_and_reports_interrupted_recording(self):
+        import ledger_access
+        with mock.patch.object(ledger_access, 'DEGRADE_MARKER_FILE', 'failure.json'), mock.patch.object(
+                ledger_access, 'DEGRADE_MARKER_SCHEMA', 'test-schema'):
+            ledger_access.write_degrade_marker(self.ledger_root, 'codex', 'stopped',
+                                               entry=ledger_access.unrecorded_input('interrupted'))
+            lines = install_doctor._intake_hook_degraded_lines(self.ghost_alice_root, 'codex')
+        self.assertEqual(lines[0], 'intake-hook-degraded: 1')
+        self.assertIn('codex/stopped: input-recording-unfinished at ', lines[1])
+
     def test_actual_degrade_marker_can_coexist_with_stored_input_and_does_not_change_status(self):
         import session_intent_analyzer_hook as hook
         coords = dict(root=self.ledger_root, platform="codex", session_id="marked")
@@ -1611,9 +1625,74 @@ class RuntimeCoreAuditTest(unittest.TestCase):
 
     def test_session_intent_golden_reconciles_doctor_written_claude_transcript_row(self):
         source_shared = Path(__file__).resolve().parent
-        result = install_doctor._runtime_session_intent_golden_status(
-            source_shared, "claude", repo_root=source_shared.parent)
+        real_run = install_doctor.subprocess.run
+        hook_output = {}
+        rows = []
+        def observe(command, **kwargs):
+            result = real_run(command, **kwargs)
+            if "--root" in command:
+                hook_output.update(json.loads(result.stdout))
+            else:
+                transcript = Path(command[-2])
+                rows.extend(json.loads(line) for line in transcript.read_text().splitlines())
+            return result
+        with mock.patch.object(install_doctor.subprocess, "run", observe):
+            result = install_doctor._runtime_session_intent_golden_status(
+                source_shared, "claude", repo_root=source_shared.parent)
         self.assertEqual(result, (install_doctor.STATUS_OK, "golden-pass"))
+        self.assertEqual(len(rows), 2)
+        user, attachment = rows
+        self.assertEqual(user["type"], "user")
+        self.assertTrue(user["uuid"])
+        self.assertEqual(attachment["type"], "attachment")
+        self.assertEqual(attachment["parentUuid"], user["uuid"])
+        self.assertEqual(attachment["attachment"], dict(type="hook_system_message",
+            hookEvent="UserPromptSubmit", content=hook_output["ghostAliceInputIdLine"]))
+
+    def test_session_intent_golden_rejects_the_wrong_attachment_parent(self):
+        source_shared = Path(__file__).resolve().parent
+        real_run = install_doctor.subprocess.run
+        # Corrupt only the scratch transcript at the child process's file boundary.
+        corrupt = """
+import json
+from pathlib import Path
+original = Path.write_text
+def wrong_parent(path, data, *args, **kwargs):
+    if path.name == 'native-intake.jsonl':
+        rows = [json.loads(line) for line in data.splitlines()]
+        for row in rows:
+            if row.get('type') == 'attachment':
+                row['parentUuid'] = 'unrelated'
+        data = ''.join(json.dumps(row) + '\\n' for row in rows)
+    return original(path, data, *args, **kwargs)
+Path.write_text = wrong_parent
+"""
+        def run_process(command, **kwargs):
+            if "-c" in command:
+                command = list(command)
+                command[command.index("-c") + 1] = corrupt + command[command.index("-c") + 1]
+            return real_run(command, **kwargs)
+        with mock.patch.object(install_doctor.subprocess, "run", run_process):
+            result = install_doctor._runtime_session_intent_golden_status(source_shared, "claude")
+        self.assertEqual(result, (install_doctor.STATUS_ERROR, "session-intent-not-committed"))
+
+    def test_session_intent_golden_requires_the_line_from_the_hook_process(self):
+        source_shared = Path(__file__).resolve().parent
+        real_run = install_doctor.subprocess.run
+        for replacement in (None, "ghost-alice-input-id: wrong"):
+            def replace_line(command, **kwargs):
+                result = real_run(command, **kwargs)
+                if "--root" in command:
+                    body = json.loads(result.stdout)
+                    body.pop("ghostAliceInputIdLine", None)
+                    if replacement is not None:
+                        body["ghostAliceInputIdLine"] = replacement
+                    result.stdout = json.dumps(body)
+                return result
+            with self.subTest(replacement=replacement), mock.patch.object(
+                    install_doctor.subprocess, "run", replace_line):
+                result = install_doctor._runtime_session_intent_golden_status(source_shared, "claude")
+                self.assertEqual(result, (install_doctor.STATUS_ERROR, "session-intent-not-committed"))
 
     def test_session_intent_golden_uses_installed_binding_without_ambient_provider(self):
         import shutil

@@ -448,17 +448,9 @@ class ClaudeGatewayTransportTests(unittest.TestCase):
         for disposition in ('omit', 'replace'):
             with self.subTest(disposition=disposition):
                 core = ClaudeContextLifecycleTests()
-                core.setUp()
+                core.setUp(session=self.session)
                 try:
                     session = self.session
-                    core.fixture.coords['session_id'] = session
-                    core.source['GHOST_ALICE_SESSION_ID'] = session
-                    core.event = core.fixture.intake('continue actual work')
-                    core.log = core.log.with_name(session + '.jsonl')
-                    for row in core.rows:
-                        row['sessionId'] = session
-                    original_row = core.row
-                    core.row = lambda *args, **kwargs: dict(original_row(*args, **kwargs), sessionId=session)
                     summary = 'R03-private-summary-' + disposition
                     next_need = 'R03-private-next-need-' + disposition
                     core.choice.update(disposition=disposition, summary=summary, next_need=next_need)
@@ -562,25 +554,13 @@ class ClaudeGatewayTransportTests(unittest.TestCase):
     def test_installed_main_reconciles_current_input_before_forwarding_first_request(self):
         from test_context_lifecycle import ClaudeContextLifecycleTests
         core = ClaudeContextLifecycleTests()
-        core.setUp()
+        core.setUp(session=self.session)
         self.addCleanup(core.doCleanups)
-        core.fixture.coords['session_id'] = self.session
-        core.source['GHOST_ALICE_SESSION_ID'] = self.session
-        core.event = core.fixture.intake('continue actual work')
-        core.log = core.log.with_name(self.session + '.jsonl')
-        for row in core.rows:
-            row['sessionId'] = self.session
-        core.write_rows()
         core.record([dict(core.choice, disposition='omit')])
         import test_response_route as fixtures
         text = 'Latest native request must retain this exact instruction'
-        fixtures.ledger.stage_native_input(root=core.fixture.root, platform='claude',
-            session_id=self.session, raw_input=text, prompt_id='first-native-wire', transcript_path=str(core.log))
         row = core.row('user', text, promptId='first-native-wire', origin={'kind':'human'}, turnOrigin='human')
-        row['sessionId'] = self.session
-        core.rows.append(row)
-        with core.log.open('a') as stream:
-            stream.write(json.dumps(row) + '\n')
+        staged_id = core.stage_row(row, text, row['promptId'])
         config = Path(self.tmp.name) / 'gateway.json'
         config.write_text(json.dumps(dict(schema_version='context-gateway.v1', port=60000,
             scope='fixture-scope', ledger_root=str(core.fixture.root), codex_dir=str(core.home),
@@ -608,6 +588,7 @@ class ClaudeGatewayTransportTests(unittest.TestCase):
         self.assertEqual(core.log.read_bytes(), native)
         state = fixtures.ledger.read_session_state(**core.fixture.coords)
         self.assertFalse(state['pending_native_inputs'])
+        self.assertEqual(state['latest_input_event_id'], staged_id)
         binding = context_lifecycle.core_api.response_input_binding(core.source, state['latest_input_event_id'])
         self.assertEqual(binding['input_char_count'], len(text))
         self.assertEqual(binding['input_digest'], 'sha256:' + hashlib.sha256(text.encode()).hexdigest())

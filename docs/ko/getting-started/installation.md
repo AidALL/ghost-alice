@@ -2,7 +2,11 @@
 
 [🇺🇸 English](../../getting-started/installation.md) | [🇰🇷 한국어](./installation.md)
 
+[문서 목록](../README.md)
+
 ## 빠른 설치
+
+Ghost-ALICE는 앱이 전달한 사용자 입력 원문과 답변 본문을 이 컴퓨터에 저장합니다. [Ghost-ALICE를 제거해도](./uninstall.md) 저장된 입력과 답변은 남습니다.
 
 작업을 저장하세요. Windows에서는 시작 메뉴에서 **PowerShell 7**을, Linux와 macOS에서는 **터미널**을 여세요. WSL을 쓰면 Linux 배포판을 여세요.
 
@@ -64,13 +68,13 @@ Windows 인스톨러에는 PowerShell 7.6 이상이 필요합니다. Windows Pow
 
 `bash install.sh`와 `.\install.cmd`는 원격 Git 브랜치 `refs/heads/main`에서 Core를 내려받고 감지한 에이전트 플랫폼에 설치할 인스톨러를 시작합니다. 인스톨러는 체크아웃의 `origin`을 사용하고, 원격 저장소 설정이 없으면 Ghost-ALICE GitHub 저장소를 사용합니다.
 
-v0.6.4을 그대로 설치하려면 [v0.6.4 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.4)에서 소스 압축 파일을 받아 풀거나 해당 Git 태그를 체크아웃해 주세요. 그 폴더에서 `bash install.sh --local-source`를, Windows에서는 `.\install.cmd --local-source`를 실행해 주세요. 개발 체크아웃이나 보관된 패키지에서도 같은 옵션으로 해당 폴더의 파일을 설치할 수 있습니다. 이후 `update`는 원격 `main`을 내려받습니다.
+v0.6.4를 그대로 설치하려면 [v0.6.4 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.4)에서 소스 압축 파일을 받아 풀거나 해당 Git 태그를 체크아웃해 주세요. 그 폴더에서 `bash install.sh --local-source`를, Windows에서는 `.\install.cmd --local-source`를 실행해 주세요. 개발 체크아웃이나 보관된 패키지에서도 같은 옵션으로 해당 폴더의 파일을 설치할 수 있습니다. 이후 `update`는 원격 `main`을 내려받습니다.
 
 설치가 성공하면 `~/.ghost-alice/bin/ghost-alice`(Windows: `%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd`)로 상태 확인·갱신·제거를 실행할 수 있습니다. 설치를 완료하지 못하면, 표시된 오류에 다른 명령이 안내되어 있을 때는 그 명령을 실행해 주세요. 안내된 명령이 없으면 표시된 원인을 해결한 뒤 같은 명령을 다시 실행해 주세요. 이 인스톨러가 배치한 Core 스킬과 런타임·관리 명령은 개발 clone의 실행 파일에 의존하지 않습니다. 인스톨러는 Python 3.11+·Git·Node.js가 없을 때 자동 설치를 시도하며, 첫 프로그램 설치 전에 패키지 관리자의 자동 동의 인자 의미를 안내합니다.
 
-구형 설치를 업그레이드할 때는 clone을 삭제하기 전에 설치된 각 호스트의 기존 Core 스킬을 모두 갱신해 주세요. 일부 스킬만 선택하면 인스톨러는 나머지를 변경하지 않습니다. 구형 Claude 스킬의 링크는 clone을 계속 가리킬 수 있고, 구형 스킬의 지시문도 clone의 정책 파일을 계속 참조할 수 있습니다. 새 인스톨러에 기존 스킬 중 현재도 제공하는 스킬 이름을 지정하거나, [업데이트](#업데이트) 명령으로 해당 스킬을 갱신해 주세요. 기존 작업 기록도 그 폴더 안에 있다면 폴더를 이동하거나 삭제하기 전에 [기존 작업 기록 옮기기](#기존-작업-기록-옮기기)를 완료해 주세요.
+체크아웃 폴더를 이동하거나 삭제하기 전에 설치된 스킬이 해당 폴더에 연결돼 있거나 그 안의 정책 파일을 참조하는지 확인해 주세요. 설치된 각 호스트에서 [업데이트](#업데이트) 명령으로 선택한 Core 스킬을 모두 갱신해 주세요. 스킬 이름을 지정하면 인스톨러는 지정한 스킬만 갱신합니다. 그 폴더에 작업 기록이 있으면 먼저 [기존 작업 기록 옮기기](#기존-작업-기록-옮기기)를 완료해 주세요.
 
-이전 인스톨러는 자신의 설치 요청으로 이 릴리스를 시작할 수 있습니다. 그러면 이 릴리스는 설치된 파일이나 설치 기록을 변경하기 전에 설치를 종료 코드 1로 중단하고, 실행할 명령으로 `~/.ghost-alice/versions/` 아래에 보관된 패키지의 `install.sh`(Windows: `install.cmd`)를 표시합니다. 터미널에서 그 명령을 실행해 주세요. 그 명령은 원격 `main`을 내려받아 현재 설치된 Core 선택을 다시 설치하고, 기록된 설치 원본을 유지합니다. 설치된 Core 스킬이 없으면 중단된 명령이 저장한 선택을 설치합니다. 중단된 명령에 호스트나 스킬을 지정했으면 같은 `--platform` 옵션과 스킬 이름을 덧붙여 주세요. 이전 인스톨러는 이 안내 뒤에 자신의 실패 문구를 출력합니다. 업데이트가 이 안내를 표시하지 않고 완료되면 다른 명령을 실행하지 않아도 됩니다. Git이 아직 체크아웃의 `hooks` 폴더에 있는 훅을 실행하면 pull 뒤에 설치되지 않으므로, `bash install.sh` 또는 `.\install.cmd`를 한 번 실행해 주세요.
+인스톨러가 종료 코드 1과 함께 `~/.ghost-alice/versions/` 아래의 명령을 표시하면 호환되지 않는 설치 요청을 거부한 것입니다. 설치된 파일과 설치 기록은 그대로입니다. 터미널에서 표시된 명령을 실행해 주세요. 요청할 때 `--platform` 옵션이나 스킬 이름을 지정했다면 그대로 덧붙여 주세요. 해당 명령은 원격 `main`을 내려받아 기록된 설치 원본을 유지하면서 현재 선택된 Core 스킬을 설치합니다. 설치된 Core 스킬이 없으면 중단된 명령이 저장한 선택을 사용합니다. Git이 체크아웃의 `hooks` 폴더에 있는 훅을 실행하면 pull만으로는 설치되지 않습니다. `bash install.sh` 또는 `.\install.cmd`를 한 번 실행해 주세요.
 
 ## 설치 전 프로그램 종료
 
@@ -143,7 +147,7 @@ bash install.sh --status
 
 정상 목표는 `overall: ok`입니다.
 
-Doctor는 Core 정보 항목 `native-intake-waits`, `native-intake-failures`, `hook-failures`, `intake-hook-degraded`를 출력합니다. 이 목록은 기록된 대기·실패·입력 훅 오류 표지를 보고하며 `overall`과 종료 코드를 변경하지 않습니다. 입력 훅 오류 표지만으로 입력 저장 여부를 판정할 수 없습니다. [입력 경고와 doctor 목록](troubleshooting.md#입력-경고와-doctor-목록)에서 각 목록의 조회 대상을 설명합니다. Doctor와 status는 기존 이동 저널에서 정리가 남은 옛 기록 경로도 안내합니다. 이 진단은 기록을 옮기거나 삭제를 재시도하지 않으며 현재 파일의 삭제 가능 여부를 다시 판정하지 않습니다.
+Doctor는 [입력 기록과 진단](./troubleshooting.md#입력-기록과-진단)에 설명된 오류 목록을 표시합니다. 이 목록은 `overall`과 종료 코드를 변경하지 않습니다. Doctor와 status는 기존 이동 저널에서 정리가 남은 옛 기록 경로도 안내합니다. 이 진단은 기록을 옮기거나 삭제를 재시도하지 않으며 현재 파일의 삭제 가능 여부를 다시 판정하지 않습니다.
 
 ## 업데이트
 
@@ -179,7 +183,7 @@ PowerShell 7에서 로컬 저장소와 설치본을 함께 갱신하는 명령�
 
 등록된 설치 원본 폴더에서 Git이 새 커밋을 병합하면 [병합 훅](#설치-원본)이 두 번째 명령보다 먼저 실행될 수 있습니다. 이 훅은 감지한 모든 호스트에 기본 Core 스킬을 설치하려고 합니다. 이어서 실행하는 `update`는 그 시점의 설치 기록을 읽습니다. Git의 성공 여부와 설치 결과는 각각의 명령 출력에서 확인해 주세요.
 
-일반 체크아웃에서 `bash install.sh`(Windows에서는 `.\install.cmd`)를 다시 실행하면 인스톨러는 원격 `main`에서 감지한 호스트의 기본 Core 스킬 전체를 설치합니다. 원격 `main`을 기본값으로 정한 [변경 #167](https://github.com/AidALL/ghost-alice/pull/167) 전에 기능 브랜치에서 설치했다면, 첫 번째 예시의 `update` 뒤에 `--ref refs/heads/main`을 한 번 붙여 주세요. 구형 관리 명령이 `Update needs its acquisition source`를 표시하면 설치 기록에 원격 주소나 브랜치가 빠져 있습니다. 인수로 두 값을 모두 지정해 주세요. 공식 저장소를 사용한다면 `update --remote https://github.com/AidALL/ghost-alice.git --ref refs/heads/main`입니다. 갱신에 성공한 뒤에는 `update`만 사용합니다.
+일반 체크아웃에서 `bash install.sh`(Windows에서는 `.\install.cmd`)를 다시 실행하면 인스톨러는 원격 `main`에서 감지한 호스트의 기본 Core 스킬 전체를 설치합니다. 설치본이 기능 브랜치를 가리키고 있고 `main`으로 전환하려면 `update` 뒤에 `--ref refs/heads/main`을 한 번 붙여 주세요. 관리 명령이 `Update needs its acquisition source`를 표시하면 설치 기록에 원격 주소나 브랜치가 빠져 있습니다. 인수로 두 값을 모두 지정해 주세요. 공식 저장소를 사용한다면 `update --remote https://github.com/AidALL/ghost-alice.git --ref refs/heads/main`입니다. 갱신에 성공한 뒤에는 `update`만 사용합니다.
 
 설치 기록에 원격 저장소 주소가 없으면 `update`는 Ghost-ALICE GitHub 저장소를 사용합니다. 다른 저장소의 `main`을 받으려면 `--remote URL`을 지정해 주세요. 로컬에서 편집한 파일을 먼저 Git stash에 보관하고 체크아웃을 갱신하려면 [소스 갱신 오류](./troubleshooting.md#git-업데이트-복구)를 참고해 주세요. 보관한 버전의 재설치와 원장 위치는 [인스톨러 구조](../reference/installer-architecture.md#고정-명령정책원장-데이터)에 설명되어 있습니다.
 
@@ -242,7 +246,9 @@ cd C:\path\to\new-checkout
 
 기본 표시 프로필은 `dynamic`입니다. 사용자에게 보이는 거버넌스 메시지의 양만 조절하며 훅 설치·실행, 훅 로그(`~/.ghost-alice/session-logs/<host>/<session>/strict-hook-output.jsonl`)와 감사 기록, Work-Impact Projection은 축소하지 않습니다.
 
-[Ghost-ALICE 입력 경고](./troubleshooting.md#입력-경고와-doctor-목록)는 어느 프로필에서나 표시됩니다.
+프로필은 [Stop 안내](../../../architecture_ko.md#훅-호출)를 사용자에게 보여 줄지 결정하는 데 쓰입니다. 안내가 없어도 별도 검토가 끝났다고 판단할 수 없습니다.
+
+Claude Code에서 `ghost-alice-input-id` 줄이 보이면 별도 조치가 필요 없습니다. 훅 실행기는 모든 표시 프로필에서 이 줄을 Claude Code에 보냅니다. 사용자가 같은 문장을 여러 번 입력해도 Core는 이 식별자로 각 입력을 대화 기록의 해당 행에 연결합니다.
 
 | 프로필 | macOS / Linux / WSL | Windows Command Prompt / PowerShell |
 | --- | --- | --- |

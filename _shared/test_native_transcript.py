@@ -1,14 +1,19 @@
-"""Native transcript reader: Stop answer text and host input markers. Python standard library."""
+"""Native transcript reader for input markers and append boundaries. Python standard library."""
 import hashlib
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import claude_context_adapter
 import native_transcript
-from native_transcript import assistant_text_this_turn, native_input_actor, stop_response_text
+from native_transcript import native_input_actor
+from source_reference import text_digest
+from symlink_testing import fixture_symlink
+from text_lines import committed_length
 
 
 SESSION = 'reader'
@@ -70,7 +75,7 @@ class NativeInputActorTests(unittest.TestCase):
         self.assertEqual(native_input_actor(desktop_sdk()), 'sdk')
 
     def test_sdk_markers_outside_the_entrypoint_allowlist_stay_unknown(self):
-        for entrypoint in ('claude-vscode', 'unknown', None):
+        for entrypoint in ('claude-vscode', 'unknown', None, [], {}):
             with self.subTest(entrypoint=entrypoint):
                 row = desktop_sdk()
                 if entrypoint is None:
@@ -111,6 +116,7 @@ class NativeInputActorTests(unittest.TestCase):
             'other mode': lambda row: row['attachment'].update(commandMode='bash'),
             'prompt blocks': lambda row: row['attachment'].update(prompt=[dict(type='text', text='x')]),
             'cli entrypoint': lambda row: row.update(entrypoint='cli'),
+            'invalid entrypoint': lambda row: row.update(entrypoint=[]),
             'no entrypoint': lambda row: row.pop('entrypoint'),
             'meta row': lambda row: row.update(isMeta=True),
             'sidechain row': lambda row: row.update(isSidechain=True),
@@ -156,103 +162,165 @@ class NativeInputActorTests(unittest.TestCase):
         self.assertTrue(native_transcript.matches_input_text(
             [dict(type='text', text=broken), dict(type='text', text=text)], binding))
 
-    def test_unknown_shape_key_names_markers_without_message_text(self):
-        first = dict(typed_human('first secret text'), turnOrigin='scheduled', origin=None)
-        second = dict(typed_human('second secret text'), turnOrigin='scheduled', origin=None)
-        other = dict(first, promptSource='typed')
-        self.assertEqual(native_transcript.input_shape(first), native_transcript.input_shape(second))
-        self.assertNotEqual(native_transcript.input_shape(first), native_transcript.input_shape(other))
-        self.assertNotIn('secret', native_transcript.input_shape(first))
-        self.assertNotIn('Auto-fix', native_transcript.input_shape(dict(queued_app_event(), entrypoint='cli')))
-
-
-class HumanInputBoundaryTests(unittest.TestCase):
-    def rows(self):
-        return [typed_human('Earlier request.'),
-                dict(type='assistant', sessionId=SESSION, isSidechain=False, message=dict(role='assistant',
-                     content=[dict(type='tool_use', id='call', name='Read', input={})])),
-                dict(type='user', sessionId=SESSION, isSidechain=False, message=dict(role='user',
-                     content=[dict(type='tool_result', tool_use_id='call', content='result')])),
-                dict(type='assistant', sessionId=SESSION, isSidechain=False, message=dict(role='assistant',
-                     content=[dict(type='text', text='Earlier answer.')])),
-                queued_human('Correction typed while Claude works.')]
-
-    def test_tool_activity_starts_at_input_typed_while_claude_works(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / (SESSION + '.jsonl')
-            path.write_text(''.join(json.dumps(row) + '\n' for row in self.rows()), encoding='utf-8')
-            result = native_transcript.native_tool_activity('claude', SESSION,
-                dict(session_id=SESSION, transcript_path=str(path)))
-        self.assertEqual(result, dict(status='absent', reason='current-turn-has-no-tool-call'))
-
-    def test_stop_text_starts_at_input_typed_while_claude_works(self):
-        rows = self.rows()
-        self.assertEqual(assistant_text_this_turn(rows), '')
-        answer = dict(type='assistant', sessionId=SESSION, isSidechain=False, message=dict(role='assistant',
-                      content=[dict(type='text', text='Answer to the correction.')]))
-        self.assertEqual(assistant_text_this_turn([*rows, answer]), 'Answer to the correction.')
-
-
-class StopResponseTextTests(unittest.TestCase):
-    def test_codex_transcript_answer_requires_matching_hook_and_current_turn(self):
-        cases = (({'turn_id': 'current-turn'}, {'turn_id': 'current-turn'}, 'ANSWER'),
-                 ({}, None, ''), ({}, {}, ''),
-                 ({'turn_id': 'other-turn'}, {'turn_id': 'other-turn'}, ''))
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'rollout.jsonl'
-            for hook_turn, metadata, expected in cases:
-                with self.subTest(hook_turn=hook_turn, metadata=metadata):
-                    answer = dict(type='message', role='assistant',
-                                  content=[dict(type='output_text', text='ANSWER')])
-                    if metadata is not None:
-                        answer['internal_chat_message_metadata_passthrough'] = metadata
-                    rows = [dict(type='session_meta', payload=dict(id='current')),
-                            dict(type='turn_context', payload=dict(turn_id='current-turn')),
-                            dict(type='response_item', payload=answer)]
-                    path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
-                    hook = dict(session_id='current', transcript_path=str(path), **hook_turn)
-                    self.assertEqual(stop_response_text(hook), expected)
-
-    def test_transcript_fallback_keeps_a_record_with_a_line_separator(self):
-        text = 'first\u2028second'
-        rows = [dict(type='session_meta', payload=dict(id='current')),
-                dict(type='turn_context', payload=dict(turn_id='turn')),
-                dict(type='response_item', payload=dict(type='message', role='assistant',
-                     internal_chat_message_metadata_passthrough=dict(turn_id='turn'),
-                     content=[dict(type='output_text', text=text)]))]
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'rollout.jsonl'
-            path.write_text(''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in rows), encoding='utf-8')
-            hook_payload = dict(session_id='current', turn_id='turn', transcript_path=str(path))
-            self.assertEqual(stop_response_text(hook_payload), text)
-
 
 class AppendBoundaryTests(unittest.TestCase):
-    def test_append_window_keeps_the_captured_prefix_and_file_identity(self):
-        raw = b'{"type":"user"}\n'
-        boundary = dict(path='/tmp/transcript.jsonl', device=7, inode=9,
-                        offset=len(raw), prefix_digest=hashlib.sha256(raw).hexdigest())
-        snapshot = native_transcript.TranscriptSnapshot((7, 9), raw + b'next row\n')
-        self.assertTrue(snapshot.matches_boundary(boundary))
-        for changed in (dict(boundary, offset=True), dict(boundary, offset=len(raw) + 100),
-                        dict(boundary, inode=10), dict(boundary, prefix_digest='changed')):
-            with self.subTest(boundary=changed):
-                self.assertFalse(snapshot.matches_boundary(changed))
-        for missing in ('inode', 'device', 'offset', 'prefix_digest'):
-            with self.subTest(missing=missing):
-                self.assertFalse(snapshot.matches_boundary({k: v for k, v in boundary.items() if k != missing}))
-        self.assertFalse(native_transcript.TranscriptSnapshot((7, 9), raw[:-1]).matches_boundary(boundary))
-        self.assertFalse(native_transcript.TranscriptSnapshot((7, 9), b'X' + raw[1:]).matches_boundary(boundary))
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name).resolve() / '한글.jsonl'
 
-    def test_missing_file_boundary_can_match_its_first_committed_rows(self):
-        boundary = dict(path='/tmp/new.jsonl', device=None, inode=None, offset=0,
-                        prefix_digest=hashlib.sha256(b'').hexdigest())
-        self.assertTrue(native_transcript.TranscriptSnapshot((7, 9), b'first\n').matches_boundary(boundary))
+    def expected(self, raw):
+        offset = committed_length(raw)
+        tail = raw[max(0, offset - 4096):offset]
+        return dict(path=str(self.path), offset=offset, tail_length=len(tail), tail_digest=text_digest(tail))
 
-    def test_cursor_key_preserves_existing_non_ascii_path_serialization(self):
-        snapshot = native_transcript.TranscriptSnapshot((7, 9), b'')
-        stored_bytes = b'["/tmp/\\ud55c\\uae00/trace.jsonl", 7, 9]'
-        self.assertEqual(snapshot.cursor_key('/tmp/한글/trace.jsonl'), hashlib.sha256(stored_bytes).hexdigest())
+    def test_capture_stops_after_the_last_lf_even_at_either_end_of_a_read_block(self):
+        prefix = b'{"row":1}\r\n' * 10000
+        for unfinished in (0, 1, 65535, 65536, 65537, 131071):
+            with self.subTest(unfinished=unfinished):
+                raw = prefix + b'x' * unfinished
+                self.path.write_bytes(raw)
+                self.assertEqual(native_transcript.capture_append_boundary(str(self.path)), self.expected(raw))
+
+    def test_capture_keeps_only_complete_bytes_in_short_or_unfinished_files(self):
+        link = self.path.with_name('link.jsonl')
+        for path in (self.path, link):
+            with self.subTest(path=path.name):
+                if path == link:
+                    fixture_symlink(link, self.path)
+                for raw in (b'', b'first\nnext', b'first\n' + b'x' * 65535, b'x' * 70000):
+                    with self.subTest(length=len(raw)):
+                        self.path.write_bytes(raw)
+                        self.assertEqual(native_transcript.capture_append_boundary(str(path)), self.expected(raw))
+
+    def test_capture_distinguishes_a_missing_file_from_a_read_failure(self):
+        self.assertEqual(native_transcript.capture_append_boundary(str(self.path)), self.expected(b''))
+        self.assertIsNone(native_transcript.capture_append_boundary(str(self.path.parent)))
+        self.assertIsNone(native_transcript.capture_append_boundary(self.path.name))
+        self.assertIsNone(native_transcript.capture_append_boundary(None))
+
+    def test_capture_reads_at_most_the_unfinished_row_one_block_and_the_tail(self):
+        prefix = b'{"row":1}\n' * 105000
+        for unfinished in (0, 65535, 65536, 131071):
+            with self.subTest(unfinished=unfinished):
+                raw = prefix + b'x' * unfinished
+                self.path.write_bytes(raw)
+                sizes = []
+                with self.path.open('rb') as stream:
+                    read = stream.read
+
+                    def counted(size=-1):
+                        chunk = read(size)
+                        sizes.append(len(chunk))
+                        return chunk
+
+                    with mock.patch.object(Path, 'open', return_value=stream), mock.patch.object(stream, 'read', counted):
+                        result = native_transcript.capture_append_boundary(str(self.path))
+                self.assertLessEqual(sum(sizes), unfinished + 4096 + 65536)
+                self.assertLessEqual(max(sizes), 65536)
+                self.assertEqual(result, self.expected(raw))
+
+
+class CursorReadTests(unittest.TestCase):
+    """A stored position is reused only while the bytes before it are the bytes its entry recorded."""
+
+    ROWS = b''.join(b'{"row":%d}\n' % number for number in range(6))  # ten bytes a row
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name).resolve()
+        self.path = self.folder / 'transcript.jsonl'
+        self.path.write_bytes(self.ROWS)
+
+    def entry(self, offset):
+        return dict(offset=offset, **native_transcript.cursor_tail(self.ROWS[:offset]))
+
+    def read(self, entry, start, **options):
+        return native_transcript.read_appended(str(self.path), lambda key: (entry, start), **options)
+
+    def test_cursor_key_is_the_resolved_path_without_file_identity(self):
+        key = native_transcript.cursor_key(str(self.path))
+        self.assertEqual(key, str(self.path))
+        link = self.folder / 'link.jsonl'
+        for path in (self.path, link):
+            with self.subTest(path=path.name):
+                if path == link:
+                    fixture_symlink(link, self.path)
+                self.assertEqual(native_transcript.cursor_key(str(path)), key)
+                self.path.unlink()
+                self.path.write_bytes(b'{"replaced":true}\n')
+                self.assertEqual(native_transcript.cursor_key(str(self.path)), key)
+                self.assertEqual(claude_context_adapter.TranscriptSnapshot(b'').cursor_key(str(path)), key)
+
+    def test_cursor_tail_covers_at_most_the_last_4096_bytes(self):
+        short, long = b'row\n', b'x' * 5000 + b'\n'
+        self.assertEqual(native_transcript.cursor_tail(short),
+                         dict(tail_length=len(short), tail_digest=native_transcript.text_digest(short)))
+        self.assertEqual(native_transcript.cursor_tail(long),
+                         dict(tail_length=4096, tail_digest=native_transcript.text_digest(long[-4096:])))
+        self.assertEqual(native_transcript.cursor_tail(b''),
+                         dict(tail_length=0, tail_digest=native_transcript.text_digest(b'')))
+
+    def test_tail_matches_requires_the_recorded_length_line_end_and_digest(self):
+        tail = b'{"row":1}\n'
+        entry = native_transcript.cursor_tail(tail)
+        self.assertTrue(native_transcript.tail_matches(tail, entry))
+        self.assertTrue(native_transcript.tail_matches(b'', native_transcript.cursor_tail(b'')))
+        self.assertFalse(native_transcript.tail_matches(tail[1:], entry))
+        self.assertFalse(native_transcript.tail_matches(b'{"row":2}\n', entry))
+        unfinished = b'{"row":1} '
+        self.assertFalse(native_transcript.tail_matches(unfinished, native_transcript.cursor_tail(unfinished)))
+
+    def test_read_appended_starts_where_a_valid_entry_allows(self):
+        entry = self.entry(30)
+        appended = self.read(entry, 30)
+        self.assertEqual(appended, dict(cursor_key=native_transcript.cursor_key(str(self.path)), base=30,
+                                        raw=self.ROWS[30:], before=self.ROWS[:30], first_line=self.ROWS[:10]))
+        self.assertEqual(len(appended['raw']), self.path.stat().st_size - entry['offset'])
+        earlier = self.read(entry, 20, strict=True)
+        self.assertEqual((earlier['base'], earlier['raw'], earlier['before']), (20, self.ROWS[20:], self.ROWS[:20]))
+
+    def test_read_appended_without_a_usable_position_reads_from_the_first_byte(self):
+        for name, select in (('no entry', lambda key: None), ('entry at the first byte', lambda key: (self.entry(0), 0))):
+            with self.subTest(select=name):
+                appended = native_transcript.read_appended(str(self.path), select, strict=True)
+                self.assertEqual((appended['base'], appended['raw'], appended['before'], appended['first_line']),
+                                 (0, self.ROWS, b'', self.ROWS[:10]))
+
+    def test_read_appended_does_not_trust_an_entry_the_file_no_longer_matches(self):
+        longer = self.ROWS + b'{"row":6}\n'
+        cases = {
+            'position beyond the file': (dict(offset=70, **native_transcript.cursor_tail(longer)), 70),
+            'position inside a row': (dict(offset=35, **native_transcript.cursor_tail(self.ROWS[:35])), 35),
+            'other bytes before the position': (dict(self.entry(30), tail_digest=native_transcript.text_digest(b'other')), 30),
+            'start after the position': (self.entry(30), 40),
+            'start before the file': (self.entry(30), -1),
+            'no recorded bytes': (dict(offset=30, **native_transcript.cursor_tail(b'')), 30),
+            'more recorded bytes than the position': (dict(self.entry(30), tail_length=31), 30),
+        }
+        for name, (entry, start) in cases.items():
+            with self.subTest(entry=name):
+                self.assertIsNone(self.read(entry, start, strict=True))
+                appended = self.read(entry, start)
+                self.assertEqual((appended['base'], appended['raw'], appended['before']), (0, self.ROWS, b''))
+
+    def test_read_appended_accepts_the_same_bytes_in_a_new_file_at_the_path(self):
+        entry = self.entry(30)
+        copied = self.folder / 'copied.jsonl'
+        copied.write_bytes(self.ROWS)
+        self.path.unlink()
+        copied.rename(self.path)
+        self.assertEqual(self.read(entry, 30, strict=True)['base'], 30)
+
+    def test_read_appended_returns_at_most_4096_bytes_before_the_position(self):
+        rows = b''.join(b'{"row":%04d}\n' % number for number in range(500))  # thirteen bytes a row
+        self.path.write_bytes(rows)
+        offset = 13 * 400
+        appended = self.read(dict(offset=offset, **native_transcript.cursor_tail(rows[:offset])), offset, strict=True)
+        self.assertEqual(appended['before'], rows[offset - 4096:offset])
+        self.assertEqual(appended['first_line'], rows[:13])
+        self.assertEqual(appended['raw'], rows[offset:])
 
 
 class CodexOwnershipTests(unittest.TestCase):
@@ -268,29 +336,6 @@ class CodexOwnershipTests(unittest.TestCase):
             self.assertEqual(native_transcript.codex_transcript_path(str(home), 'child',
                 model_provider='ghost_alice_context'), str(path.resolve()))
             self.assertIsNone(native_transcript.codex_transcript_path(str(home), 'child', model_provider='other'))
-
-    def test_fork_metadata_binds_owner_and_current_turn_without_accepting_unrelated_headers(self):
-        header = dict(type='session_meta', payload=dict(id='child', forked_from_id='parent', parent_thread_id='parent'))
-        parent = dict(type='session_meta', payload=dict(id='parent'))
-        message = dict(type='message', role='user', content=[dict(type='input_text', text='current input')],
-            internal_chat_message_metadata_passthrough=dict(turn_id='turn', content_item_kinds=['user.text']))
-        call = dict(type='function_call', call_id='call', name='read', arguments='{}',
-            internal_chat_message_metadata_passthrough=dict(turn_id='turn'))
-        answer = dict(type='message', role='assistant', content=[dict(type='output_text', text='current answer')],
-            internal_chat_message_metadata_passthrough=dict(turn_id='turn'))
-        rows = [header, parent, dict(type='turn_context', payload=dict(turn_id='turn')),
-                *[dict(type='response_item', payload=payload) for payload in (message, call, answer)]]
-        binding = dict(input_digest=native_transcript.text_digest('current input'), input_char_count=13)
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'native.jsonl'
-            hook = dict(session_id='child', turn_id='turn', transcript_path=str(path))
-            for extra in (None, dict(type='session_meta', payload=dict(id='unrelated')),
-                          dict(type='turn_context', payload=dict(turn_id='later'))):
-                with self.subTest(extra=extra):
-                    path.write_text(''.join(json.dumps(row) + '\n' for row in rows + ([extra] if extra else [])))
-                    self.assertEqual(stop_response_text(hook), '' if extra else 'current answer')
-                    self.assertEqual(native_transcript.native_tool_activity('codex', 'child', hook,
-                        input_observation=binding)['status'], 'unavailable' if extra else 'observed')
 
 
 if __name__ == '__main__':

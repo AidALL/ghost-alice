@@ -2,6 +2,8 @@
 
 [🇺🇸 English](./language-policy.md) | [🇰🇷 한국어](../ko/concepts/language-policy.md)
 
+[Documentation](../README.md)
+
 Ghost-ALICE OS uses English as the default repository entry language and maintains Korean counterparts for reader-facing documentation.
 
 English remains the primary coordination language for code, schemas, control tokens, issue templates, release surfaces, and public contributor workflows. Korean is maintained as a paired reader-facing documentation path for Korean reviewers and contributors.

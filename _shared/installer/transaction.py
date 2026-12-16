@@ -285,7 +285,7 @@ def cleanup_record_source(ghost: Path, removal: dict, *, prior_locations: Ledger
     if (not original.is_absolute() or not destination.is_absolute() or original.resolve() != original
             or original == destination or original in destination.parents or destination in original.parents
             or str(original) not in config.get('retired_ledger_roots', [])
-            or destination.is_symlink() or not (destination / 'ghost-state.sqlite3').is_file()
+            or is_link_or_reparse_point(destination) or not (destination / 'ghost-state.sqlite3').is_file()
             or not isinstance(baseline, dict) or 'other' in baseline.values()):
         raise ValueError(f'Record source cleanup cannot confirm the retired location: {original}')
     if not os.path.lexists(original):
@@ -344,12 +344,12 @@ def cleanup_retired_ledgers() -> tuple[Path, ...]:
     install_transaction.cleanup_completed(ghost, record_source_cleanup=cleanup_record_source)
     if install_transaction.unfinished(ghost):
         raise ValueError('Record source cleanup requires the unfinished installation to recover first')
-    destination = locations.ledger_root().resolve()
+    destination = locations.ledger_root()
     ledger = ledger_access.load_ledger()
     for root in old_roots:
         if not os.path.lexists(root):
             continue
-        if (root.is_symlink() or not root.is_dir() or root.resolve() != root
+        if (is_link_or_reparse_point(root) or not root.is_dir() or root.resolve() != root
                 or root == destination or root in destination.parents or destination in root.parents):
             raise ValueError(f'Invalid retired record source: {root}')
         if any(_record_roots_overlap(root, current) for current in observed.roots):
@@ -399,11 +399,17 @@ def migrate_ledger(old_root: Path, *, writers_stopped: bool) -> LedgerMoveResult
         return LedgerMoveResult('deferred', 'Host and CLI ledger writers must be stopped before migration')
     ghost = locations.record_root().resolve()
     install_transaction._require_lock(ghost)
-    old_root, new_root = Path(old_root).expanduser().resolve(), locations.ledger_root()
+    old_root, new_root = Path(old_root).expanduser(), locations.ledger_root()
+    for role, root in (('source', old_root), ('destination', new_root)):
+        if is_link_or_reparse_point(root):
+            raise ValueError(f'Ledger migration requires an unlinked {role} directory: {root}')
+    old_root = old_root.resolve()
     if old_root == new_root or old_root.is_relative_to(new_root) or new_root.is_relative_to(old_root):
         raise ValueError('Ledger migration requires separate source and fixed destination roots')
-    if not old_root.is_dir() or new_root.is_symlink():
-        raise ValueError('Ledger migration requires an existing source directory and an unlinked destination')
+    if not old_root.is_dir():
+        raise ValueError('Ledger migration requires an existing source directory')
+    if os.path.lexists(new_root) and not new_root.is_dir():
+        return LedgerMoveResult('failed', f'Ledger migration requires a directory at {new_root}')
     ledger_access.require_writable_root(old_root, env={'GHOST_ALICE_GHOST_ROOT': str(ghost)})
     config_path = ghost / 'config.json'
     config = runtime_config.load_config(env={'GHOST_ALICE_GHOST_ROOT': str(ghost)}, strict=True)

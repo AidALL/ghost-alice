@@ -7,7 +7,6 @@ import argparse
 import json
 import os
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +45,6 @@ except Exception:
 LEDGER_UNAVAILABLE_DEGRADE = "The intake hook cannot load the ledger dependency, so Ghost-ALICE cannot record this input. The response model continues the work that the human user's instructions authorize without recording it and tells the human user once per session and cause that Ghost-ALICE is not recording inputs. It does not claim intake was recorded and does not substitute another ledger."
 LEDGER_WRITE_FAILED_DEGRADE = "The intake hook could not write this input to the ledger, so Ghost-ALICE cannot record it. The response model continues the work that the human user's instructions authorize without recording it and tells the human user once per session and cause that Ghost-ALICE is not recording inputs. It does not claim persistence and does not use an old input binding."
 LEDGER_BROKEN_DEGRADE = "The ledger module exists but the intake hook could not load it, so Ghost-ALICE cannot record this input. The response model continues the work that the human user's instructions authorize without recording it and tells the human user once per session and cause that Ghost-ALICE is not recording inputs. It does not claim intake was recorded and does not substitute another ledger."
-DEGRADE_MARKER_FILE = "ledger-degraded.json"
 
 
 def bound_session_identity(platform: str, payload: dict[str, Any],
@@ -57,44 +55,37 @@ def bound_session_identity(platform: str, payload: dict[str, Any],
     return bound_session(platform, payload, os.environ if env is None else env)
 
 
-def _degrade_marker_path(root: Path, platform: str, payload: dict[str, Any]) -> Path | None:
-    session = bound_session_identity(platform, payload)
-    return root / platform / session / DEGRADE_MARKER_FILE if session else None
+def _hook_link_key(platform, payload):
+    if platform != 'codex':
+        return None
+    import transcript_adapters
+    return transcript_adapters.adapter(platform).hook_link_key(payload)
 
 
-def _write_degrade_marker(root: Path, platform: str, payload: dict[str, Any], reason: str) -> None:
-    # The hook records an intake failure independently of the ledger; receipt creation can fail after input storage. Doctor reads this marker. A marker write failure must never break the hook.
+def _failure_entry(platform, payload, prompt):
+    """Retain the digest if the adapter failed and let the hook report a reason if the digest is unavailable."""
     try:
-        ledger_access.require_writable_root(root)
-        path = _degrade_marker_path(root, platform, payload)
-        if path is None:
+        turn_id = _hook_link_key(platform, payload)
+    except Exception:
+        turn_id = None
+    try:
+        return ledger_access.unrecorded_input(prompt, turn_id=turn_id)
+    except Exception:
+        return None
+
+
+def _write_degrade_marker(root: Path, platform: str, payload: dict[str, Any], reason: str, *,
+                          prompt=None, entry=None) -> None:
+    """Keep the original delivery key even if another hook has already removed it from the marker."""
+    try:
+        session = bound_session_identity(platform, payload)
+        if session is None:
             return
-        import atomic_write
-
-        atomic_write.write_bytes(
-            path,
-            (
-                json.dumps(
-                    {
-                        "schema_version": "session-intent-degrade.v1",
-                        "reason": reason,
-                        "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    },
-                    ensure_ascii=False,
-                )
-                + "\n"
-            ).encode("utf-8"),
-        )
+        if entry is None and isinstance(prompt, str) and prompt:
+            entry = _failure_entry(platform, payload, prompt)
+        ledger_access.write_degrade_marker(root, platform, session, reason=reason, entry=entry)
     except Exception:
-        return
-
-
-def _clear_degrade_marker(root: Path, platform: str, payload: dict[str, Any]) -> None:
-    try:
-        path = _degrade_marker_path(root, platform, payload)
-        if path is not None:
-            path.unlink()
-    except Exception:
+        # A failure to report the error must not stop the host.
         return
 
 
@@ -176,6 +167,7 @@ def native_context_capability(session_id: str, platform: str = 'codex') -> dict[
 
 
 SESSION_RECEIPT_KEY = "session-start-receipt"
+INPUT_ID_LINE_KEY = "ghostAliceInputIdLine"
 
 
 def _receipt_block(receipt: dict[str, Any]) -> str:
@@ -196,15 +188,14 @@ def _session_coordinates(paths: dict[str, Path]) -> dict[str, str]:
     }
 
 
-def observation_receipt(paths: dict[str, Path], observation: dict[str, Any] | None) -> str:
-    """Expose the recorded input's identity; Claude Code supplies it after Core matches the transcript's host markers."""
+def observation_receipt(paths: dict[str, Path], observation: dict[str, Any]) -> str:
+    """Expose the identity of the input recorded by this hook invocation."""
     receipt = {
-        "schema_version": "session-intent-observation-receipt.v1" if observation else "session-intent-transport-receipt.v1",
-        "intake_status": "observed" if observation else "pending-native-origin",
+        "schema_version": "session-intent-observation-receipt.v1",
+        "intake_status": "observed",
         **_session_coordinates(paths),
+        "input_event_id": observation["input_event_id"],
     }
-    if observation is not None:
-        receipt["input_event_id"] = observation["input_event_id"]
     capability = native_context_capability(receipt['session_id'], receipt['platform'])
     if capability is not None:
         receipt['context_selection'] = capability
@@ -221,7 +212,7 @@ def session_receipt(paths: dict[str, Path]) -> str:
 
 
 def input_receipt(root: Path, platform: str, session_id: str, paths: dict[str, Path],
-                  observation: dict[str, Any] | None) -> str:
+                  observation: dict[str, Any]) -> str:
     """Add nothing while the session holds the current receipt; send a changed one once.
 
     The record rules are in session-intent-analyzer/references/ledger-schema.md#session-metadata-from-the-hooks.
@@ -256,9 +247,11 @@ def session_start(args: argparse.Namespace, payload: dict[str, Any], ledger_root
 
 
 def render_payload(output_format: str, message: str, ledger_root: Path, *, routine: bool = False,
-                   event: str = "UserPromptSubmit") -> str:
+                   event: str = "UserPromptSubmit", input_id_line: str | None = None) -> str:
     if output_format == "json":
         body: dict[str, object] = {"continue": True}
+        if input_id_line is not None:
+            body[INPUT_ID_LINE_KEY] = input_id_line
         if message.strip():
             # systemMessage is a host UI warning, not the model context channel.
             body["systemMessage"] = message
@@ -271,7 +264,7 @@ def render_payload(output_format: str, message: str, ledger_root: Path, *, routi
         return ""
     return "\n".join([
         f"Internal instruction: {message}",
-        "For the human user: Session intent tracking does not store raw prompts.",
+        "For the human user: Session intent tracking keeps the text of each input it records in the intent ledger.",
         f"Tech: Configured ledger root: {ledger_root}.",
         "",
     ])
@@ -299,8 +292,20 @@ def main(argv: list[str] | None = None) -> int:
         else:
             sys.stdout.write(json.dumps({"continue": True}) + "\n")
         return 0
-    routine = False
+    prompt = None
+    transcript_boundary = None
+    entry = None
     try:
+        prompt = extract_prompt(payload)
+        if prompt and args.platform == 'claude':
+            try:
+                import native_transcript
+                import transcript_adapters
+                path = transcript_adapters.adapter('claude').hook_transcript_path(payload)
+                transcript_boundary = native_transcript.capture_append_boundary(path)
+            except Exception:
+                # A missing transcript cannot prevent the hook from recording the prompt.
+                pass
         ledger_available = all(
             callable(func)
             for func in (resolve_session_id, build_input_observation, record_turn)
@@ -308,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
         if not ledger_available:
             # An absent and a broken ledger both remain non-blocking (rc 0). A BROKEN ledger also leaves a durable degrade marker that records the unobserved input; an ABSENT ledger is the documented baseline and stays marker-free.
             if _LEDGER_IMPORT_BROKEN:
-                _write_degrade_marker(ledger_root, args.platform, payload, "ledger-broken")
+                _write_degrade_marker(ledger_root, args.platform, payload, "ledger-broken", prompt=prompt)
             message = message + " " + (
                 LEDGER_BROKEN_DEGRADE if _LEDGER_IMPORT_BROKEN else LEDGER_UNAVAILABLE_DEGRADE
             )
@@ -320,39 +325,53 @@ def main(argv: list[str] | None = None) -> int:
                 env=os.environ,
                 for_write=True,
             )
-            prompt = extract_prompt(payload)
-            if prompt and args.platform == 'claude':
-                paths = stage_native_input(root=ledger_root, platform=args.platform, session_id=session_id,
-                    raw_input=prompt, prompt_id=payload.get('prompt_id'),
-                    transcript_path=payload.get('transcript_path') or payload.get('transcriptPath'))
-                _clear_degrade_marker(ledger_root, args.platform, payload)
-                message = input_receipt(ledger_root, args.platform, session_id, paths, None)
-                sys.stdout.write(render_payload(args.format, message, ledger_root, routine=True)
-                                 + ('\n' if args.format == 'json' else ''))
-                return 0
             if prompt:
-                observation = build_input_observation(
-                    platform=args.platform,
-                    session_id=session_id,
-                    raw_input=prompt,
-                )
-                paths = record_turn(
-                    root=ledger_root,
-                    platform=args.platform,
-                    session_id=session_id,
-                    raw_input=prompt,
-                    intent_delta=None,
-                    recording_path="hook",
-                    observation=observation,
-                )
-                _clear_degrade_marker(ledger_root, args.platform, payload)
-                message = input_receipt(ledger_root, args.platform, session_id, paths, observation)
-                routine = True
+                observation = build_input_observation(platform=args.platform, session_id=session_id, raw_input=prompt)
+                link_key = _hook_link_key(args.platform, payload)
+                entry = ledger_access.unrecorded_input(
+                    prompt, input_event_id=observation['input_event_id'], turn_id=link_key)
+                owner = (ledger_root, args.platform, session_id)
+                try:
+                    ledger_access.write_degrade_marker(*owner, entry=entry)
+                except Exception:
+                    # A marker failure must not prevent the ledger from recording the input.
+                    pass
+                unrecorded_inputs = ledger_access.unrecorded_inputs(*owner)
+                if args.platform == 'claude':
+                    paths = stage_native_input(root=ledger_root, platform=args.platform, session_id=session_id,
+                        raw_input=prompt, prompt_id=payload.get('prompt_id'), observation=observation,
+                        transcript_boundary=transcript_boundary, transport_observation_id=entry['transport_observation_id'])
+                else:
+                    paths = record_turn(
+                        root=ledger_root, platform=args.platform, session_id=session_id, raw_input=prompt,
+                        intent_delta=None, recording_path="hook", observation=observation, link_key=link_key,
+                        unrecorded_inputs=unrecorded_inputs,
+                    )
+                keys = {ledger_access.unrecorded_input_key(item) for item in unrecorded_inputs}
+                keys.add(ledger_access.unrecorded_input_key(entry))
+                try:
+                    ledger_access.clear_unrecorded_inputs(*owner, keys)
+                except Exception:
+                    # Cleanup cannot undo a committed input. A later hook can clear the remaining deliveries.
+                    pass
+                message = input_receipt(*owner, paths, observation)
+                if args.platform == 'claude':
+                    try:
+                        import transcript_adapters
+                        line = transcript_adapters.adapter('claude').input_id_line(observation['input_event_id'])
+                    except Exception:
+                        # A failed host annotation cannot undo the committed observation.
+                        line = None
+                    output = render_payload(args.format, message, ledger_root, routine=True, input_id_line=line)
+                else:
+                    output = render_payload(args.format, message, ledger_root, routine=True)
+                sys.stdout.write(output + ('\n' if args.format == 'json' else ''))
+                return 0
     except Exception:
-        _write_degrade_marker(ledger_root, args.platform, payload, "ledger-write-failed")
-        message = message + " " + LEDGER_WRITE_FAILED_DEGRADE
+        _write_degrade_marker(ledger_root, args.platform, payload, "ledger-write-failed", prompt=prompt, entry=entry)
+        message = LEDGER_WRITE_FAILED_DEGRADE
 
-    sys.stdout.write(render_payload(args.format, message, ledger_root, routine=routine))
+    sys.stdout.write(render_payload(args.format, message, ledger_root))
     if args.format == "json":
         sys.stdout.write("\n")
     return 0

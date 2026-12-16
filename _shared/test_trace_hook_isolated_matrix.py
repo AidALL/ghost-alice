@@ -19,8 +19,7 @@ import sys
 import tempfile
 import unittest
 
-from stop_hook_testing import review_format_fixture, reply, skill_call as skill, user_role_row
-import completion_check_validator as proof_validator
+from stop_hook_testing import review_format_fixture
 from pathlib import Path
 
 
@@ -29,11 +28,21 @@ PROFILES = ("strict", "dynamic", "minimal")
 HOSTS = ("cli", "claude-desktop", "claude-vscode", "remote_desktop", "remote_mobile",
          "sdk-cli", "sdk-ts", "sdk-py", "some-future-host", None)
 BUSINESS = "Operating time: 82 hours 40 minutes."
+REQUEST = "Synthetic matrix request."
 DIRECT_KEYS = ("last_assistant_message", "lastAssistantMessage", "prompt_response", "promptResponse")
 
 
-def prompt(text="Synthetic matrix request.", **extra):
-    return dict(user_role_row(text), **extra)
+def installed_hook_invocation(command):
+    """Pass the installer's command string intact to the platform shell."""
+    if os.name == "nt":
+        cmd = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
+        # /d disables AutoRun. /s strips just the outer quotes around the command.
+        return f'"{cmd}" /d /s /c "{command}"'
+    return ["/bin/sh", "-c", command]
+
+
+def read_hook_rows(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
 def valid_text(*, verdict="pass"):
@@ -43,37 +52,6 @@ def valid_text(*, verdict="pass"):
             f"- claim-evidence-map:\n  - claim: operating time was checked\n{reference}"
             f"    evidence: synthetic calculation subprocess exited {0 if verdict == 'pass' else 1}\n"
             f"    verdict: {verdict}\n- unverified:\n  - none\n")
-
-
-def native_rows(platform, session, entries):
-    """Encode matrix scenarios in the host's transcript envelope, without assigning input authorship."""
-    if platform == 'claude':
-        return [dict(entry, sessionId=session) for entry in entries], None
-    rows = [dict(type='session_meta', payload=dict(id=session))]
-    turn = None
-    for index, entry in enumerate(entries):
-        role, content = entry['message']['role'], entry['message']['content']
-        blocks = content if isinstance(content, list) else [dict(type='text', text=content)]
-        tool_results = any(block.get('type') == 'tool_result' for block in blocks)
-        if role == 'user' and not entry.get('isMeta') and not tool_results:
-            turn = f'matrix-turn-{index}'
-            rows.append(dict(type='turn_context', payload=dict(turn_id=turn)))
-        metadata = dict(turn_id=turn)
-        text_blocks = [dict(type='output_text' if role == 'assistant' else 'input_text', text=block['text'])
-                       for block in blocks if block.get('type') == 'text']
-        if text_blocks:
-            rows.append(dict(type='response_item', payload=dict(type='message',
-                role='developer' if entry.get('isMeta') or tool_results else role,
-                content=text_blocks, internal_chat_message_metadata_passthrough=metadata)))
-        for block in blocks:
-            if block.get('type') == 'tool_use':
-                rows.append(dict(type='response_item', payload=dict(type='function_call',
-                    name=block['name'], arguments=json.dumps(block['input']), call_id=block.get('id', f'call-{index}'),
-                    internal_chat_message_metadata_passthrough=metadata)))
-            elif block.get('type') == 'tool_result':
-                rows.append(dict(type='response_item', payload=dict(type='function_call_output',
-                    call_id=block.get('tool_use_id', f'call-{index}'), output=block.get('content', ''))))
-    return rows, turn
 
 
 class TraceHookIsolatedMatrixTests(unittest.TestCase):
@@ -91,7 +69,6 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
         cls.ledger = cls.source / "session-intent-analyzer" / "scripts" / "session_intent_ledger.py"
         cls.ledger_root = cls.source / ".tmp" / "session-intent"
         cls.node = shutil.which("node") or shutil.which("node.exe")
-        cls.shell = shutil.which("sh") if os.name != "nt" else None
 
     def setUp(self):
         self.case = tempfile.TemporaryDirectory(prefix="trace-hook-matrix-home-")
@@ -118,37 +95,22 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, msg=f"{argv}\n{result.stdout}\n{result.stderr}")
         return result
 
-    def stop(self, platform, text=None, *, entries=None, profile="dynamic", host=None,
-             direct_key="last_assistant_message", transcript_key="transcript_path", extra=None, purpose=None,
-             expected_text=None):
+    def stop(self, platform, text, *, profile="dynamic", host=None,
+             direct_key="last_assistant_message", extra=None):
         env = {**self.env, "GHOST_ALICE_AGENT_VISIBILITY": profile}
         if host is not None:
             env["CLAUDE_CODE_ENTRYPOINT"] = host
         self.counter += 1
-        payload = dict(extra or {})
-        # These repair cases exercise an explicitly usable visible prior answer.
-        # Final-only/unknown assembly and absent usable prior are covered in test_stop_retry_surface.
-        payload.setdefault("host_context",{"delivery_surface":"visible_transcript"})
-        payload.setdefault("prior_answer_ref","fixture:usable-business-answer")
-        if text is not None:
-            payload[direct_key] = text
-        if entries is None:
-            entries = [prompt(), skill(), reply(text or "")]
-        payload['session_id'] = 'fixture-stop'
-        transcript = self.home / f"synthetic-{self.counter}.jsonl"
-        rows, turn = native_rows(platform, payload['session_id'], entries)
-        transcript.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
-        payload[transcript_key] = str(transcript)
-        if turn is not None:
-            payload['turn_id'] = turn
-        expected_text = text if expected_text is None else expected_text
-        self.assertIsInstance(expected_text, str, 'Transcript cases must supply an independent expected answer.')
-        if expected_text:
-            self.bind_review(platform, expected_text, env, purpose=purpose)
+        payload = dict(extra or {}, session_id="fixture-stop")
+        payload[direct_key] = text
+        turn = "matrix-turn" if platform == "codex" else None
+        if turn:
+            payload["turn_id"] = turn
+        self.register_selection(platform, env, link_key=turn)
         observed = json.loads(self.run_process([sys.executable, "-B", str(self.shared / "claude_stop_verification_hook.py"),
                                                "--platform", platform], payload, env=env).stdout)
         self.assertEqual(observed['stop_notice']['body_digest'],
-                         'sha256:' + hashlib.sha256(expected_text.encode()).hexdigest())
+                         'sha256:' + hashlib.sha256(text.encode()).hexdigest())
         return observed
 
     def assert_allow(self, payload, *, state='quiet'):
@@ -174,50 +136,19 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
         self.assertEqual(payload['stop_notice']['issues'][0]['repair_target'], 'completion_metadata')
         self.assertNotIn('reason', payload)
 
-    def bind_review(self, platform, text, env, *, purpose=None, session='fixture-stop', ledger_root=None):
-        """Authenticate synthetic protocol observations; submit defects separately."""
-        root = self.home / ('review-' + str(self.counter))
+    def register_selection(self, platform, env, *, session='fixture-stop', ledger_root=None,
+                    link_key=None):
+        """Prepare only the input and work selection. The host supplies the first answer."""
+        root = self.home / ('selection-' + str(self.counter))
         root.mkdir(exist_ok=True)
-        marked = '[completion-check]' in text.lower() or '[partial-check]' in text.lower()
-        reviewed = text if marked and proof_validator.validate_completion_text(
-            text, require_completion_check=True) is None else valid_text()
-        review_root = ledger_root or root / 'ledger'
-        review_format_fixture(root, platform, reviewed, env,
-            session_id=session, ledger_root=review_root, core_root=self.source,
-            input_text='Synthetic matrix request.')
-        if marked and purpose != 'completion':
-            return
-        import test_response_route as fixtures
-        import completion_assessment as review
-        coords = dict(root=review_root, platform=platform, session_id=session)
-        state = fixtures.ledger.read_session_state(**coords)
-        route = fixtures.ResponseRouteTests.candidate()
-        if purpose == 'completion':
-            route['work_units'][0]['owner'] = dict(platform=platform, session_id=session)
-            route['selected_criteria'][0]['criterion_id'] = 'calculation'
-            fixtures.ledger.record_response_route(**coords, expected_input_event_id=state['latest_input_event_id'],
-                candidate=route, boundary_ref='synthetic-protocol')
-            return
-        route.update(work_units=[], selected_work_unit_ids=[], selected_criteria=[])
-        fixtures.ledger.record_response_route(**coords, expected_input_event_id=state['latest_input_event_id'],
-            candidate=route, boundary_ref='synthetic-protocol')
-        observation = root / 'explanation.txt'
-        observation.write_text(text)
-        candidate = review.prepare_response_review(env, response_text=text,
-            source_paths=[str(observation)], claim_statements=[text])
-        source_ids = [candidate['sources'][0]['source_id']]
-        review.record_response_review(env, candidate['candidate_reference'], dict(
-            claims=[dict(binding_id=b['binding_id'], source_ids=source_ids, verdict='supported',
-                rationale='This synthetic observation isolates delivery protocol from semantic review.')
-                for b in candidate['bindings']],
-            response=dict(binding_id=candidate['response_binding']['binding_id'], source_ids=source_ids,
-                verdict='supported', rationale='The complete synthetic explanation matches its declared purpose.')))
-
+        review_format_fixture(root, platform, valid_text(), env, record_review=False,
+            session_id=session, ledger_root=ledger_root or root / 'ledger', core_root=self.source,
+            input_text=REQUEST, link_key=link_key)
 
     @contextlib.contextmanager
     def installed(self, platform, profile):
-        if not self.node or not self.shell:
-            self.skipTest("Installed command matrix needs existing Node and a native POSIX shell; no runtime is installed.")
+        if not self.node:
+            self.skipTest("Installing the test hooks requires Node.js.")
         home = self.home / f"installed-{platform}-{profile}"
         for name in (".claude", ".codex"):
             (home / name).mkdir(parents=True, exist_ok=True)
@@ -239,11 +170,11 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
         commands = [hook["command"] for group in hooks[event] for hook in group["hooks"]
                     if f"[hook-runner:{hook_id}]" in hook.get("command", "")]
         self.assertEqual(len(commands), 1, msg=(event, hook_id))
-        return self.run_process([self.shell, "-c", commands[0]], payload, env=env)
+        return self.run_process(installed_hook_invocation(commands[0]), payload, env=env)
 
     def strict_rows(self, home, platform, session):
         path = home / ".ghost-alice" / "session-logs" / platform / session / "strict-hook-output.jsonl"
-        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        return read_hook_rows(path)
 
     def assert_audit_surface(self, result, profile):
         # Wrapper projection is separate from the silent
@@ -284,7 +215,7 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
                    "The unsupported completion claim is withdrawn; calculation remains unverified.")
         for platform, profile, text in itertools.product(PLATFORMS, PROFILES, answers):
             with self.subTest(platform=platform, profile=profile, text=text):
-                self.assert_allow(self.stop(platform, text, entries=[prompt(), reply(text)], profile=profile))
+                self.assert_allow(self.stop(platform, text, profile=profile))
         for platform, profile in itertools.product(PLATFORMS, PROFILES):
             self.assert_allow(self.stop(platform, valid_text(verdict="fail"), profile=profile))
 
@@ -311,72 +242,14 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
         for platform, profile, (old, new) in itertools.product(PLATFORMS, PROFILES, changes):
             with self.subTest(platform=platform, profile=profile, change=new):
                 self.assert_unaccepted(self.stop(platform, valid_text().replace(old, new), profile=profile))
-        for profile in PROFILES:
-            self.assert_allow(self.stop("claude", valid_text(), entries=[prompt(), reply(valid_text())], profile=profile))
 
-    def test_payload_alias_and_transcript_precedence(self):
-        for platform, key, path_key, direct_valid in itertools.product(PLATFORMS, DIRECT_KEYS,
-                                                                       ("transcript_path", "transcriptPath"), (False, True)):
-            good = valid_text()
-            bad = good.replace("    evidence: synthetic calculation subprocess exited 0\n", "")
-            direct, recorded = (good, bad) if direct_valid else (bad, good)
-            with self.subTest(platform=platform, key=key, path_key=path_key, direct_valid=direct_valid):
-                result = self.stop(platform, direct, entries=[prompt(), skill(), reply(recorded)],
-                                   direct_key=key, transcript_key=path_key)
-                expected_valid = direct_valid
-                (self.assert_allow if expected_valid else self.assert_unaccepted)(result)
+    def test_stop_uses_the_first_nonblank_direct_answer_without_trimming_it(self):
+        text = "  Report.\r\n\t"
         for platform, key in itertools.product(PLATFORMS, DIRECT_KEYS):
-            good = valid_text()
-            self.assert_allow(self.stop(platform, "", direct_key=key, entries=[prompt(), skill(), reply(good)],
-                                        expected_text=good))
-        bad = valid_text().replace("    evidence: synthetic calculation subprocess exited 0\n", "")
-        self.assert_unaccepted(self.stop("codex", bad, direct_key="lastAssistantMessage",
-                                    extra={"last_assistant_message": bad, "prompt_response": valid_text()}))
-
-    def test_last_reply_only_after_meta_tool_results_and_ask_answers(self):
-        boundaries = (prompt("A subsequent prompt."),
-                      prompt([{ "type": "text", "text": "A subsequent prompt."}]),
-                      prompt("Stop hook feedback: [completion-gate] previous defect", isMeta=True),
-                      prompt("Other meta feedback", isMeta=True),
-                      prompt([{"type": "tool_result", "tool_use_id": "synthetic-read", "content": "Read result"}]),
-                      prompt([{"type": "tool_result", "tool_use_id": "synthetic-ask", "content": "Option A"}]),
-                      prompt([{"type": "text", "text": "tool explanation"}, {"type": "tool_result", "content": "result"}]))
-        for platform, boundary, final_valid in itertools.product(PLATFORMS, boundaries, (False, True)):
-            good = valid_text()
-            bad = good.replace("    evidence: synthetic calculation subprocess exited 0\n", "")
-            before, final = (bad, good) if final_valid else (good, bad)
-            entries = [prompt(), skill(), reply(before), boundary, skill(), reply(final)]
-            with self.subTest(platform=platform, boundary=boundary, final_valid=final_valid):
-                payload = self.stop(platform, None, entries=entries, expected_text=final)
-                if final_valid:
-                    self.assert_allow(payload)
-                else:
-                    self.assert_unaccepted(payload)
-
-    def test_claude_review_is_independent_of_skill_call_display(self):
-        good = valid_text()
-        for boundary in (prompt('New prompt'), prompt('meta', isMeta=True),
-                         prompt([{'type':'tool_result', 'content':'answer'}])):
-            with self.subTest(boundary=boundary):
-                self.assert_allow(self.stop('claude', None,
-                    entries=[prompt(), skill(), reply(good), boundary, reply(good)], expected_text=good))
-
-
-    def test_no_current_reply_after_new_prompt_cannot_revalidate_previous_answer(self):
-        boundaries = ((True, prompt("A new prompt.")),
-                      (True, prompt([{"type": "text", "text": "A new prompt."}])),
-                      (False, prompt("Meta feedback", isMeta=True)),
-                      (False, prompt([{"type": "tool_result", "tool_use_id": "read", "content": "tool result"}])),
-                      (False, prompt([{"type": "tool_result", "tool_use_id": "ask", "content": "Option A"}])))
-        for platform, previous_valid, (new_turn, boundary) in itertools.product(PLATFORMS, (False, True), boundaries):
-            previous = valid_text()
-            if not previous_valid:
-                previous = previous.replace("    evidence: synthetic calculation subprocess exited 0\n", "")
-            with self.subTest(platform=platform, previous_valid=previous_valid, new_turn=new_turn, boundary=boundary):
-                expected = '' if new_turn else previous
-                payload = self.stop(platform, None, entries=[prompt(), skill(), reply(previous), boundary],
-                                    expected_text=expected)
-                (self.assert_allow if new_turn or previous_valid else self.assert_unaccepted)(payload)
+            with self.subTest(platform=platform, key=key):
+                self.assert_allow(self.stop(platform, text, direct_key=key))
+        self.assert_allow(self.stop("claude", text, direct_key="prompt_response",
+            extra={"last_assistant_message": "  ", "lastAssistantMessage": 42, "promptResponse": "Other"}))
 
     def test_recovery_never_forces_business_replay_for_any_configured_host(self):
         for platform, profile, host, defect in itertools.product(PLATFORMS, PROFILES, HOSTS,
@@ -387,7 +260,7 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
             else:
                 text = text.replace("verdict: pass", "verdict: pass.")
             with self.subTest(platform=platform, profile=profile, host=host, defect=defect):
-                self.assert_diagnostic(self.stop(platform, text, profile=profile, host=host, purpose="completion"))
+                self.assert_diagnostic(self.stop(platform, text, profile=profile, host=host))
 
     def test_repeated_metadata_defect_does_not_request_answer_retry(self):
         for platform, profile in itertools.product(PLATFORMS, PROFILES):
@@ -427,11 +300,9 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
                     payload["hook_event_name"] = event
                     self.assert_audit_surface(self.installed_hook(hooks, event, "io-trace", payload, env), profile)
                 good = valid_text()
-                transcript = home / "synthetic-final.jsonl"
-                native, turn = native_rows(platform, session, [prompt(), skill(), reply(good)])
-                transcript.write_text("".join(json.dumps(row) + "\n" for row in native), encoding="utf-8")
-                self.bind_review(platform, good, env, session=session, ledger_root=self.ledger_root)
-                payload.update({"hook_event_name": "Stop", "transcript_path": str(transcript), "turn_id": turn})
+                turn = "lifecycle-turn" if platform == "codex" else None
+                self.register_selection(platform, env, session=session, ledger_root=self.ledger_root, link_key=turn)
+                payload = dict(session_id=session, hook_event_name="Stop", last_assistant_message=good, turn_id=turn)
                 self.assert_allow(json.loads(self.installed_hook(hooks, "Stop", "completion", payload, env).stdout))
                 rows = self.strict_rows(home, platform, session)
                 stop_result = json.loads(rows[-1]['stdout'])
@@ -447,37 +318,42 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
                     self.assertEqual(row["observed_duration_source"], "hook-runner")
                     self.assertIn("stdout", row)
                     self.assertIn("surface_item", row)
-                audit = [json.loads(line) for line in (home / ".ghost-alice/io-trace.jsonl").read_text().splitlines()]
+                audit = read_hook_rows(home / ".ghost-alice/io-trace.jsonl")
                 self.assertEqual(len(audit), 1 + len(failure_events))
                 self.assertEqual(audit[-1]["path"], "/synthetic/result.txt")
                 self.assertEqual(audit[-1]["platform"], platform)
                 self.assertEqual(audit[-1]["session"], session)
 
-    def test_installed_completion_matrix_after_new_input(self):
+    def test_installed_stop_records_only_the_supplied_answer(self):
         for platform, profile in itertools.product(PLATFORMS, PROFILES):
             with self.installed(platform, profile) as (home, env, hooks):
                 session = f"completion-{platform}-{profile}"
                 good = valid_text()
                 bad = good.replace("    evidence: synthetic calculation subprocess exited 0\n", "")
-                scenarios = ((True, good, [prompt(), skill(), reply(good)]),
-                             (False, bad, [prompt(), skill(), reply(bad)]),
-                             (True, "", [prompt(), skill(), reply(bad), prompt("New prompt.")]))
-                for index, (quiet, expected, entries) in enumerate(scenarios):
-                    with self.subTest(platform=platform, profile=profile, scenario=index):
-                        transcript = home / f"synthetic-completion-{index}.jsonl"
-                        native, turn = native_rows(platform, session, entries)
-                        transcript.write_text("".join(json.dumps(row) + "\n" for row in native), encoding="utf-8")
-                        payload = {"session_id": session, "hook_event_name": "Stop", "turn_id": turn,
-                                   "transcript_path": str(transcript)}
-                        if index == 0:
-                            self.counter += 1
-                            self.bind_review(platform, good, env, session=session, ledger_root=self.ledger_root)
+                turn = "completion-turn" if platform == "codex" else None
+                self.register_selection(platform, env, session=session, ledger_root=self.ledger_root, link_key=turn)
+                scenarios = ((True, good), (False, bad), (True, None))
+                for quiet, expected in scenarios:
+                    with self.subTest(platform=platform, profile=profile, answer=expected):
+                        payload = dict(session_id=session, hook_event_name="Stop", turn_id=turn)
+                        if expected is not None:
+                            payload["last_assistant_message"] = expected
                         output = self.installed_hook(hooks, "Stop", "completion", payload, env)
-                        self.assert_allow(json.loads(output.stdout))
+                        envelope = json.loads(output.stdout)
+                        self.assert_allow(envelope)
+                        if quiet:
+                            self.assertEqual(set(envelope), {"continue"})
                         observed = json.loads(self.strict_rows(home, platform, session)[-1]['stdout'])
                         (self.assert_allow if quiet else self.assert_unaccepted)(observed)
-                        self.assertEqual(observed['stop_notice']['body_digest'],
-                                         'sha256:' + hashlib.sha256(expected.encode()).hexdigest())
+                        notice = observed['stop_notice']
+                        self.assertEqual(notice['body_digest'],
+                                         'sha256:' + hashlib.sha256(expected.encode()).hexdigest() if expected else None)
+                        self.assertEqual('reply_key' in notice, expected is not None)
+                        if expected is not None:
+                            import completion_assessment
+                            reply = completion_assessment.read_reply(env, notice['reply_key'])
+                            self.assertEqual(reply['text'], expected)
+                            self.assertEqual(reply['review_status'], 'unreviewed')
                 rows = self.strict_rows(home, platform, session)
                 self.assertEqual(len(rows), len(scenarios))
                 self.assertTrue(all(row["hook_id"] == "completion" and row["event"] == "Stop" for row in rows))
@@ -518,6 +394,7 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
                 candidate = dict(schema_version="response-route.v2", routing_surface={
                     "response_mode":"normal", "boundary_contract":"required",
                     "reason":"Focus cannot grant resource authority"},
+                    declared_remaining_work=dict(schema_version="declared-remaining-work.v1", control="active", items=[]),
                     work_units=[dict(work_unit_id="protected-unit", contract_revision=1, kind="execution", selectable=True,
                                      owner=dict(platform=platform, session_id=session))],
                     selected_work_unit_ids=["protected-unit"],
@@ -559,7 +436,7 @@ class TraceHookIsolatedMatrixTests(unittest.TestCase):
                                    "tool_name": tool, "tool_input": tool_input}
                         self.assert_audit_surface(self.installed_hook(hooks, "PostToolUse", "io-trace", payload, env), profile)
                 rows = self.strict_rows(home, platform, session)
-                audit = [json.loads(line) for line in (home / ".ghost-alice/io-trace.jsonl").read_text().splitlines()]
+                audit = read_hook_rows(home / ".ghost-alice/io-trace.jsonl")
                 self.assertEqual(len(rows), len(forms))
                 self.assertEqual(len(audit), len(forms))
                 self.assertEqual([row["tool"] for row in audit], [form[0] for form in forms])

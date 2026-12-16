@@ -2,6 +2,8 @@
 
 [🇺🇸 English](./repository-structure.md) | [🇰🇷 한국어](../ko/reference/repository-structure.md)
 
+[Documentation](../README.md)
+
 This document is the repository map.
 ## Contents
 
@@ -24,7 +26,8 @@ This document is the repository map.
 | [AGENTS.md](https://github.com/AidALL/ghost-alice/blob/main/AGENTS.md) | Project loader for the current host contract |
 | [Common governance](https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md) | Shared contract source composed with host-specific rules |
 | [CLAUDE.md](https://github.com/AidALL/ghost-alice/blob/main/CLAUDE.md) | Claude Code project rule entrypoint |
-| [index.html](../../index.html) | GitHub Pages homepage |
+| [index.html](../../index.html), [index_ko.html](../../index_ko.html) | English and Korean GitHub Pages entrypoints |
+| [Reply delivery and review](./reply-review.md) | How Core links input, selection, reply text and review judgments |
 
 ## Installer And Platforms
 
@@ -56,8 +59,10 @@ For the full installer architecture, read [installer architecture](./installer-a
 | [boundary-contract/](https://github.com/AidALL/ghost-alice/tree/main/boundary-contract) | Guides the response model in writing its boundary contract: the objective that the human user's instructions set; the allowed targets and actions, phase and resource limits that the response model declares within the work that those instructions authorize; the prohibited paths, layers and actions, whether the human user prohibited them, the project instructions prohibit them or the response model excluded them as its self-declared narrower limit; acceptance criteria and stop conditions |
 | [coding-convention/](https://github.com/AidALL/ghost-alice/tree/main/coding-convention) | Development workflow family |
 | [skill-catalog/](https://github.com/AidALL/ghost-alice/tree/main/skill-catalog) | The skill catalog `skills.json` generated from each `SKILL.md` frontmatter and its schema `schema.json`, and the addon manifest schema `addon-schema.json` |
-| [_shared/native_completion.py](https://github.com/AidALL/ghost-alice/blob/main/_shared/native_completion.py) | Single Core assessment the Stop script calls |
-| [_shared/stop_notice.py](https://github.com/AidALL/ghost-alice/blob/main/_shared/stop_notice.py) | Stop notice message: built by the Stop script and recorded in `stop-notice.json` in the session folder next to the hook log; the hook runner passes the file's path to Stop hooks in `GHOST_ALICE_STOP_NOTICE_FILE` |
+| [_shared/stop_notice.py](https://github.com/AidALL/ghost-alice/blob/main/_shared/stop_notice.py) | The Stop handler assigns an `observation_id` per invocation, extracts the supplied reply once and calls the checker and ledger writer separately. The runner records the resulting `stop_notice` and host output in one log row. |
+| [_shared/native_completion.py](https://github.com/AidALL/ghost-alice/blob/main/_shared/native_completion.py) | `assess_stop` reads the input and work selection, checks report format and returns findings and declared follow-up. |
+| [session-intent-analyzer/scripts/session_intent_ledger.py](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/scripts/session_intent_ledger.py) | The ledger writer stores each reply observation and any confirmed links. The reader retrieves a reply by `reply_key` within its host and session. |
+| [_shared/completion_assessment.py](https://github.com/AidALL/ghost-alice/blob/main/_shared/completion_assessment.py) | Core retrieves the specified reply and its reviews, prepares claim references and records the reviewer's judgments for that reply and its original selection. |
 
 ## Official Docs And Policies
 

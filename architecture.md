@@ -2,9 +2,13 @@
 
 [🇺🇸 English](architecture.md) | [🇰🇷 한국어](architecture_ko.md)
 
+[Documentation](docs/README.md)
+
 Ghost-ALICE Core is the collection of how the generative backend works under this philosophy: the common contract, the skills, and the Core code (hooks, ledger and context gateway). An adapter translates Core for one host, such as Claude Code or Codex: the instruction template, hook event names, transcript format and configuration. The host runs the generative backend and its tools, and the response model follows Core's instructions, performs the work that the human user's instructions authorize and judges its results. The [design philosophy](https://github.com/AidALL/ghost-alice/wiki/Design-Principles) makes the human user's purpose the standard for judgment; agreement between procedures or records alone does not prove success.
 
 ## Structure and boundaries
+
+The response model submits its answer once. Claude Code or Codex displays it and manages the conversation history. When the host includes the answer in a Stop event, Core checks any report block and asks the session ledger to store the supplied text. The host handles any notice separately and ends the turn.
 
 ```mermaid
 flowchart TB
@@ -26,56 +30,88 @@ flowchart TB
   AC -->|installed into| HC
   AX -->|installed into| HX
   HC -->|model requests| BC
-  HX -->|model requests through the context gateway| BX
+  HX -->|Model requests via the gateway when registered or directly otherwise| BX
   U -->|input| HC
   U -->|input| HX
-  C -.->|Stop notice anyone can read| AD
+  HC -.->|Registered add-on events| AD
+  HX -.->|Registered add-on events| AD
 ```
 
 Core and the adapters are Ghost-ALICE; the hosts and the generative backends are not. Ghost-ALICE therefore cannot guarantee how either one behaves; it instructs and records within the limits they expose. The user and the add-ons also stand outside. Core code's context gateway runs only on macOS. After the user registers it with the [registration command](docs/getting-started/installation.md#python-contract), it relays Codex's model requests; without that registration, Codex sends them directly to the generative backend. Host formats that still sit in Core code, such as Codex configuration, Claude tool names and the Codex patch format, belong to the adapters. The wiki's [design principles: structure boundaries](https://github.com/AidALL/ghost-alice/wiki/Design-Principles#structure-boundaries) explains why each boundary sits where it does.
 
 ## Responsibilities and flow
 
-While a request runs, each participant has one responsibility.
+Each participant makes different decisions during a request.
 
 | Participant | Responsibility |
 | --- | --- |
 | Human user | Supplies the objective, constraints and authority. |
 | Response model | Follows Core's instructions: on each input, interprets what the human user wants, selects and performs work, compares claims with originals, then judges the complete answer. |
 | Adapter | Translates Core's instructions, hook events, transcripts and configuration for its host. |
-| Host | Executes tools, enforces its permission rules, constructs model requests and displays answers. |
-| Core code | Binds work, sources and both judgments to the current input that Core code recorded (on Claude Code, an input whose transcript row carries the host's human-origin markers; on Codex, every prompt that Codex's prompt-submit event (`UserPromptSubmit`) delivers), and records and authenticates them. |
+| Host | Executes tools, enforces permissions, constructs model requests, displays answers and manages conversation history. |
+| Core code | Records inputs under the [host's intake rules](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#canonical-intake-provenance). It stores the reply the host supplies and links it to the input and work selection it can verify. |
+| Authorized reviewer | Checks the requested reply against the original sources and the instructions in force when the model answered. It submits its judgments to Core for that reply. |
 
-```mermaid
+The host displays the user's words (`user-said`). The response model shows its interpretation (`interpreted-as`) so the user can correct it while work proceeds. [Session Intent](https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#session-intent) sets the timing. The [intent procedure](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/SKILL.md) identifies the input to record.
+
+~~~mermaid
 flowchart TD
-  U["Human user's purpose and authority"] -->|"Input as written (user-said)"| I["Response model: interpret the input (interpreted-as):<br/>objective, constraints and acceptance criteria"]
-  I -->|"Work that needs tools, except a local read-only lookup:<br/>new or changed interpretation, before the next tool call"| L["Core code: record the interpretation in the intent ledger"]
-  I -->|Interpretation and its assumptions| Q{"Does the human user's input leave more than one reasonable reading<br/>that changes the next action, or a decision only the human user can make?"}
-  Q -->|Yes| K["Response model: end the answer with a question that states<br/>the assumption and what changes if it is wrong"]
-  K -->|Confirmation question| U
-  Q -->|"No; what the human user wants is clear"| M["Response model: select and perform work"]
-  M -->|Tool requests the response model sends within what the human user's instructions authorize| T["Host: tools and its permission rules"]
-  T -->|Observed results| M
-  O["Original evidence"] --> J["Compare claims with originals"]
-  M --> J
-  J --> W["Judge the complete answer against the input as written and the interpreted<br/>objective, constraints and acceptance criteria"]
-  I -->|"Input as written and interpreted objective, constraints and acceptance criteria"| W
-  W -->|Correction or needed investigation within what the human user currently requests| M
-  W --> R{"Completion claims or an authenticated review the human user requested"}
-  R -->|Required| C["Core code: authenticate both judgments and source bindings"]
-  R -->|Routine explanation| D["Response model: submit the answer"]
-  C -->|Status and references| D
-  D --> H["Host: display the answer"]
-  H -->|Stop event| SR["Core Stop script: compare the answer with its recorded review<br/>and record this Stop's notice message in stop-notice.json"]
-  SR --> S{"Does the message report an unsupported claim, an issue found in the check,<br/>an unresolved criterion or declared remaining work?"}
-  S -->|Yes| N["Core Stop script: return the notice text as systemMessage;<br/>the host shows it after the answer"]
-  S -->|No| E["Host: stop"]
-  N --> E
-```
+  U["User writes the request"] -->|user-said| H["Host displays the text and supplies it to the model"]
+  H -->|Request and instructions| I["Model identifies the request's objective, constraints and acceptance criteria"]
+  H -->|Model recognizes a correction| C["Model stops conflicting actions and reports prior<br/>conflicting changes to the user"]
+  C -->|Reconsider only affected decisions| I
+  H -->|Prompt sent to the input hook| E["Core records receipt and stores the text by input ID"]
+  I -->|Interpretation in context| Q{"Do reasonable readings imply different next actions?<br/>Does a decision still require the user?"}
+  Q -->|Either| K["Model explains the consequences of the options<br/>or assumption and asks the user"]
+  K -->|User's reply| H
+  Q -->|Neither, model submits the target input ID<br/>and its new or changed interpretation| L["Core tries to record the interpretation<br/>for the input the model named"]
+  E -.->|Receipt for the named input| L
+  L -->|Write result| V["Model shows the user its interpretation in one line<br/>and reports any recording failure"]
+  V -.->|User volunteers a correction| H
+  V -->|On input or revision conflict, check the relevant record| I
+  V -->|Write succeeded or work independent of failed storage| M["Model selects authorized work and acceptance criteria"]
+  Q -->|Neither, no interpretation update needed| M
+  M -->|Model submits the selection for this input| B["Core records the selected units and criteria<br/>with any follow-up the model declares"]
+  B -->|On revision conflict, inspect the change| M
+  B -->|Registered selection and ledger revision| A["Model performs the authorized work"]
+  M -->|No registration needed| A
+  A -->|Tool request if needed| T["Host enforces permissions and runs allowed tools"]
+  T -->|Result or refusal| A
+  A -->|Findings| F(["Model identifies supported results and unresolved conditions"])
+~~~
+
+After showing the interpretation, the model proceeds within the user's permission without waiting for a reply. Silence grants no authority. If the user adds “do not edit the originals” during a calculation, the model stops any conflicting edits and can continue reading the figures. If it has already edited an original, it reports what it changed. Even when the interpretation stays the same, the model uses the new request's ID when registering work for that request.
+
+If an input ID fails to match, the model checks the relevant receipt. If Core rejects an interpretation update or registration because the revision is stale, the model inspects the changes and reconsiders only the affected decisions. A storage error blocks only work that depends on the missing record.
+
+The response model checks for omissions or distortions of requests, prohibitions and corrections against the user's applicable words. It uses the wording already in context and [retrieves a specific input](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#routing-input-and-selective-lookup) only if the exact text is needed and missing.
+
+~~~mermaid
+flowchart TD
+  F["Work results"] --> J["Response model checks each claim against original evidence"]
+  J --> W["Model checks the whole answer against the objective, constraints and acceptance criteria"]
+  W -->|Gap| X["Model corrects errors, narrows conclusions or reports unresolved conditions"]
+  X -->|Affected claims| J
+  W -->|Ready to report| A["Model updates any changed follow-up decision for registered work"]
+  A -->|One final answer| H["Host displays the answer and manages history"]
+  H -->|Stop event| S["Stop handler checks the route and report format"]
+  S -->|Notice due and visibility permits| N["Hook runner forwards the Stop handler's notice to the host"]
+  S -->|Supplied text and any confirmed links| L["Core records the reply in the ledger"]
+  V["Authorized reviewer"] -->|Requests a reply by reply_key| Q["Core reads that reply and its recorded context"]
+  L -->|Stored reply and context| Q
+  Q -->|Complete text and verified selection| R["Reviewer checks claims against sources and the reply against the goal and constraints at delivery"]
+  R -->|Claim and whole-reply judgments| C["Core checks the references and records the review for that reply"]
+~~~
+
+The response model identifies [what to record](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/SKILL.md) before work begins. A report, a review of that report and a review of the chat reply can each have different requirements. The model includes a completion or partial completion block only when the user or project requires one.
+
+If the upcoming chat reply needs a recorded review, the model [identifies the reviewer and how they will obtain the text](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md). It includes the review in its [follow-up declaration](#necessary-work-declaration) and leaves the criterion unresolved until Core records the reviewer’s judgment. If the report covers that criterion, the model reports partial completion. The host ends the turn without waiting for a reviewer.
 
 The model chooses the next judgment target: micro for an individual result, meso for a subtask or mapping, macro for the integrated outcome and dependencies, or meta for necessity or premise. The task complexity level follows from the work's verification burden; whether the evidence supports full or partial completion is a separate judgment. A mismatch starts investigation; it does not identify the cause. Unresolved conditions prevent their dependent claims or actions while independent work that the human user's instructions authorize can continue. The wiki page [Verification and Evidence](https://github.com/AidALL/ghost-alice/wiki/Verification-and-Evidence) describes these decisions.
 
 ## Hook calls
+
+On both hosts the input hook records each nonempty prompt and its receipt in the ledger. On Claude Code, Core separately locates the transcript row for that input. This lookup never retrieves an answer for Stop. See [input records and diagnostics](docs/getting-started/troubleshooting.md#input-records-and-diagnostics) for errors.
 
 The host runs the registered command of each Core hook and add-on hook through the hook runner, `_shared/hook_profile_gate.py`, which writes each call to the hook log `~/.ghost-alice/session-logs/<host>/<session>/strict-hook-output.jsonl`. When that write fails, the runner records the failure in the retention failure record `~/.ghost-alice/state-retention-failures.jsonl` when it can, and passes the hook's output to the host as usual. Each registered command carries an installation binding, the value that names the installation's locations, including its ledger root. The figure follows one call of an enabled Core hook whose binding is valid. For an add-on hook, the runner takes the same steps and runs the add-on's own script, which is outside Ghost-ALICE, in place of the Core hook script.
 
@@ -97,24 +133,18 @@ sequenceDiagram
     R-->>H: Exit code 126 without running the hook script
   end
   opt Claude Code PreToolUse or Stop
-    R->>R: Record in the intent ledger the inputs whose transcript rows carry<br/>the host's human-origin markers, from the Claude Code transcript<br/>A failure is recorded in the ledger, or else in the hook log, and the hook still runs
-  end
-  opt Stop
-    R->>R: Before an add-on Stop hook, build this Stop's notice message and record it<br/>in stop-notice.json in the session folder unless the file already holds it.<br/>For every Stop hook, set GHOST_ALICE_STOP_NOTICE_FILE to the file's full path.<br/>A failure is recorded in the hook log, and the hook runs without the variable
+    R->>R: Link queued input IDs to matching transcript rows<br/>On error, record the failure in the ledger or hook log and continue
   end
   R->>C: Run the Core hook script with the event JSON
   opt The script needs a ledger record or a source binding check
     C->>C: Read or write the intent ledger,<br/>or check a source's binding to the current input that Core code recorded
   end
   opt The Core Stop script
-    C->>C: Compare the answer with its recorded review, record this Stop's notice message<br/>in stop-notice.json, and return its text as systemMessage when its state is notice
+    C->>C: Build one stop_notice from any supplied answer and the applicable follow-up declaration<br/>Include the notice text as systemMessage when state is notice
   end
   C-->>R: Output, diagnostics and exit code
   R->>R: Keep only the fields the host accepts<br/>Remove block, stop and permission-decision fields<br/>Report block, stop, deny and ask in systemMessage
   R->>R: Apply the agent visibility profile to the user-facing output
-  opt Claude Code PreToolUse or Stop, the runner could not find the host's human-origin markers on an input's transcript row, has not warned about that cause in this session, and the output can carry the warning
-    R->>R: Add a systemMessage warning that the response model's interpreted-as record,<br/>response-route and completion records wait for the next input<br/>whose transcript row carries the host's human-origin markers
-  end
   R->>L: The hook's original output, diagnostics and exit code,<br/>the visibility decision and the user-facing output
   R-->>H: Output for the host and an exit code<br/>(exit code 2 becomes 1, and a command registered with || true returns 0)
   H->>H: Read the fields its return protocol supports<br/>from the hook response
@@ -130,47 +160,76 @@ sequenceDiagram
   end
 ```
 
-On Stop, Core code's Stop script compares the answer with its recorded review and builds one Stop notice message for the current input that Core code recorded and the answer. It records the message at the path the runner sets in the environment variable `GHOST_ALICE_STOP_NOTICE_FILE`: `stop-notice.json` in the session folder `~/.ghost-alice/session-logs/<host>/<session>/`, next to the hook log. The script returns `continue: true`. The message's `state` is `notice` when it reports at least one of four things: a claim the recorded review does not support; an issue found while checking the answer; a criterion a partial-completion block leaves unresolved; or remaining work the response model declared in the route. The script then also returns the notice text as `systemMessage`, and the host shows it after the answer. For an answer with none of the four, the message's `state` is `quiet` and the script returns no `systemMessage`. A plain explanation without a completion block or declared remaining work, whose input has no recorded review, is such an answer. When no completion block stands before a code fence that never closes, a sample block inside that fence counts as a completion block, so that answer gets a notice. As remaining work, the script lists only the rows the response model declared in the route registered for the current input that Core code recorded; a criterion named by no declared row does not appear. The notice's fixed words are English. Claims, unresolved reasons, and each declared row's reason and next needed information appear as the response model wrote them; a claim shows its first 160 characters. An example of the text:
+The Core Stop script returns one structured result (`stop_notice`) and `continue: true` per invocation. It sets `state` to `notice` for a route or format problem, an unresolved criterion in a partial report or a declared follow-up item. It sends the notice text in `systemMessage` to the hook runner. Otherwise it sets `state` to `quiet` and omits display text. If a code fence never closes and no completion block precedes it, the checker treats a sample completion block inside the fence as a completion block.
+
+The notice uses English labels. It gives the reasons for unresolved criteria and lists only the follow-up items the model declared on the current route, with their reasons and the information needed next. In this example the model reports a missing result and declares no later work.
 
 ```text
-Ghost-ALICE Stop notice: the recorded review does not support 1 of 2 claims.
-- Not supported (criterion c2): the report was checked
-- Remaining work: unknown; the response model made no declaration for this input
+Ghost-ALICE Stop notice: partial completion with 1 unresolved criterion.
+- Unresolved (criterion c2): The original test result is missing.
+- The response model declared that no follow-up is needed in a later call.
 ```
 
-Before an add-on Stop hook runs, the runner builds this Stop's message with the same Core code and records it in the file unless the file already holds the same message. The runner then runs the add-on's script with the file's full path in `GHOST_ALICE_STOP_NOTICE_FILE`. The host does not order the Stop hooks of one event; Claude Code runs them in parallel. Core code's Stop script and the add-on hook's runner build the message from the same Stop event JSON and ledger. When that JSON carries the answer text, the two messages are the same: whichever runs first records the message, and the other finds it in the file and leaves the file unchanged. The add-on installer registers add-on hooks only for PostToolUse and SessionStart, so an installation has no add-on Stop hook.
+The Stop script omits the remaining work line when the current registration has no declaration or when the script cannot verify the route. In both cases the script records `remaining_work.declared` as `false`. Only when the script cannot verify the route does it also record the reason in `remaining_work.route_binding` (`missing`, `invalid` or `stale`). It never carries over a declaration from another route.
+
+When the response model explicitly declares an empty list on the current route, the script records `remaining_work.declared` as `true` and `remaining_work.items` as `[]`. The empty list alone does not trigger a notice. When the script displays a notice for another reason, it adds that the model declared no follow-up necessary in a later call. The notice still lists any unresolved criteria.
+
+When the user submits question A, the input hook asks Core to record receipt. The response model decides to answer A and sends its ID to Core. The ledger writer records A as the input the model is answering (`answered_input_event_id`). If the input hook then records receipt of question B alone, the latest received ID (`latest_input_event_id`) becomes B and the model's target remains A. Once the model names B as its target, Core compares only B's records at subsequent Stop calls. Stop leaves both IDs unchanged.
+
+The Stop handler checks `last_assistant_message`, `lastAssistantMessage`, `prompt_response` and `promptResponse` in order. It extracts the first nonblank string once and passes it unchanged to the read-only `assess_stop` function and the ledger writer. With no supplied text, Core skips the digest, format check and reply write. It still looks up the route and any declared follow-up. Stop never searches the transcript for an answer. The Claude Code runner separately matches user inputs to transcript rows.
+
+Core starts with the input the model named. When the input record and Stop event have matching turn IDs, `comparison_scope` is `turn`. When both lack a turn ID, Core uses `input` only if the named input is still the latest receipt. Any notice then states that the turn is unconfirmed. If the IDs differ, only one side supplies an ID or Core cannot identify the input, the scope is `null`. Core leaves the reply unlinked and attaches no follow-up declaration.
+
+`assess_stop` checks the registration and the format of any report block. Stop reads the follow-up declaration without opening cited files. It neither looks up nor displays judgments on earlier drafts or replies. The host's Stop event supplies no stable message ID. Two separate replies can have identical text, input, work selection and turn.
+
+The handler assigns a distinct `observation_id` to each Stop invocation. It passes that ID with the text to the ledger writer. The writer stores each observation separately in `core_reply_texts` for that host and session. It records the confirmed input in `core_reply_links` and includes the registration sequence when Core established the selection. If the input is ambiguous, the writer keeps the text alone. A write failure leaves the assessment and turn ending unchanged.
+
+The result identifies the input (`input_event_id`), work registration (`registration_sequence`), text digest (`body_digest`) and stored reply (`reply_key`) when available. Stop keeps `response_reference` and `claims` set to `null` for compatibility with existing readers. The [reviewer](#evidence-and-native-delivery) uses `reply_key` to check judgments on a particular reply.
+
+`context_status` describes access to the input and route records. `state` governs the script’s notice text. A quiet result alone proves neither review success nor readable records. The runner tries to append the original script output and the output for the host to one hook log row. Even if the write fails, the runner returns the host output. A missing log row leaves the observation unknown to a later reader. A recorded output cannot prove that the host displayed it.
+
+The installer registers add-on hooks only for SessionStart and PostToolUse. The runner neither asks an add-on to repeat the check nor passes it a shared file. Stop does not change the answer, grant permission, schedule work or request another model invocation.
 
 ```mermaid
 sequenceDiagram
   participant H as Host
-  box Ghost-ALICE
-    participant RC as Hook runner for the Core Stop hook
-    participant CS as Core Stop script
-    participant F as stop-notice.json
-    participant RA as Hook runner for an add-on Stop hook
+  participant R as Hook runner
+  participant C as Core Stop script
+  participant A as assess_stop
+  participant L as Intent ledger
+  participant G as Hook log
+  H->>R: Stop event
+  R->>C: Pass the event to the registered script
+  C->>C: Extract the supplied reply once
+  C->>A: assess_stop with session, turn and reply or null
+  A->>L: Read the named input, selection and declared follow-up
+  L-->>A: Applicable records or lookup status
+  opt The host supplied a report block
+    A->>A: Check registration and report format
   end
-  participant A as Add-on script
-  H->>RC: Stop event JSON
-  H->>RA: The same Stop event JSON, in parallel
-  RC->>CS: Run the script with the file's full path<br/>in the environment variable GHOST_ALICE_STOP_NOTICE_FILE
-  CS->>F: Build this Stop's message, then record it unless the file already holds it
-  CS-->>RC: continue true, and the notice text as systemMessage<br/>when the message's state is notice
-  RC-->>H: continue true, and that systemMessage when the script returned one
-  RA->>F: Build this Stop's message, then record it unless the file already holds it
-  RA->>A: Run the add-on script with the file's full path<br/>in the environment variable GHOST_ALICE_STOP_NOTICE_FILE
-  A->>F: Read the message
+  A-->>C: Comparison scope, references and findings
+  C->>C: Build the notice and assign observation_id
+  opt The handler has the reply and session storage
+    C->>L: record_reply_text with observation_id, supplied text and confirmed references
+    L-->>C: reply_key or write failure
+  end
+  C-->>R: One stop_notice, continue true and optional systemMessage
+  R->>R: Select host fields and apply visibility settings
+  R->>G: Attempt to append script and host outputs in one row
+  R-->>H: continue true and any permitted systemMessage
 ```
 
 ## Response boundary
 
-The response model performs the work that the human user's instructions already authorize before final delivery. At the response boundary, the response model asks whether a currently actionable required follow-up remains. No means an answer with the supported result and any unresolved conditions. Yes means that answer plus recommended additional work, its reason and the next needed information. Core code can authenticate the remaining work that the response model declared but does not schedule a new request or return from answer delivery to work selection. No actionable follow-up does not establish whole completion: required conditions may still depend on a decision only the human user can make or on external support.
+Before delivery the response model finishes the authorized work it can do now and reports the supported result and any unresolved conditions. It recommends any necessary follow-up that can proceed now and explains why it is needed. The [remaining work declaration](#necessary-work-declaration) also covers necessary work waiting for a prerequisite. An unresolved criterion alone does not identify a next action. An empty declaration does not establish completion.
 
 ```mermaid
 flowchart TD
-  R["The response model performs the work that the human user's instructions authorize and assesses the results"] --> N{"Currently actionable required follow-up?"}
-  N -->|No| A["Answer: supported result and unresolved conditions"]
-  N -->|Yes| B["Answer plus recommended additional work"]
-  A --> D["Host displays the answer. When the Stop notice message's state is notice,<br/>the Core Stop script returns the notice text and the host shows it. The host stops"]
+  R["The response model performs authorized work and assesses the results"] --> C["For registered work, the model updates follow-up if its decision changed"]
+  C --> N{"Can a necessary follow-up proceed now?"}
+  N -->|No| A["Report the supported result and unresolved conditions"]
+  N -->|Yes| B["Also recommend the action, explain why and identify the information needed next"]
+  A --> D["Host displays the answer and handles any Stop notice separately"]
   B --> D
 ```
 
@@ -188,7 +247,7 @@ flowchart LR
   D --> M["Response model: compare and judge"]
 ```
 
-Healthy hooks supply current receipts and changed decision-relevant conditions. The common contract and owning skills supply procedures; hooks do not repeat their bodies. Review preparation and recording return references rather than echoing the submitted answer. The complete answer remains available for an explicit later comparison.
+Healthy hooks supply current receipts and changed conditions that affect a decision. The common contract and owning skills supply procedures. A reviewer who already has the complete reply can request its original selection and reviews without requesting the text again.
 
 The host independently retains conversation history and builds model requests. Selecting a concise Ghost-ALICE handoff does not remove earlier native messages. Prompt caching, compaction and lower token counts do not by themselves demonstrate that obsolete source bodies have been excluded. Usage observations and native display checks establish only what their original records show.
 
@@ -212,14 +271,28 @@ flowchart LR
   O["Original locations"] -->|Explicit retrieval| M
 ```
 
+When resuming work, the response model uses the instructions already in context. If it needs missing wording, it [requests an input or a passage in the same session](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#routing-input-and-selective-lookup). It can request several passages together. Core returns each requested input once in receipt order, marks gaps and identifies where each passage belongs. The model places corrections before or after the instructions it already has, checks the relevant work record or observation and decides how to proceed.
+
 ## Evidence and native delivery
 
-The model makes two distinct judgments: each claim against original evidence, and the complete answer against the human user's objective and constraints. Core code authenticates ownership, input bindings and source integrity; IDs and hashes do not determine semantic truth. The host displays the model's answer. Core code's Stop script compares the answer with the recorded review; it does not generate missing judgments or schedule another task.
+The [delivery and review diagrams](docs/reference/reply-review.md) show how Core links the text supplied by the host to an input and how an authorized reviewer retrieves that reply by key.
 
-The [verification procedure](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/SKILL.md) owns evidence selection and completion claims. Its [response review procedure](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md#prepare-and-record-the-response-review) owns the recording handoff. Other documents refer to that procedure rather than duplicating its commands.
+The model identifies [what the user or the project instructions require it to record](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/SKILL.md). Suppose 12 tests passed and two did not run. If the user requests a report and a chat summary, the model records the results and evidence in the report and states both counts once in chat. The model checks its summary against the results. Stop cannot tell if that summary wrongly says all 14 passed.
+
+[Before delivery](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md), the response model checks its claims against original evidence and its complete answer against the user's objective and constraints. If the user requires approval before display, the model first checks whether the host can hold the text and send exactly what the reviewer approves. If it cannot, the model withholds that text and explains the limitation. A later review cannot establish prior approval.
+
+After delivery, an authorized reviewer follows the [response review procedure](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md#prepare-and-record-the-response-review) in a separate review session or a later invocation. It uses `reply_key` to request the actual reply, the response model's recorded interpretation (`intent_at_delivery`), the work selection at delivery and that reply's recorded judgments. The ledger reader uses the original registration sequence even after another selection. The reviewer checks for rejection, conflicting judgments and damaged records. It leaves the review unresolved if judgments conflict, records are damaged or it cannot confirm the full reply, input, selection and criterion revisions. A judgment on identical wording under another key cannot settle the review.
+
+The reviewer identifies claims by their indices in a report block or by character ranges in prose. It compares each claim with the original sources and judges the whole reply against the original objective, constraints and criterion revisions. Core checks ownership, references and sources for new supporting judgments. It records `claims` and `response` against the reply without copying its body into the candidate or judgments. A `reviewed` receipt means the reviewer supported the claims and the reply. It does not establish that every work criterion passed.
 
 Supported results retain their original evidence, verification times and correction links. A changed relevant target or criterion, a contrary observation, a recheck that the human user explicitly requested or a materially broader claim reopens only the affected evidence. A recording or delivery defect does not justify replaying unchanged business work. The response model may deliver an accurate partial answer as its answer while required work remains incomplete. The wiki page [Focus and Recovery](https://github.com/AidALL/ghost-alice/wiki/Focus-and-Recovery) describes unresolved conditions and the model's next judgment.
 
 ## Necessary-work declaration
 
-The response model declares current necessary unprocessed work, its reason and the next needed information in the route that Core code stores. Core code authenticates the selected criteria, the current input that Core code recorded, declared boundary and original-source references without copying their bodies. When originals change, Core code holds only the dependent items of the remaining work that the response model declared while preserving work and proof. Core code records this declaration and schedules none of the work it names; only a later prompt that the host delivers under the user role starts that work. Core code's Stop script writes the declared rows into the Stop notice message; the host shows them in the notice text, and anyone can read them in `stop-notice.json`.
+The model registers its selection for the input it is answering. It declares known follow-up or an explicit empty list if no later action is necessary. Only when no follow-up is known and a specific pending result determines whether any is needed does the model [submit `undecided`](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#the-response-models-declared-remaining-work). Core records the new selection without a declaration. If the turn ends here, Stop cannot attribute the preceding selection's follow-up to this one.
+
+For example, if the user requests a report next time and a second check only on failure, the model lists the report immediately. If the check fails, the model updates the list to include both actions. When the user later requests a review of a delivered reply, the reviewer uses the verified selection saved with that reply, even if it had no follow-up declaration. Recording the review leaves that selection and its declaration unchanged.
+
+The registration receipt supplies the ledger revision for an update. Core rejects replacement without the expected revision or after an intervening model decision. Intake alone leaves that revision usable. After a conflict the model consults the changed record and reconsiders the affected decision.
+
+Core checks the input, selected criteria, boundary and source references when the response model registers the route. Stop and the route reader return the recorded declaration without opening cited files. If the model needs a cited source to resume one item, it supplies the answered input ID, registration sequence and item index to [check that item](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#apis-and-cli). Core rejects a changed selection before opening any sources. A source problem affects only the work that depends on it. The model checks its authority to act separately.

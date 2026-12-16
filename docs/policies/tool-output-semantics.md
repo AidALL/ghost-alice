@@ -2,6 +2,8 @@
 
 [🇺🇸 English](./tool-output-semantics.md) | [🇰🇷 한국어](../ko/policies/tool-output-semantics.md)
 
+[Documentation](../README.md)
+
 Tool results distinguish an observation, an authenticated review, and an executed action. Human labels help readers; the documented machine fields govern consumers. Compatibility labels do not replace those fields.
 
 ## Host and hook responsibilities
@@ -14,16 +16,29 @@ Counts retain their declared unit. A unique finding count differs from physical 
 
 ## Review, output and continuation
 
-[Evidence and native delivery](../../architecture.md#evidence-and-native-delivery) describes the model's two judgments and Core's authentication. A review receipt returns status and references; it does not repeat the answer body. An unfavorable review or missing prerequisite remains unresolved under the [review procedure](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md).
+An authorized reviewer identifies the [stored reply](../reference/reply-review.md) by `reply_key`. Core returns the status of one review when recording it. On lookup, Core combines the judgments recorded for that key.
+
+| Status | What the recorded judgments establish |
+| --- | --- |
+| `unreviewed` | No judgment is recorded. |
+| `conflict` | Reviewers both supported and rejected the same claim or the same whole reply. |
+| `unsupported` | At least one judgment rejects a claim or the reply, with no conflict. |
+| `unavailable` | A reviewer could not decide at least one item and there is no conflict or rejection. |
+| `reviewed` | The reviewer supported the claims and the whole reply. |
 
 ```mermaid
-flowchart LR
-  M["Response model: claims and whole-answer judgments"] --> C["Core: authenticate bindings"]
-  C -->|Status and references| M
-  M --> H["Native host: display answer"]
-  H -->|Stop event| S["Core Stop script"]
+flowchart TD
+  M["Response model"] -->|Submits one answer| H["Host displays the answer"]
+  H -->|Text supplied at Stop| S["Core checks the input link and report format"]
+  S -->|Stores text and confirmed links| L["Ledger"]
+  R["Authorized reviewer"] -->|Requests a reply by reply_key| C["Core review API"]
+  C -->|Requests the reply, original selection and judgments| L
+  L -->|Records for that key| C
+  C -->|Returns review material and status| R
+  R -->|Submits claim and whole-reply judgments| C
+  C -->|Checks links and source references, then stores judgments| L
 ```
 
-Authentication, recording and the judgment of a criterion are separate results.
+A review can support an accurate report of a failed test. The failure still leaves the corresponding criterion unresolved.
 
-[Hook calls](../../architecture.md#hook-calls) describes native Stop. The Stop notice does not establish answer visibility or create missing judgments. See the [session gate owner map](session-gate-matrix.md) for responsibilities.
+[Hook calls](../../architecture.md#hook-calls) describes native Stop. A notice reports route or format problems, unresolved criteria and declared follow-up. The reviewer looks up judgments by `reply_key`. A Stop observation alone cannot establish that the host displayed the answer. See the [session gate owner map](session-gate-matrix.md) for responsibilities.

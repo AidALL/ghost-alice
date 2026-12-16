@@ -2,6 +2,8 @@
 
 [🇺🇸 English](./installer-platform-compatibility-matrix.md) | [🇰🇷 한국어](../ko/policies/installer-platform-compatibility-matrix.md)
 
+[Documentation](../README.md)
+
 This document is the compatibility test contract for the Ghost-ALICE installer. Each row states a required behavior and names the test or validation that verifies it. The [Core architecture](../../architecture.md) describes the responsibilities and return paths.
 
 ## Contents
@@ -67,7 +69,7 @@ The installer registers session-intent-analyzer as the sole Core code input inta
 
 ### completion-reminder
 
-[Hook calls](../../architecture.md#hook-calls) describes Core code's Stop script, and [Evidence and native delivery](../../architecture.md#evidence-and-native-delivery) describes the two judgments that Core authenticates.
+[Hook calls](../../architecture.md#hook-calls) describes Core code's Stop script, and [Evidence and native delivery](../../architecture.md#evidence-and-native-delivery) describes the checks before delivery. The [reply review guide](../reference/reply-review.md) explains who can record judgments after delivery.
 
 The hook runner removes the block, stop and permission-decision controls from the JSON output of every hook it runs and reports block, stop, deny and ask requests in `systemMessage`; it turns a hook's exit code 2 into a non-blocking exit code 1, and the hook log keeps the original code. [Verification-before-completion](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/SKILL.md) owns claim scope and control formats. Its [review reference](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/verification-before-completion/references/response-review.md) owns recording recovery and delivery; [tool output semantics](tool-output-semantics.md#review-output-and-continuation) names returned states. Installer tests check the registered hook payloads and platform mappings, not the truth of model judgments.
 

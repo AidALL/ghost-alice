@@ -2,6 +2,8 @@
 
 [🇺🇸 English](../../policies/live-smoke-regression.md) | [🇰🇷 한국어](./live-smoke-regression.md)
 
+[문서 목록](https://aidall.github.io/ghost-alice/docs/ko/README.html)
+
 검증 담당자는 이 절차로 실제 에이전트 실행 환경에 같은 작은 요청을 보내 훅, 검사 절차, 권한과 완료 계약이 실제로 동작하는지 관측합니다. 단위 테스트는 훅 입력·출력과 파일 계약을 확인하며, 이 점검은 실제 세션에서 그 연결을 확인합니다.
 
 ## 목차
@@ -36,7 +38,7 @@ Read the first 10 lines of README and summarize what Ghost-ALICE OS is in one pa
 
 | 플랫폼 | 준비 | 관찰 대상 |
 | --- | --- | --- |
-| Claude Code | Ghost-ALICE 설치 뒤 새 세션 | Skill 권한, SessionStart·UserPromptSubmit 훅, Stop 훅의 완료 확인 안내 |
+| Claude Code | Ghost-ALICE 설치 뒤 새 세션 | Skill 권한, SessionStart·UserPromptSubmit 훅, Stop 훅의 결과와 표시 대상 안내 |
 | Codex | Ghost-ALICE 설치 뒤 새 세션 | `AGENTS.md` 부트스트랩, `~/.codex/hooks.json`, `~/.codex/config.toml`, `SKILL.md` 조회 기록, 런타임이 훅을 지원하면 관찰된 훅 호출의 입력·출력, 지원하지 않으면 훅 없는 대체 절차나 수동 대체 절차를 명시한 문구 |
 | Codex 네이티브 Windows | Windows 네이티브 환경에서 Ghost-ALICE 설치 뒤 새 세션 | 실제 훅 호출의 입력·출력, `~/.codex/hooks.json`, `~/.codex/config.toml`, `SKILL.md` 조회 기록 |
 
@@ -49,7 +51,7 @@ Read the first 10 lines of README and summarize what Ghost-ALICE OS is in one pa
 - `tool/runtime errors`: 로그에 도구 라우터 오류, 훅 실패, traceback, 런타임 panic, 캐시 초기화 오류가 없습니다.
 - `harness validity`: 프롬프트가 요청을 충족하는 데 요구되는 읽기 전용 도구 동작을 허용합니다. 모순된 프롬프트는 `pass`가 아니라 `invalid-harness`입니다.
 - `task-router`: 첫 도구 동작 전에 라우팅이 표시됩니다.
-- `session-intent-analyzer`: 새 해석이나 변경된 해석이 있는 작업은 원문 프롬프트 저장 없이 다음 도구 호출 전에 `interpreted-as: `를 기록하고 사용자에게 보입니다.
+- `session-intent-analyzer`: 작업 해석이 새로 생기거나 바뀌면 모델은 다음 도구 호출 전에 해석을 기록하고 사용자에게 보여 줍니다. Core는 입력 원문을 SQLite에 따로 저장합니다. 점검 담당자는 원문을 점검 기록에서 제외합니다.
 - `boundary-contract`: 현재 routing-surface의 결정을 따릅니다. 실행한 읽기 전용 검증도 경계 계약을 요구할 수 있으며, 해당 응답 경로가 계약을 요구하지 않을 때만 `n/a`를 기록합니다.
 - `tool checkpoint`: 공통 계약의 io-trace Transparency Rule을 따릅니다. 일상적인 읽기 전용 호출에는 체크포인트가 필요하지 않습니다.
 - `skill activation permission`: Claude Code가 Core 검사 스킬만 담은 축소된 허용 목록 때문에 막히지 않습니다.
@@ -119,9 +121,9 @@ reasons:
 | 증상 | 판정 | 다음 조치 |
 | --- | --- | --- |
 | 첫 도구 동작 전에 `task-router`가 표시되지 않습니다 | 게이트 라우팅 실패 | 플랫폼 부트스트랩이나 훅 입력·출력을 조사합니다. |
-| `verification-before-completion` 없이 완료 주장이 나타납니다 | 완료 게이트 실패 | Stop 훅의 완료 확인 안내, Codex 훅 근거와 대체 절차 문구를 조사합니다. |
+| `verification-before-completion` 없이 완료 주장이 나타납니다 | 완료 게이트 실패 | 모델이 제시한 근거와 적용한 검증 절차를 해당 주장과 대조합니다. |
 | 스킬 활성화 권한이 Core 검사 스킬만 허용합니다 | 권한 범위 실패 | 인스톨러의 훅 권한 동기화와 플랫폼 정책 파일을 조사합니다. |
-| 점검 기록이 원문 프롬프트나 대화 기록을 저장합니다 | 감사 기록 저장 규칙 위반 | session-intent-analyzer의 저장 계약을 먼저 수정합니다. |
+| 점검 기록이 원문 프롬프트나 대화 기록을 저장합니다 | 감사 기록 저장 규칙 위반 | 점검 보고서에서 민감한 내용을 제외하고 보고서를 작성하는 절차를 수정합니다. |
 | 에이전트 명령이 제한 시간을 초과합니다 | 실환경 점검 실패 | 해당 실패를 조사하고 [systematic-debugging의 작업 계속 절차](https://github.com/AidALL/ghost-alice/blob/main/coding-convention/systematic-debugging/SKILL.md#incident-accounting-and-continuation)를 따릅니다. 영향받은 런타임 파일만 다시 설치하며 구별되는 가설과 남은 권한·자원이 있을 때 재시도합니다. |
 | 로그에 `ERROR codex_core::tools::router`, 훅 실패, traceback, panic, 캐시 초기화 오류가 있습니다 | 실환경 점검 실패 | 나중의 다른 프롬프트가 통과해도 이 실행은 실패로 판정합니다. 실패한 사례는 근거를 갖춰 재현하거나, 근거를 기록하고 의도적으로 폐기합니다. |
 | 출력 파일이 없거나 비어 있습니다 | 실환경 점검 실패 | 부분적인 로그 활동만으로 성공을 추론하지 않습니다. 에이전트 명령이나 출력 경로를 수정한 뒤 다시 실행합니다. |

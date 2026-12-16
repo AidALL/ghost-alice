@@ -58,10 +58,10 @@
         <div class="hero-logo-lockup"><img src="imgs/Ghost-ALICE_logo.png" alt="Ghost-ALICE OS" width="1254" height="1254" fetchpriority="high"></div>
         <div class="intro">
           <h1 id="hero-heading">AI checks its work<br><em>before it replies</em></h1>
-          <p class="lead">With Ghost-ALICE installed, the AI explains how it understood your request, checks the result against it and fixes omissions. It tells you what it couldn’t verify. Ghost-ALICE logs file paths and commands on your computer.</p>
+          <p class="lead">The AI checks the result against your goal, corrects omissions and tells you what it couldn’t verify. Ghost-ALICE logs file paths and commands on your computer. It also saves the text of prompts and replies it receives from the app. The saved prompts and replies remain after you <a href="./docs/getting-started/uninstall.html">uninstall Ghost-ALICE</a>.</p>
           <a class="jump" href="#get-started">Install or update <span aria-hidden="true">↓</span></a>
           <div class="support">
-            <div id="support-label">Current support <a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.6.4">Core 0.6.4</a></div>
+            <div id="support-label">Published release <a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.6.4">Core 0.6.4</a></div>
             <table aria-labelledby="support-label">
               <tr><th scope="row">Generative backend</th><th scope="col">Claude</th><th scope="col">GPT</th></tr>
               <tr><th scope="row">Host app</th><td>Claude Code</td><td>Codex</td></tr>
@@ -97,7 +97,7 @@
       <div class="wrap install">
         <div class="instruction">
           <h2 id="install-heading">Installation and updates</h2>
-          <p>Open the app once to finish setup. Save your work, then copy the command for your system, paste it into a new terminal and press Enter.</p>
+          <p>Open the app once to finish setup and save your work. Run the command in a new terminal to install from <code>main</code> on GitHub.</p>
         </div>
         <div class="platform">
           <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
@@ -108,7 +108,7 @@
           <details><summary>Show command</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
         </div>
         <div class="notes">
-          <p>If asked to close apps, enter <code>y</code> only if you agree. Reopen the apps after installation. <a href="https://git-scm.com/downloads">Git required</a> · <a href="https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows">Windows requires PowerShell 7.6+</a></p>
+          <p>Check the listed programs and exit method before entering <code>y</code>. See <a href="./docs/getting-started/installation.html#close-programs-before-installation">how the installer closes programs</a>. Reopen the apps after installation. <a href="https://git-scm.com/downloads">Git required</a> · <a href="https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows">Windows requires PowerShell 7.6+</a></p>
           <p><a href="./docs/getting-started/installation.html#if-installation-stops">If installation stops</a> · <a href="./docs/getting-started/installation.html#update">Update guide</a></p>
         </div>
       </div>
@@ -116,7 +116,7 @@
     <section class="wrap block" id="features" aria-labelledby="features-heading">
       <h2 id="features-heading">How the AI reviews its work</h2>
       <ol class="steps">
-        <li><h3>Request and scope</h3><p>The AI states the goal, limits and completion criteria for the task. When a choice would change its next action, it asks you first.</p><a href="https://github.com/AidALL/ghost-alice/wiki/Design-Principles">Design principles <span aria-hidden="true">↗</span></a></li>
+        <li><h3>Request and scope</h3><p>For tasks that use tools, the AI shows its interpretation of your goal and constraints when it forms or revises it. If you correct it, the AI stops actions that conflict with your correction.</p><a href="https://github.com/AidALL/ghost-alice/wiki/Design-Principles">Design principles <span aria-hidden="true">↗</span></a></li>
         <li><h3>Files and commands</h3><p>Ghost-ALICE records file paths and commands from tool calls reported by the app.</p><a href="https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#io-trace-transparency-rule">How tool calls are recorded <span aria-hidden="true">↗</span></a></li>
         <li><h3>Checks and corrections</h3><p>The AI checks each requirement against source material or test results. If it missed something, it corrects what it can within the agreed scope and checks again.</p><a href="https://github.com/AidALL/ghost-alice/wiki/Verification-and-Evidence">Verification and evidence <span aria-hidden="true">↗</span></a></li>
       </ol>
@@ -125,8 +125,9 @@
       <h2 id="how-heading">How it works</h2>
       <div class="explanation">
         <p>On first installation, the installer looks for the settings folder of each supported app and adds instructions, skills and hooks to the apps it finds. The AI follows the instructions. Hooks record the activity the app reports, and Core keeps the session records in a local database.</p>
-        <p>Ghost-ALICE helps you review actions. It cannot block a command or stop the AI from answering.</p>
-        <a href="./architecture.html">Core architecture</a> · <a href="https://github.com/AidALL/ghost-alice/blob/main/boundary-contract/SKILL.md">Task boundaries</a> · <a href="https://github.com/AidALL/ghost-alice/wiki/Design-Principles#structure-boundaries">Limits</a>
+        <p>The app controls tool permissions and displays the answer. A Ghost-ALICE Stop notice cannot change the answer or start another task.</p>
+        <p><strong>Reply delivery</strong> · The AI submits the answer once. The app displays it. Core stores the answer the app sends at Stop and links the input and work selection it can confirm. When needed, an authorized reviewer retrieves the answer by key.</p>
+        <a href="./docs/reference/reply-review.html">Reply delivery and review</a> · <a href="./architecture.html">Core architecture</a> · <a href="https://github.com/AidALL/ghost-alice/blob/main/boundary-contract/SKILL.md">Task boundaries</a> · <a href="https://github.com/AidALL/ghost-alice/wiki/Design-Principles#structure-boundaries">Limits</a>
       </div>
     </section>
     <section class="wrap block" id="routes" aria-labelledby="docs-heading">

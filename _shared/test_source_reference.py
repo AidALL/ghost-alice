@@ -92,11 +92,9 @@ class SourcePrefixReferenceTest(unittest.TestCase):
             path.write_bytes(raw)
             reference = source_reference.reference_source_prefix(
                 str(path), len(raw), 'sha256:' + hashlib.sha256(raw).hexdigest())
-            identity = path.stat()
             with path.open('ab') as stream:
                 stream.write(b'later appended bytes\n')
-            self.assertEqual(source_reference.source_bytes(reference,
-                identity=dict(device=identity.st_dev, inode=identity.st_ino)), raw)
+            self.assertEqual(source_reference.source_bytes(reference), raw)
             self.assertEqual(source_reference.source_text(reference), raw.decode('utf-8', errors='replace'))
             self.assertIsNone(source_reference.verify_source(reference))
 
@@ -140,19 +138,7 @@ class SourcePrefixReferenceTest(unittest.TestCase):
                     with self.assertRaises(source_reference.SourceReferenceError):
                         reader(fixed)
 
-    def test_identity_checks_both_device_and_inode(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'original.txt'
-            path.write_bytes(b'original bytes')
-            reference = source_reference.reference_source(str(path))
-            stat = path.stat()
-            expected = dict(device=stat.st_dev, inode=stat.st_ino)
-            for key in ('device', 'inode'):
-                with self.subTest(key=key):
-                    with self.assertRaises(source_reference.SourceReferenceError):
-                        source_reference.source_bytes(reference, identity=dict(expected, **{key: expected[key] + 1}))
-
-    def test_replacement_with_equal_bytes_only_passes_without_identity(self):
+    def test_replacement_with_equal_bytes_passes(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'original.txt'
             path.write_bytes(b'original bytes')
@@ -163,9 +149,6 @@ class SourcePrefixReferenceTest(unittest.TestCase):
             self.assertNotEqual(original_stat.st_ino, replacement.stat().st_ino)
             replacement.replace(path)
             self.assertEqual(source_reference.source_bytes(reference), b'original bytes')
-            with self.assertRaises(source_reference.SourceReferenceError):
-                source_reference.source_bytes(reference,
-                    identity=dict(device=original_stat.st_dev, inode=original_stat.st_ino))
 
     def test_public_validator_rejects_invalid_shape_or_binding(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -218,10 +201,6 @@ class RelocatedFileReferenceTest(unittest.TestCase):
                         reader(self.reference, storage_root=self.current)
         appendable = source_reference.reference_source(str(self.original), appendable=True)
         self.assertEqual(source_reference.source_bytes(appendable, storage_root=self.current), b'original proof\n')
-        original_stat = self.original.stat()
-        with self.assertRaises(source_reference.SourceReferenceError):
-            source_reference.source_bytes(appendable, storage_root=self.current,
-                identity=dict(device=original_stat.st_dev, inode=original_stat.st_ino))
 
     def test_original_locator_through_surviving_ancestor_alias_reads_moved_file(self):
         alias = self.home / 'alias'

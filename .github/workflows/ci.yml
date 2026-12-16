@@ -57,7 +57,12 @@ jobs:
       - name: Upgrade and retry through install.cmd and check preserved links
         env:
           PYTHONPATH: "_shared;session-intent-analyzer/scripts"
-        run: python -m unittest -v scripts.tests.test_installer_version_handoff.DirectoryLinkUpgradeTests _shared.test_install_transaction_publish.DirectoryLinkCleanupTests scripts.tests.test_uninstall_cleanup.UninstallCleanupTest.test_apply_removes_manifest_junction_without_removing_source_on_windows
+        run: >-
+          python -m unittest -v
+          scripts.tests.test_installer_version_handoff.DirectoryLinkUpgradeTests
+          _shared.test_install_transaction_publish.DirectoryLinkCleanupTests
+          scripts.tests.test_uninstall_cleanup.UninstallCleanupTest.test_apply_removes_manifest_junction_without_removing_source_on_windows
+          test_sqlite_authority.SQLiteAuthorityTests.test_move_rejects_a_directory_reparse_point_before_descent
 
   context-gateway:
     name: Context gateway (Python 3.14 / zstd)

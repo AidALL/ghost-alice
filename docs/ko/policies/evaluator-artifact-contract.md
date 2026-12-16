@@ -2,6 +2,8 @@
 
 [🇺🇸 English](../../policies/evaluator-artifact-contract.md) | [🇰🇷 한국어](./evaluator-artifact-contract.md)
 
+[문서 목록](https://aidall.github.io/ghost-alice/docs/ko/README.html)
+
 이 산출물 계약은 adversarial-verification이 level-3-high-stakes로 검토한 주장, 외부 에이전트 거버넌스 논리 도입, RAG·평가 도구를 통한 개선 후보에 적용됩니다. 이 계약은 승격 가능한 근거와 거부된 후보를 모두 보존하도록 요구합니다.
 
 ## 목차
@@ -34,7 +36,7 @@
 
 ## 승격 규칙
 
-응답 모델은 옛 `accepted` 필드를 `verifier_accepted`로, `accepted_candidates`를 `verifier_accepted_candidates`로 읽습니다. 옛 필드와 새 필드의 값이 같으면 하나의 판정으로 읽습니다. 값이 다르면 응답 모델은 그 판정을 미해결로 남기고, 그 판정에 의존하는 설치 파일 변경을 수행하지 않습니다. 두 필드는 인간 사용자의 허가를 기록하지 않습니다. 응답 모델은 결과를 읽을 때 원본 파일을 보존합니다.
+응답 모델은 `accepted`를 `verifier_accepted`로, `accepted_candidates`를 `verifier_accepted_candidates`로 읽습니다. 같은 뜻의 두 필드에 같은 값이 있으면 하나의 판정으로 읽습니다. 값이 다르면 응답 모델은 그 판정을 미해결로 남기고, 그 판정에 의존하는 설치 파일 변경을 수행하지 않습니다. 두 필드는 인간 사용자의 허가를 기록하지 않습니다. 응답 모델은 결과를 읽을 때 원본 파일을 보존합니다.
 
 - 읽기 전용 평가 중에는 평가를 실행하는 응답 모델도, 그 응답 모델이 실행하는 평가 도구나 위임 에이전트도 설치 파일을 변경하지 않습니다.
 - 인간 사용자, 또는 인간 사용자가 결정한 승격을 수행하는 응답 모델이나 위임 에이전트는 `verifier-result.json`의 `verifier_accepted: true` 판정 없이 `candidate-playbook.md`를 승격하지 않습니다.

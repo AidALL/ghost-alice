@@ -2,6 +2,8 @@
 
 [🇺🇸 English](../../getting-started/troubleshooting.md) | [🇰🇷 한국어](./troubleshooting.md)
 
+[문서 목록](../README.md)
+
 이 문서는 사용자가 Ghost-ALICE 설치·업데이트 중 저장소의 최신 문서를 가져오지 못할 때 따르는 복구 절차입니다. GitHub 위키의 홈 페이지가 이 온라인 안내로 연결하므로 로컬 저장소를 갱신하지 않고 조회하실 수 있습니다.
 
 - 위키: [GitHub 위키 홈](https://github.com/AidALL/ghost-alice/wiki/홈)
@@ -20,7 +22,7 @@
 - [스킬 백업 뒤 설치 중단](#스킬-백업-뒤-설치-중단)
 - [Git 훅 등록 실패](#git-훅-등록-실패)
 - [네이티브 훅 신뢰와 재로드](#네이티브-훅-신뢰와-재로드)
-- [입력 경고와 doctor 목록](#입력-경고와-doctor-목록)
+- [입력 기록과 진단](#입력-기록과-진단)
 
 ## Git 업데이트 복구
 
@@ -164,7 +166,7 @@ git diff --staged > ghost-alice-local-staged.diff
 
 인스톨러가 `jailbreak-detector` 같은 이전 스킬을 옮긴 뒤 멈추면 화면에 표시된 상세 로그에서 `retired-incomplete`가 적힌 줄을 찾아 주세요. 호스트와 원래 경로(`path`)를 확인하고, 이유(`reason`)와 오류 내용(`errors`)이 있으면 함께 읽어 주세요. 폴더 이동 뒤 설치 기록을 쓰지 못했다면 스킬은 이미 백업 폴더에 있고 호스트의 설치 목록에는 이름이 남아 있을 수 있습니다.
 
-- 로그에 `install.lock`을 보유한 프로세스와 그 직계 자식만 기록을 쓸 수 있다고 나오면 이전 인스톨러가 종료될 때까지 기다려 주세요. 잠금 파일, 백업과 `work.json`은 그대로 두세요. [v0.6.2](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.2) 이상으로 다시 실행하면 인스톨러가 제공이 끝난 스킬의 정리를 이어갑니다. v0.6.1 보관본에 `--local-source`를 붙이면 그 보관본의 옛 인스톨러가 다시 실행됩니다.
+- 로그에 `install.lock`을 보유한 프로세스와 그 직계 자식만 기록을 쓸 수 있다고 나오면 이전 인스톨러가 종료될 때까지 기다려 주세요. 잠금 파일, 백업과 `work.json`은 그대로 두세요. 제공이 끝난 스킬의 정리를 마치려면 [v0.6.2](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.2) 이상의 인스톨러를 실행해 주세요. `--local-source`를 사용한다면 선택한 폴더의 인스톨러 버전을 확인해 주세요.
 - 설치 원본이 등록돼 있고 요청한 호스트마다 현재도 제공하는 Core 스킬이 하나 이상 있으면 [업데이트](./installation.md#업데이트) 명령으로 호스트별 선택을 유지할 수 있습니다. 자동 설치를 다시 하려면 저장소 폴더에서 `bash install.sh`를, Windows PowerShell에서는 `.\install.cmd`를 실행해 주세요. 스킬 이름을 생략하면 기본 Core 스킬 전체를 설치합니다. 이전에 호스트나 스킬을 지정했다면 제공이 끝난 스킬을 빼고 다시 지정하세요.
 - `retirement-content-changed` 또는 `retirement-path-collision`이 나오면 두 경로를 그대로 두세요. 재실행하기 전에 로그에 나온 원래 경로와 백업 경로를 실제 파일과 대조해 주세요. 기록한 내용과 파일이 다르거나 두 경로에 모두 파일이 있으면 인스톨러가 다시 멈춥니다.
 
@@ -178,7 +180,7 @@ git diff --staged > ghost-alice-local-staged.diff
 
 ## 네이티브 훅 신뢰와 재로드
 
-설치 상태, Codex의 훅 신뢰 상태, 실행 중인 호스트의 적용 여부를 따로 확인합니다. Windows에서 Codex는 `hooks.state`에 기록된 Windows 경로로 훅을 찾습니다. 이전 인스톨러는 경로에 슬래시(`/`)를 사용해 해시가 일치해도 `untrusted`로 표시될 수 있습니다. `modified`는 저장된 해시가 현재 훅과 일치하지 않는다는 뜻입니다.
+설치 상태, Codex의 훅 신뢰 상태, 실행 중인 호스트의 적용 여부를 따로 확인합니다. Windows에서 Codex는 `hooks.state`에 기록된 Windows 경로로 훅을 찾습니다. 저장된 경로에 슬래시(`/`)가 있으면 해시가 일치해도 Codex가 해당 훅을 `untrusted`로 표시할 수 있습니다. `modified`는 저장된 해시가 현재 훅과 일치하지 않는다는 뜻입니다.
 
 1. 로컬 설정을 백업하고 Core 인스톨러를 실행합니다. 인스톨러는 이전 경로 키를 옮기고 훅의 비활성화 설정을 유지합니다. 관리 대상 명령을 교체할 때는 저장된 `trusted_hash`가 이전 명령의 해시와 일치하는 경우에만 갱신합니다. 다시 로드한 뒤에도 Codex가 신뢰 여부를 물으면 명령을 확인한 후 결정합니다. 이전 등록이 여러 개여서 설정을 하나로 정할 수 없으면 새 훅은 비활성화됩니다. Codex에서 명령을 확인한 뒤 필요한 훅만 켭니다.
 2. 호스트의 재로드 기능을 사용합니다. 실행 중인 호스트가 이전 명령이나 신뢰 항목을 계속 사용하면 앱을 완전히 종료한 뒤 다시 엽니다. 새 대화를 만드는 것만으로 재로드가 입증되지는 않습니다.
@@ -186,14 +188,12 @@ git diff --staged > ghost-alice-local-staged.diff
 
 Ghost-ALICE 훅과 감사 기록을 켜 둡니다. 훅 등록이 누락됐다면 1단계를 다시 진행합니다. 이미 마친 업무 검증은 [근거 재사용 규칙](../../../architecture_ko.md#근거와-네이티브-표시)에 따라 재사용합니다.
 
-## 입력 경고와 doctor 목록
+## 입력 기록과 진단
 
-Claude Code에 ``Ghost-ALICE intake: records that need an input that Core code matched to the host's transcript row (the response model's `interpreted-as` record, the response route and the completion records) are paused in this session because <reason> (<cause>). They resume at your next input in this session. Later waits with this cause are only recorded; `bash install.sh --doctor` lists them.``가 표시될 수 있습니다. Core 코드가 이 세션의 최근 프롬프트를 호스트가 사람 입력 표지를 기록한 대화 기록 행과 대조하지 못했다는 뜻입니다. 예를 들어 다른 세션이 보낸 메시지이거나 대화 기록에서 행을 찾지 못한 프롬프트입니다. 세션은 호스트가 대화 기록 행에 사람 입력 표지를 기록한 다음 입력을 기다립니다. 인간 사용자의 지시가 허가한 작업은 계속되지만, 그때까지 Core 코드는 응답 모델이 작성한 입력 해석·작업 선택 기록·완료를 저장하지 않습니다. 경고는 같은 세션·같은 원인으로 한 번 표시되며, 같은 원인의 이후 대기는 기록만 됩니다. [표시 프로필](./installation.md#에이전트-표시-프로필)에 따라 훅의 빈 결과가 일반 텍스트 줄로 변경될 수 있습니다. 그 훅은 경고를 전달하지 못하므로, 경고는 다음 PreToolUse 또는 Stop에 표시됩니다.
+Claude Code와 Codex의 입력 훅은 비어 있지 않은 프롬프트를 수신할 때 기록합니다. Claude Code에서 대화 기록 행을 아직 찾지 못해도 이미 접수한 입력의 ID는 유효합니다. 원문이 같다는 이유로 다른 행에 연결하지 않습니다.
 
-1. 그 세션에서 평소처럼 다음 입력을 보내 주세요. Core 코드가 프롬프트의 다이제스트와 문자 수를 호스트가 사람 입력 표지를 기록한 대화 기록 행과 대조하면, 그 입력을 현재 입력으로 기록하고 의존 기록 작성을 다시 시작합니다.
-2. `bash install.sh --doctor`(Windows: `.\install.cmd --doctor`)를 실행해 주세요. `native-intake-waits`는 아직 기다리는 세션과 그 원인을 보이고, `native-intake-failures`는 Core의 입력 판정이 실패한 세션과 그 예외 종류·횟수·마지막 시각을 보입니다. 훅은 각 실패 뒤에도 계속되었습니다.
-3. 직접 입력을 보낸 뒤에도 세션이 계속 기다리거나 `native-intake-failures`가 계속 늘면, 그 doctor 줄을 관리자에게 전달해 주세요. 원장은 직접 수정하지 마세요.
+설치 폴더에서 `bash install.sh --doctor` 또는 Windows의 `.\install.cmd --doctor`를 실행하세요. `native-intake-failures`는 Claude Code의 대화 기록 행을 연결하다가 발생한 예외의 종류, 횟수와 마지막 시각을 세션별로 보여 줍니다. 같은 오류가 늘어나면 민감한 내용을 가리고 해당 진단 항목을 관리자에게 전달하세요. 원장은 직접 수정하지 마세요.
 
-Doctor는 `hook-failures` 항목에서 최근 14일 동안 호스트 폴더의 훅 로그에 기록된 실패를 조회합니다. 집계 대상은 원장 대신 훅 로그에 기록된 입력 접수 실패, 자식 프로세스 시작 실패, Stop 공지 준비 실패, Stop 공지 파일 저장 실패입니다. 같은 로그 행에 실패 필드가 여러 개 있어도 호출 건수는 중복 합산하지 않습니다. Doctor는 실패 시각이 최근인 세션을 최대 다섯 개 표시하며 세션별 건수와 마지막 실패 내용을 보고합니다. 원장에 기록된 입력 접수 실패 집계와 응답 모델의 작업에 관한 Stop 판정은 이 건수에 합산하지 않습니다.
+Doctor는 `hook-failures` 항목에서 최근 14일 동안 호스트 폴더의 훅 로그에 기록된 실패를 조회합니다. 집계 대상은 원장 대신 훅 로그에 기록된 입력 접수 실패, 자식 프로세스 시작 실패, Stop 공지 준비 실패, 이전 훅이 보고한 Stop 안내 파일 저장 실패입니다. 같은 로그 행에 실패 필드가 여러 개 있어도 호출 건수는 중복 합산하지 않습니다. Doctor는 실패 시각이 최근인 세션을 최대 다섯 개 표시하며 세션별 건수와 마지막 실패 내용을 보고합니다. 원장에 기록된 입력 접수 실패 집계와 응답 모델의 작업에 관한 Stop 판정은 이 건수에 합산하지 않습니다.
 
 Doctor는 `intake-hook-degraded` 항목에서 선택한 플랫폼의 설정에 지정된 원장 루트 아래 `ledger-degraded.json`을 조회하여 세션, 기록된 사유, 시각을 보고합니다. 입력 훅은 입력 저장 뒤 세션 식별 정보 생성에 실패한 경우에도 이 표지를 기록할 수 있으며, 표지 삭제에 실패하면 파일이 남을 수 있습니다. 따라서 현재 표지는 입력 미저장이나 전체 실패 이력을 입증하지 않습니다. Doctor는 파일 조회·파싱에 실패한 로그와 표지를 보고하고 원본 기록을 보존합니다. 이 목록은 `overall`과 종료 코드를 변경하지 않습니다. Doctor의 임시 golden 시험은 현재 런타임 동작을 별도로 검사합니다.

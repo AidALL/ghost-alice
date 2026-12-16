@@ -39,20 +39,6 @@ WITH_SELF_REPORT = WITHOUT_SELF_REPORT.replace(
 ) + "[io-trace]\n- skills-loaded: [verification-before-completion]\n"
 
 
-def user_role_row(text):
-    """A host transcript user-role row; the role does not authenticate its sender."""
-    return {"type": "user", "message": {"role": "user", "content": text}}
-
-
-def skill_call():
-    return {"type": "assistant", "message": {"role": "assistant", "content": [
-        {"type": "tool_use", "name": "Skill", "input": {"skill": "verification-before-completion"}}]}}
-
-
-def reply(text):
-    return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
-
-
 def stop_issue(payload):
     """The first issue the Stop notice message records, or an empty text."""
     return next((issue['detail'] for issue in payload['stop_notice']['issues']), '')
@@ -84,49 +70,28 @@ def assert_stop_observation(case, payload, *, issue=None, repair_target=None):
                 input_event_id=message['input_event_id'], body_digest=message['body_digest'])
 
 
-def run_reviewed_stop(entries=None, *, platform="claude", message=None,
-             review_verdict="supported", mutate_source=False, append_text="",
-             record_review=True):
+def run_reviewed_stop(*, message, platform="claude", entrypoint="claude-desktop", hook_fields=None,
+                      review_verdict=None, record_review=True):
     env = {key: value for key, value in os.environ.items()
            if key in {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC"}}
-    env["CLAUDE_CODE_ENTRYPOINT"] = "claude-desktop"
+    if entrypoint is not None:
+        env["CLAUDE_CODE_ENTRYPOINT"] = entrypoint
     with tempfile.TemporaryDirectory() as temp_dir:
         env.update(HOME=temp_dir, USERPROFILE=temp_dir, TMPDIR=temp_dir, TMP=temp_dir, TEMP=temp_dir)
-        payload = {"session_id": "fixture-stop"}
-        if message is not None:
-            payload["last_assistant_message"] = message
-        if entries is not None:
-            transcript = Path(temp_dir) / "transcript.jsonl"
-            transcript.write_text("".join(json.dumps(dict(e, sessionId=payload['session_id'])) + "\n"
-                for e in entries), encoding="utf-8")
-            payload["transcript_path"] = str(transcript)
-        text = message or next((part['text'] for entry in reversed(entries or [])
-            for part in entry.get('message', {}).get('content', [])
-            if isinstance(part, dict) and part.get('type') == 'text'), '')
-        observation = review_format_fixture(
-            Path(temp_dir), platform, text, env, review_verdict,
+        payload = dict(hook_fields or {}, session_id="fixture-stop", last_assistant_message=message)
+        review_format_fixture(
+            Path(temp_dir), platform, message, env, review_verdict,
             record_review=record_review)
-        if mutate_source:
-            observation.write_text("The original observation changed.", encoding="utf-8")
-        if append_text:
-            payload["last_assistant_message"] = text + append_text
         result = subprocess.run([sys.executable, "-B", str(HOOK), "--platform", platform],
                                 input=json.dumps(payload), text=True, capture_output=True, check=True, env=env)
     return json.loads(result.stdout)
 
 
-def review_format_fixture(root, platform, text, env, review_verdict="supported", *,
+def review_format_fixture(root, platform, text, env, review_verdict=None, *,
                            session_id="fixture-stop", ledger_root=None, core_root=None,
                            record_review=True, input_text='Synthetic protocol fixture',
-                           claim_verdicts=None, declared_remaining_work=None):
-    """Give native protocol cases explicit synthetic reviewed observations.
-
-    These cases isolate host protocol, not semantic review quality. Missing,
-    unsupported and changed reviews are exercised by NativeProofBindingTests.
-    No original application checks or real session records are touched.
-    claim_verdicts sets each claim's verdict in binding order; declared_remaining_work
-    is stored with the route as the response model's declared remaining work.
-    """
+                           claim_verdicts=None, declared_remaining_work=None, link_key=None):
+    """Register input and selection. Create a legacy draft only for an explicit verdict."""
     try:
         proof = validator.extract_original_proof(text)
         parsed = validator.parse_original_completion_evidence(
@@ -138,7 +103,7 @@ def review_format_fixture(root, platform, text, env, review_verdict="supported",
     from completion_assessment import prepare_response_review, record_response_review
     owner = dict(platform=platform, session_id=session_id)
     coords = dict(root=ledger_root or root / 'ledger', **owner)
-    ledger.record_turn(**coords, raw_input=input_text, recording_path='hook')
+    ledger.record_turn(**coords, raw_input=input_text, recording_path='hook', link_key=link_key)
     event = ledger.read_session_state(**coords)['latest_input_event_id']
     ids = validator.extract_acceptance_criteria_ids(proof) if proof else ['c1']
     # The test writes the response model's source claims and interpreted-as update; Core's source default does not check the sender.
@@ -152,15 +117,17 @@ def review_format_fixture(root, platform, text, env, review_verdict="supported",
                          selectable=True, owner=owner)], selected_work_unit_ids=['first'])
     route['selected_criteria'] = [dict(work_unit_id='first', contract_revision=1,
                                       criterion_id=key) for key in ids]
-    if declared_remaining_work is not None:
-        route['declared_remaining_work'] = declared_remaining_work
+    if declared_remaining_work is None:
+        declared_remaining_work = dict(schema_version='declared-remaining-work.v1', control='active', items=[])
+    route['declared_remaining_work'] = declared_remaining_work
     ledger.record_response_route(**coords, expected_input_event_id=event,
+        expected_revision=ledger.read_session_state(**coords)['ledger_revision'],
         candidate=route, boundary_ref='synthetic-protocol')
     source = dict(GHOST_ALICE_CORE_ROOT=str(core_root or HOOK.parent.parent),
         GHOST_ALICE_SESSION_INTENT_ROOT=str(coords['root']),
         GHOST_ALICE_PLATFORM=platform, GHOST_ALICE_SESSION_ID=owner['session_id'])
     env.update(source)
-    if not record_review or (parsed is None and validator.looks_like_evidence_claim(text)):
+    if not record_review or review_verdict is None or (parsed is None and validator.looks_like_evidence_claim(text)):
         # A malformed control block has no reviewable proof; an answer without a block is an explanation.
         return None
     observation = root / 'synthetic-observations.txt'

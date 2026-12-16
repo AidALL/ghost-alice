@@ -101,6 +101,51 @@ def _b64(command):
     return base64.urlsafe_b64encode(command.encode()).decode()
 
 class TestHookRunnerExecutionGate(unittest.TestCase):
+    def _run_input_line(self, line, *, profile="strict", hook_id="session-intent", **fields):
+        raw = json.dumps({"continue": True, "ghostAliceInputIdLine": line,
+                          "ghostAliceSurface": "routine", **fields}) + "\n"
+        command = _b64(shlex.join([sys.executable, "-c", "pass"]))
+        with tempfile.TemporaryDirectory() as home:
+            env = {"HOME": home, "GHOST_ALICE_PLATFORM": "claude", "GHOST_ALICE_AGENT_VISIBILITY": profile}
+            with (mock.patch.dict(os.environ, env, clear=True),
+                  mock.patch.object(hook_profile_gate, "_read_stdin",
+                                    return_value='{"session_id":"line","event":"UserPromptSubmit"}'),
+                  mock.patch.object(hook_profile_gate.subprocess, "run",
+                                    return_value=subprocess.CompletedProcess([], 0, raw, "")),
+                  contextlib.redirect_stdout(io.StringIO()) as output):
+                self.assertEqual(hook_profile_gate.run(hook_id, command), 0)
+            log = json.loads(_strict_log_path(home, "claude", "line").read_text())
+        self.assertEqual(log["stdout"], raw)
+        self.assertEqual(log["user_surface_output"], output.getvalue())
+        self.assertNotIn("ghostAliceInputIdLine", output.getvalue())
+        self.assertNotIn("ghostAliceInputIdLine", log["model_surface_output"])
+        return json.loads(output.getvalue())
+
+    def test_runner_keeps_the_input_id_line_after_visibility_and_only_in_the_user_output(self):
+        line = "ghost-alice-input-id: local-input"
+        for profile in ("strict", "dynamic", "minimal"):
+            with self.subTest(profile=profile):
+                body = self._run_input_line(line, profile=profile)
+                self.assertEqual(body, {"continue": True, "systemMessage": line})
+        specific = {"hookEventName": "UserPromptSubmit", "additionalContext": "receipt"}
+        body = self._run_input_line(line, hook_id="Session_Intent", systemMessage="first",
+                                    hookSpecificOutput=specific)
+        self.assertEqual(body["systemMessage"], "first\n" + line)
+        self.assertEqual(body["hookSpecificOutput"], specific)
+
+    def test_runner_drops_addon_and_invalid_input_lines(self):
+        self.assertEqual(self._run_input_line("forged", hook_id="addon-check"), {"continue": True})
+        for value in (None, 5, [], "", "  ", "one\ntwo", "one\r", "one\u2028two"):
+            with self.subTest(value=value):
+                self.assertEqual(self._run_input_line(value), {"continue": True})
+
+    def test_reconcile_needs_only_the_ledger_root_and_session_identity(self):
+        env = {"GHOST_ALICE_PLATFORM": "claude", "GHOST_ALICE_SESSION_INTENT_ROOT": "/owned/ledger"}
+        with mock.patch.object(hook_profile_gate, "ledger_access") as access:
+            hook_profile_gate._reconcile_native_intake(env, {"session_id": "exact", "event": "PreToolUse"})
+        access.load_ledger.return_value.reconcile_native_inputs.assert_called_once_with(
+            root=Path("/owned/ledger"), platform="claude", session_id="exact")
+
     def test_malformed_permission_decisions_are_removed_and_raw_output_is_audited(self):
         for permission in (['deny'], {'decision': 'ask'}, None, 42):
             with self.subTest(permission=permission), tempfile.TemporaryDirectory() as home:
@@ -170,15 +215,24 @@ class TestHookRunnerExecutionGate(unittest.TestCase):
                     self.assertEqual(row['user_surface_output'], '')
                     self.assertEqual(row['payload_digest'], 'sha256:' + hashlib.sha256(raw.encode()).hexdigest())
 
-    def test_event_aliases_reconcile_inputs_and_deliver_wait_notices(self):
+    @staticmethod
+    def _stage_claude(coords, transcript, prompt, prompt_id=None):
+        import session_intent_ledger as ledger
+        observation = ledger.build_input_observation(platform='claude', session_id=coords['session_id'],
+                                                     raw_input=prompt)
+        boundary = ledger._shared_module('native_transcript').capture_append_boundary(str(transcript))
+        ledger.stage_native_input(**coords, raw_input=prompt, prompt_id=prompt_id, observation=observation,
+                                  transcript_boundary=boundary)
+        return observation['input_event_id']
+
+    def test_event_aliases_reconcile_inputs_without_wait_notices(self):
         import session_intent_ledger as ledger
         for field in ('event', 'hook_event_name', 'hookEventName', None):
             with self.subTest(field=field), tempfile.TemporaryDirectory() as directory:
                 session = 'event-alias'
                 destination, transcript = self._wrapper_fixture(directory, session)
                 coords = dict(root=Path(destination.ledger_root), platform='claude', session_id=session)
-                ledger.stage_native_input(**coords, raw_input='Waiting for native row',
-                                          prompt_id=None, transcript_path=str(transcript))
+                input_id = self._stage_claude(coords, transcript, 'Waiting for native row')
                 hook_input = dict(session_id=session, transcript_path=str(transcript))
                 env = {'HOME': directory, 'GHOST_ALICE_AGENT_VISIBILITY': 'minimal'}
                 if field:
@@ -195,10 +249,11 @@ class TestHookRunnerExecutionGate(unittest.TestCase):
                       mock.patch.object(sys, 'stdout', output)):
                     self.assertEqual(hook_profile_gate.run('tool-checkpoint', command,
                                                           platform='claude', binding=destination.binding()), 0)
-                self.assertIn('row-not-found', json.loads(output.getvalue())['systemMessage'])
+                self.assertEqual(json.loads(output.getvalue()), {'continue': True})
                 events = [row['event'] for row in ledger.read_session_events(**coords)]
-                self.assertEqual(events.count('native-input-waiting'), 1)
-                self.assertEqual(events.count('native-input-notice'), 1)
+                self.assertNotIn('native-input-waiting', events)
+                self.assertNotIn('native-input-notice', events)
+                self.assertEqual(ledger.read_session_state(**coords)['latest_input_event_id'], input_id)
                 row = json.loads(strict_session_log.log_path(directory, 'claude', session).read_text().splitlines()[0])
                 self.assertEqual(row['event'], 'PreToolUse')
 
@@ -217,11 +272,14 @@ class TestHookRunnerExecutionGate(unittest.TestCase):
                     coords = dict(root=root / 'intent', platform='claude', session_id=session)
                     transcript = root / (session + '.jsonl')
                     transcript.write_text('')
-                    ledger.stage_native_input(**coords, raw_input='Human request',
-                        prompt_id='grain', transcript_path=str(transcript))
-                    transcript.write_text(json.dumps(dict(type='user', sessionId=session,
+                    input_id = self._stage_claude(coords, transcript, 'Human request', 'grain')
+                    user = dict(type='user', sessionId=session, uuid='request',
                         promptId='grain', origin=dict(kind='human'), promptSource='sdk', turnOrigin='human',
-                        message=dict(role='user', content='Human request'))) + '\n')
+                        message=dict(role='user', content='Human request'))
+                    hook = dict(type='attachment', sessionId=session, uuid='hook', parentUuid=user['uuid'],
+                        attachment=dict(type='hook_system_message', hookEvent='UserPromptSubmit',
+                            content=ledger._shared_module('claude_context_adapter').input_id_line(input_id)))
+                    transcript.write_text(json.dumps(user) + '\n' + json.dumps(hook) + '\n')
                     observed = []
                     def child(*args, **kwargs):
                         observed.append(ledger.read_session_state(**coords))
@@ -235,10 +293,10 @@ class TestHookRunnerExecutionGate(unittest.TestCase):
                         hook_profile_gate._run('tool-checkpoint' if event == 'PreToolUse' else 'completion',
                             command, platform='claude', binding=destination.binding())
                     self.assertEqual(len(observed), 1)
-                    self.assertEqual(bool(observed[0]['latest_input_event_id']), event != 'UserPromptSubmit')
+                    self.assertEqual(observed[0]['latest_input_event_id'], input_id)
                     self.assertEqual(bool(observed[0]['pending_native_inputs']), event == 'UserPromptSubmit')
 
-    def test_claude_wrapper_warns_once_per_session_and_cause_for_a_waiting_input(self):
+    def test_claude_wrapper_keeps_permission_notices_while_a_row_is_missing(self):
         import session_intent_ledger as ledger
         import install_destination
         with tempfile.TemporaryDirectory() as directory:
@@ -251,8 +309,7 @@ class TestHookRunnerExecutionGate(unittest.TestCase):
             coords = dict(root=root / 'intent', platform='claude', session_id=session)
             transcript = root / (session + '.jsonl')
             transcript.write_text('')
-            ledger.stage_native_input(**coords, raw_input='Session message without a native row',
-                                      prompt_id=None, transcript_path=str(transcript))
+            self._stage_claude(coords, transcript, 'Session message without a native row')
             command = base64.urlsafe_b64encode(shlex.join([sys.executable, '-c', 'print(1)']).encode()).decode()
             decision = {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'ask',
                                                'permissionDecisionReason': 'inner decision'}}
@@ -270,14 +327,13 @@ class TestHookRunnerExecutionGate(unittest.TestCase):
                         command, platform='claude', binding=destination.binding())
                 outputs.append(stdout.getvalue())
             first = json.loads(outputs[0])
-            self.assertIn('row-not-found', first['systemMessage'])
+            self.assertNotIn('row-not-found', ''.join(outputs))
             self.assertIn("ask at the host's permission prompt whether to run the tool call (inner decision)", first['systemMessage'])
             self.assertEqual(first['hookSpecificOutput'], {'hookEventName': 'PreToolUse'})
-            # The minimal profile renders an empty Stop envelope as plain text; neither later output warns.
-            self.assertNotIn('Ghost-ALICE intake', outputs[1] + outputs[2])
+            self.assertNotIn('Ghost-ALICE intake', ''.join(outputs))
             recorded = [event['event'] for event in ledger.read_session_events(**coords)
                         if event['event'] in ('native-input-waiting', 'native-input-notice')]
-            self.assertEqual(recorded, ['native-input-waiting', 'native-input-notice'])
+            self.assertEqual(recorded, [])
 
     @staticmethod
     def _wrapper_fixture(directory, session, platform='claude'):
@@ -314,8 +370,7 @@ class TestHookRunnerExecutionGate(unittest.TestCase):
             session = 'failed-reconcile'
             destination, transcript = self._wrapper_fixture(directory, session)
             coords = dict(root=Path(directory) / 'intent', platform='claude', session_id=session)
-            ledger.stage_native_input(**coords, raw_input='Typed request', prompt_id=None,
-                                      transcript_path=str(transcript))
+            self._stage_claude(coords, transcript, 'Typed request')
             for error in errors:
                 with self.subTest(error=type(error).__name__), \
                         mock.patch.object(hook_profile_gate, '_reconcile_native_intake', side_effect=error):
@@ -327,15 +382,14 @@ class TestHookRunnerExecutionGate(unittest.TestCase):
                                   if event['event'] == 'native-intake-failed']), len(errors))
 
     def test_claude_wrapper_keeps_the_failure_in_the_hook_log_when_the_ledger_cannot_record_it(self):
-        broken = mock.Mock()
-        broken.record_native_intake_failure.side_effect = sqlite3.DatabaseError('database disk image is malformed')
-        broken.claim_native_input_notice.return_value = None
         with tempfile.TemporaryDirectory() as directory:
             session = 'unrecorded-failure'
             destination, transcript = self._wrapper_fixture(directory, session)
             with (mock.patch.object(hook_profile_gate, '_reconcile_native_intake',
                                     side_effect=ValueError('native transcript cursors are invalid')),
-                  mock.patch('ledger_access.load_ledger', return_value=broken)):
+                  mock.patch.object(hook_profile_gate, 'ledger_access') as access):
+                broken = access.load_ledger.return_value
+                broken.record_native_intake_failure.side_effect = sqlite3.DatabaseError('database disk image is malformed')
                 code, calls, _ = self._run_wrapper(directory, destination, transcript, session, 'Stop', '')
             rows = [json.loads(line) for line in
                     _strict_log_path(directory, 'claude', session).read_text(encoding='utf-8').splitlines()]
@@ -352,8 +406,7 @@ class TestHookRunnerExecutionGate(unittest.TestCase):
             hosts = {platform: self._wrapper_fixture(directory, session, platform) for platform in ('claude', 'codex')}
             transcript = hosts['claude'][1]
             coords = dict(root=Path(directory) / 'intent', platform='claude', session_id=session)
-            ledger.stage_native_input(**coords, raw_input='Typed request', prompt_id=None,
-                                      transcript_path=str(transcript))
+            self._stage_claude(coords, transcript, 'Typed request')
             blocker = sqlite3.connect(coords['root'] / 'ghost-state.sqlite3', isolation_level=None)
             blocker.execute('BEGIN IMMEDIATE')
             try:
@@ -385,18 +438,17 @@ class TestHookRunnerExecutionGate(unittest.TestCase):
             self.assertEqual([event for event in ledger.read_session_events(**coords)
                               if event['event'] == 'native-intake-failed'], [])
 
-    def test_claude_wrapper_emits_the_inner_output_when_the_notice_check_fails(self):
-        failing = mock.Mock()
-        failing.claim_native_input_notice.side_effect = KeyError('native_input_waiting')
+    def test_claude_wrapper_emits_the_inner_output_without_a_second_ledger_lookup(self):
         decision = {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'ask',
                                            'permissionDecisionReason': 'inner decision'}}
         with tempfile.TemporaryDirectory() as directory:
-            session = 'notice-failure'
+            session = 'single-reconciliation'
             destination, transcript = self._wrapper_fixture(directory, session)
             with (mock.patch.object(hook_profile_gate, '_reconcile_native_intake'),
-                  mock.patch('ledger_access.load_ledger', return_value=failing)):
+                  mock.patch.object(hook_profile_gate, 'ledger_access') as access):
                 code, calls, output = self._run_wrapper(directory, destination, transcript, session, 'PreToolUse',
                                                         json.dumps(decision) + '\n')
+                access.load_ledger.assert_not_called()
         self.assertEqual((code, calls), (0, 1))
         self.assertEqual(json.loads(output), {
             'hookSpecificOutput': {'hookEventName': 'PreToolUse'},

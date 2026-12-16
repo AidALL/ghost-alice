@@ -2,6 +2,8 @@
 
 [🇺🇸 English](../../reference/installer-architecture.md) | [🇰🇷 한국어](./installer-architecture.md)
 
+[문서 목록](../README.md)
+
 이 문서는 기여자가 빠른 설치 안내에서 인스톨러 호환성 계약으로 넘어갈 때 사용하는 구조 안내입니다. 인스톨러, 훅 입력·출력, 설치 상태와 테스트 사이의 연결을 설명합니다.
 
 설치 절차는 [설치 안내](../getting-started/installation.md)에서 확인하실 수 있습니다. 기여자는 [플랫폼 호환성 계약](../policies/installer-platform-compatibility-matrix.md)에서 요구 조건과 담당 테스트를 확인합니다.
@@ -173,7 +175,7 @@ Core 설치가 요청받은 배치·훅·부트스트랩·검증·설치 기록�
 
 새 설치는 `<ghost-root>/session-intent`(B)를 사용합니다. `transaction.installed_ledger_locations`는 설치 잠금 옆의 설정과 실제 관리 훅의 경로를 독립적으로 읽습니다. 해석한 설정을 `install_hooks.observed_installation`에 전달하면서 훅 fallback을 끄고, 설정을 읽지 못해도 `install_hooks.installed_hook_ledger_roots`로 훅 경로를 읽습니다. 따라서 설정의 B가 아직 A를 지정하는 훅을 가리지 않습니다. 환경 override나 기본값을 설치 사실로 반환하지 않습니다. `_default_destination`은 관측한 필드와 기존 입력·기본값으로 목적지를 완성한 뒤 검증하며, 명시적 원장 override가 있으면 관리 훅 fallback을 건너뜁니다. `transaction.installed_ledger_locations`는 관측 결과를 정규화한 원장 경로별로 묶고 설치 기록의 보존된 출처 관계와 연결합니다. 그 호스트에 적용할 보존 관계가 없을 때만 현재 출처 안의 경로인지 확인합니다. B와 사용 종료한 경로는 새 이동 후보가 아니지만, 사용 종료한 원본의 미완료 정리는 같은 후속 단계에서 처리합니다. 설치 결합 밖의 독립 개발 경로는 조회 입력에 없습니다. 출처 관계를 확인하지 못한 설치 경로도 관계 미확인 상태로 표시할 수 있습니다. 조회 결과는 설정 관찰 오류와 호스트별 훅 조회 불가를 구분하며, 다른 관찰 위치를 유지합니다. 설정과 필요한 훅 관찰이 성공할 때까지 기록 이동을 보류합니다.
 
-`transaction.publish`는 설치 잠금 안에서 설치 설정·관리 훅·설치 기록을 통해 원장과 출처의 관계를 조회합니다. 관계를 알면 현재 체크아웃에서 관찰한 경우에도 출처 폴더와 호스트 식별자를 함께 보존합니다. 호스트를 읽지 못하게 되어도 기록된 귀속을 유지할 수 있습니다. 새 호스트가 같은 경로를 사용한다는 사실만으로 이전 호스트의 귀속을 물려받지 않습니다. 옛 v2 문자열만으로는 과거 호스트를 알 수 없습니다. 관찰자는 별도 근거로 현재 관계를 확인할 수 있으며, 모든 호스트를 관찰했고 어떤 호스트도 귀속 미확인 경로를 쓰지 않으면 그 관계를 제거할 수 있습니다. 이전 인스톨러의 활성화가 중단되어 설치 기록 옆에 남은 `pending-install-source.json`에는 설치 기록에 없는 호스트 이름이 있습니다. `transaction.activate`는 이 파일의 활성 패키지·출처·원장 경로가 설치 기록과 아직 일치하면 그 이름을 설치 기록에 추가하며, 일치하지 않더라도 이 파일을 삭제합니다. [기록 스키마](https://github.com/AidALL/ghost-alice/blob/main/installer_update/install_state_schema.md#installed-ledger-source-relationships)
+`transaction.publish`는 설치 잠금 안에서 설치 설정·관리 훅·설치 기록을 통해 원장과 출처의 관계를 조회합니다. 관계를 알면 현재 체크아웃에서 관찰한 경우에도 출처 폴더와 호스트 식별자를 함께 보존합니다. 호스트를 읽지 못하게 되어도 기록된 귀속을 유지할 수 있습니다. 새 호스트가 같은 경로를 사용한다는 사실만으로 이전 호스트의 귀속을 물려받지 않습니다. v2 경로 문자열만으로는 그 경로를 소유한 호스트를 알 수 없습니다. 관찰자는 별도 근거로 현재 관계를 확인할 수 있으며, 모든 호스트를 관찰했고 어떤 호스트도 귀속 미확인 경로를 쓰지 않으면 그 관계를 제거할 수 있습니다. 이전 인스톨러의 활성화가 중단되어 설치 기록 옆에 남은 `pending-install-source.json`에는 설치 기록에 없는 호스트 이름이 있습니다. `transaction.activate`는 이 파일의 활성 패키지·출처·원장 경로가 설치 기록과 아직 일치하면 그 이름을 설치 기록에 추가하며, 일치하지 않더라도 이 파일을 삭제합니다. [기록 스키마](https://github.com/AidALL/ghost-alice/blob/main/installer_update/install_state_schema.md#installed-ledger-source-relationships)
 
 설치 요청을 실행하는 인스톨러는 성공 버전 메타데이터를 확정한 뒤 종료합니다. 종료 코드가 0이면 설치 요청을 작성하는 인스톨러의 `dispatch`가 같은 패키지의 `record_move`를 한 번 실행하며, 원래 설치·update·post-merge 실행 원인을 전달합니다. 관리 진입점, 내려받은 릴리스, 복구를 인계받은 활성 인스톨러와 이 후속 단계는 `runner.run_command`로 터미널을 상속하고, 설치 요청을 실행하는 인스톨러와 호스트별 설치 프로세스는 표준 입력을 닫는 기본값을 유지합니다. 기존 요청 채널은 선택한 패키지와 출처 결합을 전달합니다. `record_move`는 비대화 실행과 post-merge에서도 이미 수락하고 사용 종료한 원본의 미완료 정리를 마치며, 이 실행들은 새 이동을 요청하지 않습니다. 이 모듈은 이동·대기 질문마다 공통 `terminal` reader를 사용하며 자신의 기본값과 취소 의미를 유지합니다. 질문·대기·옮기기와 정리 호출·경로별 결과도 이 모듈이 담당하며, 응답 방법은 [설치 안내](../getting-started/installation.md#기존-작업-기록-옮기기)가 설명합니다. `report`는 `install.sh`가 UTF-8 locale 보정 전에 보존한 언어로 후속 표시 언어를 한 번 선택하며, 경로와 명령은 바꾸지 않습니다.
 
@@ -298,9 +300,9 @@ flowchart TD
 
 ## 게이트웨이 생명주기
 
-공개 Python API `context_gateway_install.install`, `context_gateway_install.detach`, `addon_uninstall.uninstall_addon`, `addon_uninstall.resume_pending`는 `apply_changes=`와 이전 키워드 `confirm=`을 받습니다. 두 이름에 같은 값을 주면 한 실행 모드로 해석하고, 값이 다르면 파일이나 서비스를 변경하기 전에 `ValueError`를 발생시킵니다. 생략하면 기존 기본값을 유지하여 등록과 애드온 제거는 적용하고 게이트웨이 분리는 미리 봅니다. 내부 함수는 `apply_changes`만 사용합니다. 게이트웨이 분리는 `--apply`와 이전 별칭 `--confirm`을 받고 등록은 `--dry-run`을 유지합니다. 이 선택지는 실행 여부를 정하며 인간 사용자의 승인을 기록하지 않습니다.
+공개 Python API `context_gateway_install.install`, `context_gateway_install.detach`, `addon_uninstall.uninstall_addon`, `addon_uninstall.resume_pending`는 `apply_changes=`와 별칭 `confirm=`을 받습니다. 두 이름에 같은 값을 주면 한 실행 모드로 해석하고, 값이 다르면 파일이나 서비스를 변경하기 전에 `ValueError`를 발생시킵니다. 생략하면 기존 기본값을 유지하여 등록과 애드온 제거는 적용하고 게이트웨이 분리는 미리 봅니다. 내부 함수는 `apply_changes`만 사용합니다. 게이트웨이 분리는 `--apply`와 별칭 `--confirm`을 받고 등록은 `--dry-run`을 유지합니다. 이 선택지는 실행 여부를 정하며 인간 사용자의 승인을 기록하지 않습니다.
 
-새 Core 훅 설정은 의미 키 `on_prompt_submit`을 사용합니다. 공용 변환기는 이전 `on_user_prompt`도 읽으며 두 키를 호스트 이벤트 `UserPromptSubmit`으로 변환하므로 기존 이벤트 등록 규칙이 훅의 중복 등록을 계속 방지합니다. 애드온 정책은 두 키를 모두 거부합니다. 새 인스톨러 안내는 수신자를 `For the human user:`로 표시합니다. 과거의 `User:` 줄도 인간 사용자의 발언이 아니라 인스톨러 출력으로 읽어 주세요.
+Core는 프롬프트 제출 이벤트에 `on_prompt_submit`을 사용합니다. 공용 변환기는 `on_prompt_submit`과 `on_user_prompt`를 모두 `UserPromptSubmit`으로 변환합니다. 인스톨러는 이 이벤트에 같은 훅을 한 번만 등록합니다. 애드온 정책은 두 키를 모두 거부합니다. 인스톨러 출력에 `For the human user:`나 `User:`가 붙은 줄은 인스톨러의 안내입니다. 두 표기만으로는 지시를 내린 사람을 식별할 수 없습니다.
 
 게이트웨이 등록·갱신·분리는 `_shared/context_gateway_*`의 여섯 모듈이 담당합니다. `model`은 요청·관측값·계획·결과와 실행 인터페이스의 자료형을 정의하며 AI 모델을 호출하지 않습니다. `inventory`는 전달받은 플랫폼 어댑터로 서비스 파일을 조회합니다. `plan`은 서비스 파일을 설치 기록의 `service` 섹션과 비교하여 I/O 없이 순서가 정해진 계획을 작성합니다. `transaction`은 계획을 실행하고, commit 단계에서 기록의 `service` 섹션을 작성하며, 역순 복구를 담당합니다. `platform`은 개별 파일·기록·네이티브 서비스 작업을 수행합니다. `install`은 `gateway` 명령 뒤에서 이 모듈들을 연결합니다. `bash install.sh gateway --codex-dir <dir> --ledger-root <dir> --state-dir <dir> --launch-agent <plist>`는 서비스를 등록하거나 갱신하고, `bash install.sh gateway detach --apply`는 등록을 해제하며, `--dry-run`은 검증한 계획을 출력하고 적용 없이 종료합니다.
 

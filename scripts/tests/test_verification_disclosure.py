@@ -32,13 +32,20 @@ class VerificationDisclosureTests(unittest.TestCase):
             with self.subTest(owner=owner):
                 self.assertNotIn('autopilot-publication', (SKILL / owner).read_text())
 
+    def test_review_identifies_the_delivered_reply_without_resubmitting_text(self):
+        body = (SKILL / 'references/response-review.md').read_text()
+        for option in ('list-replies --input-event-id', 'read-reply --reply-key', '--without-text',
+                       '--read-input', '--read-input-range', 'prepare-response --reply-key', '--claim-span'):
+            self.assertIn(option, body)
+        for option in ('--response-file', '--claims-file', 'response_text='):
+            self.assertNotIn(option, body)
+
     def test_review_exposes_claim_sources_and_separate_response_judgment(self):
         body = (SKILL / 'references/response-review.md').read_text()
-        for phrase in ('candidate_reference', 'sources[].source_id', 'bindings[]', 'claim_index',
-                       'read-claims', 'caller retains the draft',
-                       'Finish this claim comparison before reviewing the answer as a whole',
+        for phrase in ('candidate_reference', 'sources[].source_id', 'bindings[].claim_index',
+                       'response_reference', 'review_status', 'conflict',
                        'exactly `claims` and `response`', 'It does not compare meaning or decide truth',
-                       'matching bytes do not prove semantic support', 'supported | unsupported | unavailable'):
+                       'supported | unsupported | unavailable'):
             self.assertIn(phrase, body)
 
     def test_delivery_is_an_observation_that_keeps_original_proof(self):

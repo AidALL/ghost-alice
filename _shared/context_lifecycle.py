@@ -19,6 +19,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import completion_assessment as core_api
 from claude_context_adapter import NativeContextRejected, SignedPrefixSelectionUnsupported, ToolInputSelectionUnsupported, claude_home
+import codex_transcript_adapter
 import ledger_access
 from hook_definitions import SUPPORTED_PLATFORMS
 from native_transcript import (codex_home, codex_transcript_path, codex_session_owner,
@@ -59,10 +60,10 @@ def _native(path, session):
         raise ContextSelectionRejected(str(error)) from error
 
 
-def _codex_input(native, binding):
+def _codex_input(native, binding, locator):
     from response_context_use import _bound_input_row, ResponseUseRejected
     try:
-        return _bound_input_row(native, binding, 'codex')
+        return _bound_input_row(native, binding, 'codex', locator=locator)
     except ResponseUseRejected as error:
         raise ContextSelectionRejected(str(error)) from error
 
@@ -165,44 +166,42 @@ def moved_current_preserved(table, columns, original, retained, connection):
 
 def _current_input(core, root, owner, connection):
     state = core.read_session_state(root=root, **owner, transaction=connection)
-    if state.get('pending_audit_event') or not core._canonical_input_bound(connection, root, state):
+    if (connection is None or not state or state.get('pending_audit_event')
+            or core._recorded_input(connection, state, state.get('latest_input_event_id', '')) is None):
         raise ContextSelectionRejected('Current canonical native input is required')
     return state
 
 
-def context_input_binding(source, expected_input_event_id=None, *, current=False, transaction=None):
-    """Bind content operations to the current input that Core code recorded or to the separated context input of an SDK-started turn.
+def context_input_binding(source, expected_input_event_id=None, *, transaction=None, recorded=None):
+    """Bind content operations to a recorded input, authenticating SDK originals at their frozen rows.
 
-    Historical SDK bindings use their immutable committed prefix and byte row.
-    Current binding additionally closes every unresolved transport boundary.
+    Only an unnamed request uses the latest input and waits for that input's row. A caller that binds several
+    inputs can supply recorded, the result of its _recorded_inputs call in this transaction.
     This API supplies no execution, route or completion authority.
     """
     core, root, owner = core_api._coordinates(source)
     with core._read_connection(root, transaction) as connection:
-        state = core._stored_state(connection, **owner)
+        state = core._session_header(connection, **owner)
         if state is None or state.get('pending_audit_event'):
             raise ContextSelectionRejected('An original native content intake is required')
-        if current or expected_input_event_id is None:
-            if core._pending_native_inputs(state):
+        if expected_input_event_id is None:
+            expected_input_event_id = state['latest_input_event_id']
+            if any(item.get('input_event_id') == expected_input_event_id for item in core._pending_native_inputs(state)):
                 raise ContextSelectionRejected('Native content intake remains pending')
-            event = state.get('current_context_input_event_id') or state['latest_input_event_id']
-            if expected_input_event_id is not None and expected_input_event_id != event:
-                raise ContextSelectionRejected('The native content intake receipt changed')
-            expected_input_event_id = event
-            if not state.get('current_context_input_event_id'):
-                _current_input(core, root, owner, connection)
+            _current_input(core, root, owner, connection)
         if not isinstance(expected_input_event_id, str) or not expected_input_event_id:
             raise ContextSelectionRejected('An exact original native content input is required')
         exists = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='core_context_intakes'").fetchone()
         sdk = exists and connection.execute('''SELECT 1 FROM core_context_intakes
             WHERE platform=? AND session_id=? AND input_event_id=?''',
             (owner['platform'], owner['session_id'], expected_input_event_id)).fetchone()
-        if sdk or expected_input_event_id == state.get('current_context_input_event_id'):
+        if sdk:
             try:
                 return core._context_input_binding(connection, root, state, expected_input_event_id)
             except (ValueError, KeyError, TypeError) as error:
                 raise ContextSelectionRejected('Original SDK context intake is unverified') from error
-        return core_api.response_input_binding(source, expected_input_event_id, transaction=connection)
+        return core_api.response_input_binding(source, expected_input_event_id, transaction=connection,
+                                               recorded=recorded)
 
 
 def _locate(items, literal, kind, input_record, platform='codex'):
@@ -252,17 +251,16 @@ def locate_outputs(source, expected_input_event_id, literal, kind='output'):
         or not isinstance(literal, str) or not literal or kind not in {'output', 'exchange', 'assistant', 'message'}):
         raise ContextSelectionRejected('The native responding owner and explicit search literal are required')
     with core._read_connection(root) as connection:
-        state = _current_input(core, root, owner, connection)
-        if state['latest_input_event_id'] != expected_input_event_id:
-            raise ContextSelectionRejected('The native intake receipt changed')
+        _current_input(core, root, owner, connection)
+        binding = core_api.response_input_binding(source, expected_input_event_id, transaction=connection)
+        locator = core._input_row_locator(connection, owner['platform'], owner['session_id'], binding['input_event_id'])
     home = codex_home(source)
     path = codex_transcript_path(home, owner['session_id'])
     if path is None:
         raise ContextSelectionRejected('The original native transcript is unavailable')
-    binding = core_api.response_input_binding(source, expected_input_event_id)
     native = _native(path, owner['session_id'])
     coordinates, items = [], native.records
-    last_user_role_record, _ = _codex_input(native, binding)
+    last_user_role_record, _ = _codex_input(native, binding, locator)
     for match in _locate(items, literal, kind, last_user_role_record):
         item = items[match['record']]
         block = _selected_value(item, match)
@@ -310,6 +308,11 @@ def _codex_decisions(connection, reference, payload, source, path, originals):
     current = origin(reference)
     locators = current.get('retained', []) + [dict(reference=reference, selected_index=index)
                                              for index in range(len(current['selected']))]
+    # One lookup proves the inputs of every decision and one finds their transcript rows.
+    named = {origin(locator['reference'])['input_binding']['input_event_id'] for locator in locators}
+    core, _, owner = core_api._coordinates(source)
+    recorded = core._recorded_inputs(connection, core._session_header(connection, **owner), named)
+    input_locators = core._input_row_locators(connection, owner['platform'], owner['session_id'], named)
     decisions, seen = [], []
     authenticated = set()
     historical_choices = {}
@@ -321,7 +324,7 @@ def _codex_decisions(connection, reference, payload, source, path, originals):
             raise ContextSelectionRejected('The retained locator must identify an originating choice')
         if decision_reference not in authenticated:
             old_binding = core_api.response_input_binding(source,
-                decision['input_binding']['input_event_id'], transaction=connection)
+                decision['input_binding']['input_event_id'], transaction=connection, recorded=recorded)
             if decision['input_binding'] != old_binding or decision['original']['locator'] != path:
                 raise ContextSelectionRejected('The retained decision belongs to a different input or original')
             # Authenticate the original prefix using the input Core recorded
@@ -338,11 +341,17 @@ def _codex_decisions(connection, reference, payload, source, path, originals):
                 raise ContextSelectionRejected('The retained original native owner differs')
             historical = {number: _item(row['payload']) for number, row in rows.items()
                           if row.get('type') == 'response_item'}
+            keys = {number: codex_transcript_adapter.row_link_key(row['payload']) for number, row in rows.items()
+                    if row.get('type') == 'response_item'}
             prompts = [number for number, row in rows.items()
                        if row.get('type') == 'response_item' and is_codex_user_message(row['payload'])]
             from response_context_use import _Native
+            # An input without a link key is found as the last prompt of the prefix that its decision recorded.
+            # A later repetition in the live ledger cannot add a row to this immutable prefix.
+            key = input_locators[decision['input_binding']['input_event_id']]['link_key']
             _, original_input = _codex_input(_Native.from_records(historical, 'codex',
-                user_role_prompts=tuple(prompts)), old_binding)
+                user_role_prompts=tuple(prompts), link_keys=keys), old_binding,
+                dict(link_key=key) if key is not None else None)
             if json_digest(original_input) != decision['native_input_digest']:
                 raise ContextSelectionRejected('The retained original input differs from its decision binding')
             historical_choices[decision_reference] = historical
@@ -422,13 +431,12 @@ def record_disposition(source, expected_input_event_id, selected, *, transaction
     if path is None or not isinstance(selected, list):
         raise ContextSelectionRejected('An owned native transcript and explicit current selection are required')
     with core._transaction(root, transaction=transaction) as connection:
-        state = _current_input(core, root, owner, connection)
-        if state['latest_input_event_id'] != expected_input_event_id:
-            raise ContextSelectionRejected('The native intake receipt changed')
+        _current_input(core, root, owner, connection)
         binding = core_api.response_input_binding(source, expected_input_event_id, transaction=connection)
+        locator = core._input_row_locator(connection, owner['platform'], owner['session_id'], binding['input_event_id'])
         native = _native(path, owner['session_id'])
         items = native.records
-        input_record, input_message = _codex_input(native, binding)
+        input_record, input_message = _codex_input(native, binding, locator)
         selections, seen = [], set()
         for choice in _resolve_choices(items, selected, input_record):
             if (not isinstance(choice, dict) or set(choice) - {'kind', 'disposition'} != {'record', 'block_index', 'summary', 'next_need'}
@@ -515,10 +523,12 @@ def _select_manual_request(request, root, codex_home, *, _inspect=None, _blocked
             verify_source(payload['original'])
             native = _native(payload['original']['locator'], session)
             originals = native.records
-            _, input_message = _codex_input(native, binding)
+            input_locator = core._input_row_locator(connection, owner['platform'], owner['session_id'],
+                                                    binding['input_event_id'])
+            _, input_message = _codex_input(native, binding, input_locator)
             from response_context_use import _wire_input_index, ResponseUseRejected
             try:
-                input_index = _wire_input_index(request, 'codex', binding, input_message, native)
+                input_index = _wire_input_index(request, 'codex', binding, input_message, native, input_locator)
             except ResponseUseRejected:
                 return RequestSelection(request, 'preserved', 'native-input-changed')
             decisions = (_codex_decisions(connection, reference, payload, source,
@@ -633,7 +643,7 @@ def _select_manual_request(request, root, codex_home, *, _inspect=None, _blocked
 
 
 
-def _claude_originals(source, owner, binding):
+def _claude_originals(source, owner, binding, locator):
     from response_context_use import _path, _native, _bound_input_row, ResponseUseRejected
     home = claude_home(source)
     path = _path(home, 'claude', owner['session_id'])
@@ -641,15 +651,16 @@ def _claude_originals(source, owner, binding):
         raise ContextSelectionRejected('The original native Claude transcript is unavailable')
     try:
         native = _native(path, 'claude', owner['session_id'])
-        record, input_item = _bound_input_row(native, binding, 'claude')
+        record, input_item = _bound_input_row(native, binding, 'claude', locator=locator)
     except ResponseUseRejected as error:
         raise ContextSelectionRejected(str(error)) from error
     return path, native, record, input_item
 
 
 def _claude_input(core, root, owner, source, expected, connection):
-    binding = context_input_binding(source, expected, current=True, transaction=connection)
-    return binding, _claude_originals(source, owner, binding)
+    binding = context_input_binding(source, expected, transaction=connection)
+    locator = core._input_row_locator(connection, owner['platform'], owner['session_id'], binding['input_event_id'])
+    return binding, locator, _claude_originals(source, owner, binding, locator)
 
 
 def _claude_pair(native, record, index):
@@ -666,7 +677,7 @@ def _locate_claude(source, expected, literal, kind):
         or kind not in {'output', 'assistant', 'message'}):
         raise ContextSelectionRejected('An explicit supported Claude search literal is required')
     with core._read_connection(root) as connection:
-        _, (path, native, input_record, _) = _claude_input(core, root, owner, source, expected, connection)
+        _, _, (path, native, input_record, _) = _claude_input(core, root, owner, source, expected, connection)
     coordinates = []
     for match in _locate(native.records, literal, kind, input_record, 'claude'):
         item = native.records[match['record']]
@@ -737,7 +748,7 @@ def _record_claude(source, expected, selected, *, transaction=None, project_repl
     if not isinstance(selected, list):
         raise ContextSelectionRejected('An explicit current selection is required')
     with core._transaction(root, transaction=transaction) as connection:
-        binding, (path, native, input_record, input_item) = _claude_input(
+        binding, _, (path, native, input_record, input_item) = _claude_input(
             core, root, owner, source, expected, connection)
         selections, seen = [], set()
         for choice in _resolve_choices(native.records, selected, input_record, 'claude'):
@@ -787,10 +798,10 @@ def _record_claude(source, expected, selected, *, transaction=None, project_repl
     return result
 
 
-def _claude_wire_input_index(request, binding, input_item, native):
+def _claude_wire_input_index(request, binding, input_item, native, locator):
     from response_context_use import ResponseUseRejected, _wire_input_index
     try:
-        return _wire_input_index(request, 'claude', binding, input_item, native)
+        return _wire_input_index(request, 'claude', binding, input_item, native, locator)
     except ResponseUseRejected as error:
         raise ContextSelectionRejected(str(error)) from error
 
@@ -839,7 +850,7 @@ def _select_claude_request(request, root, native_home, session, *, _inspect=None
             validate_source_reference(original, exact=True)
             if not isinstance(payload.get('selected'), list):
                 return RequestSelection(request, 'preserved', 'selection-unverified')
-            binding, (path, native, input_record, input_item) = _claude_input(
+            binding, input_locator, (path, native, input_record, input_item) = _claude_input(
                 core, root, owner, source, None, connection)
             original_binding = context_input_binding(source,
                 payload['input_binding']['input_event_id'], transaction=connection)
@@ -851,7 +862,7 @@ def _select_claude_request(request, root, native_home, session, *, _inspect=None
             prefix_rows = committed_records(source_text(original))
             prefix_records = adapter.native_records_from_rows(prefix_rows)
             original_input_record = payload['native_input_record']
-            if (original_input_record not in native.user_role_prompts or original_input_record not in prefix_records
+            if (original_input_record not in native.records or original_input_record not in prefix_records
                 or json_digest(prefix_records[original_input_record]) != payload['native_input_digest']
                 or json_digest(native.records[original_input_record]) != payload['native_input_digest']):
                 return RequestSelection(request, 'preserved', 'native-input-changed')
@@ -873,7 +884,7 @@ def _select_claude_request(request, root, native_home, session, *, _inspect=None
                 if (call_item.get('role') != 'assistant' or carrier['call_block_index'] >= len(call_item['content'])
                     or json_digest(call_item['content'][carrier['call_block_index']]) != carrier['call_digest']):
                     return RequestSelection(request, 'preserved', 'native-call-changed')
-            input_index = _claude_wire_input_index(request, binding, input_item, native)
+            input_index = _claude_wire_input_index(request, binding, input_item, native, input_locator)
         native_replacement = _claude_replacement_context(request, native, payload, reference, input_record, input_index)
         selections = []
         for choice in payload['selected']:
@@ -1159,39 +1170,45 @@ def _claude_native_readiness(core, root, owner, source, request, state, native_b
             prompts = adapter.input_messages(request['messages'])
             if not prompts or not native_api.matches_input_text(prompts[-1][1].get('content'),observation):
                 return None
-            boundary = observation.get('transcript_boundary')
+            probe = core._lookup_probe(observation)
+            boundary = probe.get('transcript_boundary')
             if not isinstance(boundary,dict) or boundary.get('path')!=original['locator']:
                 return None
-            snapshot = native_api.TranscriptSnapshot.read(boundary['path'])
+            assigned = core._AssignedRows(connection, **owner, adapter=adapter)
+            try:
+                snapshot = assigned.snapshot(boundary['path'], None)
+            except OSError:
+                return None
             if snapshot is None or not snapshot.matches_boundary(boundary):
                 return None
             content = snapshot.raw
-            cursor = snapshot.cursor_key(boundary['path'])
-            start = max(boundary['offset'],state.get('native_input_cursors',{}).get(cursor,0))
-            # This is the earliest append position, not a fabricated input
-            # record. The correlated wire position only excludes ineligible
-            # selections; committed provenance still owns input admission.
-            native_boundary = line_number(content, start)
+            start = boundary['offset']
+            # The search can include the preceding hook. A prompt still to be appended follows
+            # the results already present when this hook ran, including those inside that search.
+            observed = observation.get('transcript_boundary') or boundary
+            if not snapshot.matches_boundary(observed):
+                return None
+            native_boundary = line_number(content, observed['offset'])
             requirements = _claude_wait_eligible(request,payload,reference,native,prefix,can_rewrite,root=root,
                 native_home=claude_home(source),session=owner['session_id'],
                 native_boundary=native_boundary,wire_boundary=prompts[-1][0],native_betas=native_betas)
             if requirements is None or not requirements.current_input_required:
                 return None
-            resolved = native_api.resolve_staged_input(observation,owner['session_id'],state.get('native_input_cursors',{}),
-                allow_unknown=True)
-            if resolved is not None:
-                return 'input-ready' if resolved['actor'] in native_api.RESOLVED_ACTORS else None
-            for _, _, line in committed_byte_lines(content, start):
+            resolved = adapter.resolve_staged_input(probe, owner['session_id'], {}, allow_unknown=True,
+                                                    cache=assigned.cache)
+            if resolved is not None and assigned.taken.isdisjoint(
+                    (resolved['link_key'], (resolved['cursor_key'], resolved['start_offset']))):
+                return 'input-ready'
+            for offset, _, line in committed_byte_lines(content, start):
                 entry = json.loads(line)
-                if (isinstance(entry,dict) and entry.get('sessionId')==owner['session_id']
-                    and entry.get('type') in ('user','attachment')
-                    and entry.get('promptId') in (None,observation.get('native_prompt_id'))):
-                    # An already committed contradictory, meta, sidechain,
-                    # mismatched or ambiguous row is not an append condition.
+                if (isinstance(entry, dict) and adapter.owns_row(entry, owner['session_id'])
+                        and adapter.can_bind_input(entry)
+                        and (adapter.prompt_id_matches(entry, observation) or adapter.is_queued_user_row(entry))
+                        and assigned.taken.isdisjoint((adapter.row_link_key(entry), (snapshot.path, offset)))):
                     return None
             return 'pending-input'
-        binding, (_, native, input_record, input_item) = _claude_input(core,root,owner,source,None,connection)
-        input_index = _claude_wire_input_index(request,binding,input_item,native)
+        binding, input_locator, (_, native, input_record, input_item) = _claude_input(core,root,owner,source,None,connection)
+        input_index = _claude_wire_input_index(request,binding,input_item,native,input_locator)
         if context_input_binding(source,payload['input_binding']['input_event_id'],transaction=connection)!=payload['input_binding']:
             return None
         requirements = _claude_wait_eligible(request,payload,reference,native,prefix,can_rewrite,root=root,
@@ -1231,12 +1248,11 @@ def _claude_native_readiness(core, root, owner, source, request, state, native_b
 
 def prepare_native_request(request, root, native_home, *, platform='codex', session_id=None,
                            native_betas=()):
-    """Commit already staged native origin before the host's generation boundary.
+    """Locate already staged native inputs before the host's generation boundary.
 
     UserPromptSubmit can precede the native transcript append. PreToolUse/Stop
     are too late for the first request, including a turn that uses no tools.
-    This explicit lifecycle entrypoint uses the same positive-origin resolver;
-    the request body supplies no actor authority. Public selectors stay pure.
+    The ledger resolves staged rows independently of the sender. Public selectors stay pure.
     """
     if platform == 'claude' and isinstance(session_id, str) and session_id:
         source = ledger_access.source_environment(platform, session_id, root=root, native_dir=native_home)

@@ -1,17 +1,63 @@
 """Explicit lookup-use scopes, native closure, and exact producer substitution."""
 import copy
-from contextlib import closing
+from contextlib import closing, contextmanager
+import hashlib
 import json
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_native_transcript as shapes
 import test_response_route as route_fixture
+import native_transcript
 import source_lookup
 import response_context_use as use
+
+
+ROW_UNAVAILABLE = 'The transcript row for the bound input is unavailable'
+ROW_UNAVAILABLE_OR_AMBIGUOUS = ROW_UNAVAILABLE + ' or ambiguous'
+_SQL_LITERAL = re.compile(r"'(?:[^']|'')*'")
+_SQL_READ = re.compile(r'\s*(SELECT|WITH)\b', re.IGNORECASE)
+_SQL_TABLE = re.compile(r'\b(?:FROM|JOIN)\s+([A-Za-z_]\w*)', re.IGNORECASE)
+_EVENT_KEY_LOOKUP = re.compile(r'\bsequence\s*=\s*([?:@$]\w*|\d+)', re.IGNORECASE)
+_LARGEST_SEQUENCE = re.compile(r'\s*SELECT\s+(COALESCE\s*\(\s*)?MAX\s*\(\s*sequence\s*\)', re.IGNORECASE)
+_TABLE_GROUPS = dict(acceptance_criteria={'current_criteria', 'criterion_values'},
+                     work_units={'work_unit_revisions', 'revision_criteria'})
+
+
+def _select_counts(statements):
+    """Count the SELECT statements of a traced call on intent_events and on the criteria and work-unit tables.
+
+    The intent_events count leaves out a read of one event by its primary key or of the session's largest sequence.
+    SQLite may pass a statement with its parameter values in place: sequence=5.
+    """
+    counts = dict(intent_events=0, **{group: 0 for group in _TABLE_GROUPS})
+    for statement in statements:
+        text = _SQL_LITERAL.sub("''", statement)
+        if not _SQL_READ.match(text):
+            continue
+        tables = {name.lower() for name in _SQL_TABLE.findall(text)}
+        for group, names in _TABLE_GROUPS.items():
+            counts[group] += bool(tables & names)
+        counts['intent_events'] += ('intent_events' in tables and not _EVENT_KEY_LOOKUP.search(text)
+                                    and not _LARGEST_SEQUENCE.match(text))
+    return counts
+
+
+def _row_bindings(root, table):
+    """The (native_input_record, input event ID) that each stored use or judgment binds, in insertion order.
+
+    The first stored use or judgment creates its table, so a missing table holds none.
+    """
+    with closing(sqlite3.connect(root / 'ghost-state.sqlite3')) as connection:
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is None:
+            return []
+        payloads = [json.loads(raw) for raw, in connection.execute(f'SELECT payload_json FROM {table} ORDER BY rowid')]
+    return [(payload['native_input_record'], payload['input_binding']['input_event_id']) for payload in payloads]
 
 
 def _measure_projection(case, result, capsule, observation, platform, message_index):
@@ -44,6 +90,52 @@ def _measure_projection(case, result, capsule, observation, platform, message_in
     return measurement
 
 
+class ClaudeBoundRowTests(unittest.TestCase):
+    def setUp(self):
+        self.message = dict(type='message', role='user', content=[dict(type='text', text='compare original')])
+        self.binding = route_fixture.ledger.build_input_observation(platform='claude', session_id='current',
+                                                                   raw_input='compare original')
+        self.native = use._Native.from_records({4: self.message, 5: self.message}, 'claude',
+            user_role_prompts=(4, 5), locator='/fixture/session.jsonl', link_keys={4: 'first', 5: 'second'},
+            input_start_offsets={4: 57, 5: 130})
+        self.sdk = dict(self.binding, context_only=True, native_input_record=4,
+                        native_transcript_path=self.native.locator, native_input_digest=use.json_digest(self.message))
+
+    def test_identical_prompt_text_is_no_row_evidence_even_for_the_current_input(self):
+        for locator in (None, dict(link_key=None, native_row=None, current=True)):
+            with self.subTest(locator=locator), self.assertRaisesRegex(use.ResponseUseRejected, ROW_UNAVAILABLE):
+                use._bound_input_row(self.native, self.binding, 'claude', locator=locator)
+
+    def test_keyless_sdk_uses_its_authenticated_row_before_a_repeated_prompt(self):
+        self.assertEqual(use._bound_input_row(self.native, self.sdk, 'claude'), (4, self.message))
+
+    def test_sdk_path_record_digest_and_text_each_bind_the_selected_row(self):
+        original = dict(cursor_key=native_transcript.cursor_key(self.native.locator), start_offset=57)
+        for locator in (None, dict(link_key='first', native_row=None), dict(link_key=None, native_row=original)):
+            for changed in (dict(native_input_record=6), dict(native_transcript_path='/other/session.jsonl'),
+                            dict(native_input_digest='changed')):
+                with self.subTest(locator=locator, changed=changed), self.assertRaisesRegex(
+                        use.ResponseUseRejected, 'Current SDK context must use its exact original native row and full message'):
+                    use._bound_input_row(self.native, dict(self.sdk, **changed), 'claude', locator=locator)
+            with self.assertRaisesRegex(use.ResponseUseRejected, 'The bound input message identity differs'):
+                use._bound_input_row(self.native, dict(self.sdk, input_digest='changed'), 'claude', locator=locator)
+
+    def test_key_precedes_a_conflicting_position_and_duplicate_keys_are_ambiguous(self):
+        later = dict(cursor_key=native_transcript.cursor_key(self.native.locator), start_offset=130)
+        locator = dict(link_key='first', native_row=later)
+        self.assertEqual(use._bound_input_row(self.native, self.binding, 'claude', locator=locator), (4, self.message))
+        self.native.link_keys[5] = 'first'
+        with self.assertRaisesRegex(use.ResponseUseRejected, ROW_UNAVAILABLE + ' or ambiguous'):
+            use._bound_input_row(self.native, self.sdk, 'claude', locator=locator)
+
+    def test_missing_key_or_position_does_not_fall_back_to_the_authenticated_sdk_row(self):
+        original = dict(cursor_key=native_transcript.cursor_key(self.native.locator), start_offset=57)
+        for locator in (dict(link_key='absent', native_row=original),
+                        dict(link_key=None, native_row=dict(original, start_offset=58))):
+            with self.subTest(locator=locator), self.assertRaisesRegex(use.ResponseUseRejected, ROW_UNAVAILABLE):
+                use._bound_input_row(self.native, self.sdk, 'claude', locator=locator)
+
+
 class ResponseContextUseTests(unittest.TestCase):
     def test_claude_owner_and_messages_use_one_snapshot_during_native_append(self):
         import claude_context_adapter as adapter
@@ -69,11 +161,11 @@ class ResponseContextUseTests(unittest.TestCase):
         with self.assertRaises(use.ResponseUseRejected):
             use._native(str(path), 'claude', 'current')
 
-    def setUp(self):
+    def setUp(self, turn_id=None):
         self.fixture = route_fixture.ResponseRouteTests()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
-        self.event = self.fixture.intake()
+        self.event = self.intake('implement first', turn_id)
         self.home = Path(self.fixture.tmp.name) / 'codex'
         self.log = self.home / 'sessions' / 'rollout-current.jsonl'
         self.log.parent.mkdir(parents=True)
@@ -81,7 +173,7 @@ class ResponseContextUseTests(unittest.TestCase):
         self.source_file.write_text(json.dumps({'needed': 'source body needed for this response',
                                                 'unleased': 'required independent source'}))
         self.observation = source_lookup.lookup(self.source_file, pointer='/needed')
-        self.first_prompt = self.user_role_item('implement first')
+        self.first_prompt = self.user_role_item('implement first', turn_id)
         self.call = dict(type='custom_tool_call', call_id='lookup', name='exec', input='read selected original')
         self.rows = [dict(type='session_meta', payload={'id': 'current'}),
                      dict(type='response_item', payload=self.first_prompt),
@@ -91,8 +183,18 @@ class ResponseContextUseTests(unittest.TestCase):
                            CODEX_THREAD_ID='current', GHOST_ALICE_CODEX_DIR=str(self.home))
         self.write_rows()
 
-    def user_role_item(self, text):
-        return dict(type='message', role='user', content=[dict(type='input_text', text=text)])
+    def intake(self, text, turn_id=None):
+        """Record an input as the Codex hook does; with a turn ID, the input event carries it as its link key."""
+        if turn_id is None:
+            return self.fixture.intake(text)
+        route_fixture.ledger.record_turn(**self.fixture.coords, raw_input=text, recording_path='hook', link_key=turn_id)
+        return route_fixture.ledger.read_session_state(**self.fixture.coords)['latest_input_event_id']
+
+    def user_role_item(self, text, turn_id=None):
+        item = dict(type='message', role='user', content=[dict(type='input_text', text=text)])
+        if turn_id is not None:
+            item['internal_chat_message_metadata_passthrough'] = dict(turn_id=turn_id)
+        return item
 
     def write_rows(self):
         self.log.write_text(''.join(json.dumps(row) + '\n' for row in self.rows))
@@ -108,10 +210,10 @@ class ResponseContextUseTests(unittest.TestCase):
             purpose=kwargs.pop('purpose', 'Compare the selected original for this answer'),
             **kwargs)
 
-    def output(self, receipt, payload=None):
+    def output(self, receipt, payload=None, call_id='lookup'):
         producer = dict(self.observation, use_reference=receipt['reference'])
         value = producer if payload is None else payload(producer)
-        output = dict(type='custom_tool_call_output', call_id='lookup',
+        output = dict(type='custom_tool_call_output', call_id=call_id,
                       output=[dict(type='input_text', text=json.dumps(value))])
         self.append(output)
         return output
@@ -143,6 +245,33 @@ class ResponseContextUseTests(unittest.TestCase):
 
     def select(self, request=None):
         return use.select_uses(self.request() if request is None else request, self.fixture.root, self.home)
+
+    def traced_judgments(self, receipts):
+        """The judgment result and the SQL statements that record_use_judgments runs in its parent transaction."""
+        core, root, _ = use.core_api._coordinates(self.source)
+        statements = []
+        with core._transaction(root) as connection:
+            connection.set_trace_callback(statements.append)
+            try:
+                recorded = self.judge(receipts, transaction=connection)
+            finally:
+                connection.set_trace_callback(None)
+        return recorded, statements
+
+    def traced_selection(self):
+        """The selection result and the SQL statements that select_uses runs on its ledger connection."""
+        core, _, _ = use.core_api._coordinates(self.source)
+        statements, read = [], core._read_connection
+
+        @contextmanager
+        def traced(ledger_root, transaction=None):
+            with read(ledger_root, transaction) as connection:
+                if connection is not None:
+                    connection.set_trace_callback(statements.append)
+                yield connection
+
+        with patch.object(core, '_read_connection', traced):
+            return self.select(), statements
 
     def test_explicit_replace_changes_same_response_and_multiple_next_inputs(self):
         receipt = self.record()
@@ -382,13 +511,82 @@ class ResponseContextUseTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 self.judge(receipt, **{key: value})
 
-    def test_stale_event_and_foreign_native_owner_cannot_record(self):
+    def test_earlier_keyed_input_records_use_after_new_input_and_foreign_native_owner_cannot_record(self):
+        self.setUp(turn_id='turn-1')
         self.fixture.intake('new user-role prompt')
-        with self.assertRaises(ValueError):
-            self.record()
+        self.assertEqual(self.record()['status'], 'recorded')
+        self.assertEqual(_row_bindings(self.fixture.root, 'core_response_context_uses'), [(2, self.event)])
         self.source['CODEX_THREAD_ID'] = 'other'
         with self.assertRaises(ValueError):
             self.record(event=None)
+
+    def test_steer_input_in_the_same_turn_leaves_use_and_judgment_on_the_named_input_row(self):
+        self.setUp(turn_id='turn-1')
+        steer = 'Also compare the second section'
+        self.intake(steer, 'turn-1')
+        self.append(self.user_role_item(steer, 'turn-1'))
+        receipt = self.record()
+        self.output(receipt)
+        self.assertEqual(self.judge(receipt)['judgment_count'], 1)
+        self.assertEqual(_row_bindings(self.fixture.root, 'core_response_context_uses')
+                         + _row_bindings(self.fixture.root, 'core_response_use_judgments'), [(2, self.event)] * 2)
+
+    def test_repeated_text_in_one_turn_cannot_claim_the_only_visible_row(self):
+        self.setUp(turn_id='turn-1')
+        repeated = self.intake('implement first', 'turn-1')
+        self.append(dict(self.call, call_id='after-repeat'))
+        for event in (self.event, repeated):
+            with self.subTest(event=event), self.assertRaisesRegex(use.ResponseUseRejected, 'ambiguous'):
+                self.record(event=event, call_id='after-repeat')
+        self.append(self.user_role_item('implement first', 'turn-1'))
+        with self.assertRaisesRegex(use.ResponseUseRejected, 'ambiguous'):
+            self.record(event=repeated)
+
+    def test_repeated_text_in_another_turn_has_its_own_row(self):
+        self.setUp(turn_id='turn-1')
+        repeated = self.intake('implement first', 'turn-2')
+        self.append(self.user_role_item('implement first', 'turn-2'))
+        self.append(dict(self.call, call_id='after-repeat'))
+        self.record(event=repeated, call_id='after-repeat')
+        self.assertEqual(_row_bindings(self.fixture.root, 'core_response_context_uses'), [(4, repeated)])
+
+    def test_input_whose_turn_key_names_no_transcript_row_cannot_record_even_when_current(self):
+        self.setUp(turn_id='turn-1')
+        del self.first_prompt['internal_chat_message_metadata_passthrough']
+        self.write_rows()
+        with self.assertRaises(use.ResponseUseRejected) as caught:
+            self.record()
+        # No user message carries the key, so the keyed row is missing from the snapshot.
+        self.assertEqual(str(caught.exception), ROW_UNAVAILABLE)
+
+    def test_unkeyed_earlier_input_with_the_current_text_is_unavailable_and_current_input_uses_its_row(self):
+        current = self.fixture.intake('implement first')
+        self.append(self.user_role_item('implement first'))
+        self.append(dict(self.call, call_id='after-current'))
+        with self.assertRaises(use.ResponseUseRejected) as caught:
+            self.record(call_id='lookup')
+        self.assertEqual(str(caught.exception), ROW_UNAVAILABLE)
+        self.record(event=current, call_id='after-current')
+        self.assertEqual(_row_bindings(self.fixture.root, 'core_response_context_uses'), [(4, current)])
+
+    def test_judgment_and_selection_select_statement_counts_do_not_grow_with_recorded_uses(self):
+        counts = {}
+        for count in (2, 30):
+            self.setUp()
+            receipts = []
+            for number in range(count):
+                call_id = 'lookup' if number == 0 else f'lookup-{number}'
+                if number:
+                    self.append(dict(self.call, call_id=call_id))
+                receipts.append(self.record(call_id=call_id))
+                self.output(receipts[-1], call_id=call_id)
+            recorded, judged = self.traced_judgments(receipts)
+            result, selected = self.traced_selection()
+            self.assertEqual(recorded['judgment_count'], count)
+            self.assertEqual((result.state, len(result.observations)), ('selected', count))
+            counts[count] = dict(record_use_judgments=_select_counts(judged), select_uses=_select_counts(selected))
+            self.assertTrue(all(counted['intent_events'] for counted in counts[count].values()))
+        self.assertEqual(counts[2], counts[30])
 
     def test_missing_ambiguous_or_already_returned_calls_cannot_bind(self):
         second_call = dict(self.call, call_id='other')
@@ -675,7 +873,7 @@ class ResponseContextUseTests(unittest.TestCase):
         self.assertEqual(self.log.read_bytes(), original_bytes)
 
 
-class ClaudeResponseContextUseTests(unittest.TestCase):
+class _ClaudeUseFixture(unittest.TestCase):
     """Unsigned substitutions retain SDK envelopes; signed prefixes have separate cases."""
     def setUp(self, session='current'):
         self.fixture = route_fixture.ResponseRouteTests()
@@ -712,8 +910,31 @@ class ClaudeResponseContextUseTests(unittest.TestCase):
     def write_rows(self):
         self.log.write_text(''.join(json.dumps(row) + '\n' for row in self.rows))
 
-    def record(self):
-        return use.record_use(self.source, self.event, self.observation,
+    def owned(self, row):
+        """A row of the shared native row shapes, owned by this session."""
+        return dict(row, sessionId=self.session)
+
+    def row_span(self, record):
+        """The byte offsets of a transcript row: its start and the end after its LF."""
+        lines = self.log.read_bytes().split(b'\n')[:-1]
+        start = sum(len(line) + 1 for line in lines[:record - 1])
+        return start, start + len(lines[record - 1]) + 1
+
+    def resolve_row(self, input_event_id, record, *, link_key, cursor_key=None, span=None):
+        """Record the native-input-resolved event that names the input's row by its link key and byte position."""
+        start, end = self.row_span(record) if span is None else span
+        core, root, owner = use.core_api._coordinates(self.source)
+        with core._transaction(root) as connection:
+            core._write_state_and_event(connection, core._stored_state(connection, **owner), dict(
+                ts=core.utc_now(), event='native-input-resolved', **owner,
+                transport_observation_id=f'{record:032x}',
+                actor=native_transcript.native_input_actor(self.rows[record - 1]) or 'unknown',
+                native_row=dict(cursor_key=cursor_key or native_transcript.cursor_key(self.log),
+                                start_offset=start, end_offset=end),
+                input_event_id=input_event_id, link_key=link_key))
+
+    def record(self, event=None):
+        return use.record_use(self.source, self.event if event is None else event, self.observation,
                               purpose='Compare the selected original for this answer')
 
     def close(self, receipt, stop_reason='end_turn', judgment=True, signed=False, wrapper=False):
@@ -736,9 +957,12 @@ class ClaudeResponseContextUseTests(unittest.TestCase):
         self.write_rows()
 
     def next_sdk_prompt(self, text='another SDK prompt'):
-        self.fixture.intake(text)
-        self.rows.append(self.row('user', text, promptSource='sdk', turnOrigin='sdk'))
+        event = self.fixture.intake(text)
+        key = f'input-{len(self.rows) + 1}'
+        self.rows.append(self.row('user', text, promptSource='sdk', turnOrigin='sdk', uuid=key))
         self.write_rows()
+        self.resolve_row(event, len(self.rows), link_key=key)
+        return event
 
     def request(self):
         return dict(messages=[dict(role=r['message']['role'], content=copy.deepcopy(r['message']['content']))
@@ -747,6 +971,14 @@ class ClaudeResponseContextUseTests(unittest.TestCase):
     def select(self, request=None):
         return use.select_uses(self.request() if request is None else request, self.fixture.root, self.home,
                                platform='claude', session_id=self.session)
+
+
+class ClaudeResponseContextUseTests(_ClaudeUseFixture):
+    def setUp(self, session='current'):
+        super().setUp(session)
+        self.rows[0]['uuid'] = 'original-input'
+        self.write_rows()
+        self.resolve_row(self.event, 1, link_key='original-input')
 
     def test_server_whole_result_omit_cannot_clear_active_kept_producer(self):
         import context_lifecycle as lifecycle
@@ -989,14 +1221,82 @@ class ClaudeResponseContextUseTests(unittest.TestCase):
         self.assertIn('independent required sibling', json.dumps(selected.request))
         self.assertEqual(selected.request['messages'][:3], self.request()['messages'][:3])
 
-    def test_explicit_stale_event_is_rejected_even_when_none_can_resolve_current(self):
-        receipt = self.record(); self.close(receipt, judgment=False); self.next_sdk_prompt()
-        judgment = [dict(use_reference=receipt['reference'], disposition='replace', summary='Result was compared',
-                         next_need='Use the conclusion for the next decision')]
-        with self.assertRaises(ValueError):
-            use.record_use_judgments(self.source, self.event, judgment)
-        use.record_use_judgments(self.source, None, judgment)
-        self.assertEqual(self.select().state, 'selected')
+    def test_explicit_judgment_uses_the_earlier_input_and_an_unnamed_one_uses_the_latest(self):
+        for explicit in (True, False):
+            with self.subTest(explicit=explicit):
+                self.setUp()
+                receipt = self.record()
+                self.close(receipt, judgment=False)
+                current = self.next_sdk_prompt()
+                judgment = [dict(use_reference=receipt['reference'], disposition='replace', summary='Result was compared',
+                                 next_need='Use the conclusion for the next decision')]
+                use.record_use_judgments(self.source, self.event if explicit else None, judgment)
+                self.assertEqual(_row_bindings(self.fixture.root, 'core_response_use_judgments'),
+                                 [(1, self.event) if explicit else (len(self.rows), current)])
+                self.assertEqual(self.select().state, 'selected')
+
+    def test_unproven_rows_cannot_change_any_context_history_or_current_reference(self):
+        import context_lifecycle as lifecycle
+        import test_claude_context_intake as intake
+        core = route_fixture.ledger
+        for condition in ('legacy', 'pending', 'unlocated'):
+            with self.subTest(condition=condition):
+                self.setUp()
+                receipt = self.record()
+                self.close(receipt)
+                choice = dict(kind='output', record=4, block_index=0, disposition='omit',
+                              summary='Already read', next_need='Open original when needed')
+                lifecycle.record_disposition(self.source, self.event, [choice])
+                text = 'compare original'
+                if condition == 'legacy':
+                    observed = core.build_input_observation(platform='claude', session_id=self.session, raw_input=text)
+                    observed.pop('observed_at_microseconds', None)
+                    core.record_turn(**self.fixture.coords, raw_input=text, recording_path='hook', observation=observed)
+                else:
+                    observed = intake.stage_input(self.fixture.coords, self.log, text, 'unresolved')
+                event = observed['input_event_id']
+                self.rows.extend([self.row('user', text, promptSource='sdk', turnOrigin='sdk'),
+                                  self.row('user', text, promptSource='sdk', turnOrigin='sdk'),
+                                  self.row('assistant', [dict(self.call, id='next-read')], stop_reason='tool_use')])
+                self.write_rows()
+                if condition == 'unlocated':
+                    later = intake.stage_input(self.fixture.coords, self.log, 'Later request', 'later')
+                    row = self.row('user', 'Later request', uuid='later-row', promptId='later')
+                    self.rows.extend([row, intake.input_id_row(row, later)])
+                    self.write_rows()
+                    self.assertFalse(core.reconcile_native_inputs(**self.fixture.coords)['pending_native_inputs'])
+                    self.assertEqual([e['input_event_id'] for e in core.read_session_events(**self.fixture.coords)
+                                      if e['event'] == 'native-input-unlocated'], [event])
+                judgment = dict(use_reference=receipt['reference'], disposition='keep',
+                                summary='Keep original', next_need='Compare the relevant wording')
+                before = self.ledger_rows()
+                with self.assertRaisesRegex(use.ResponseUseRejected, ROW_UNAVAILABLE):
+                    self.record(event)
+                with self.assertRaisesRegex(use.ResponseUseRejected, ROW_UNAVAILABLE):
+                    use.record_use_judgments(self.source, event, [judgment])
+                with self.assertRaisesRegex(lifecycle.ContextSelectionRejected, ROW_UNAVAILABLE):
+                    lifecycle.record_disposition(self.source, event, [dict(choice, disposition='keep')])
+                with self.assertRaisesRegex(lifecycle.ContextSelectionRejected, ROW_UNAVAILABLE):
+                    lifecycle.locate_outputs(self.source, event, 'required sibling')
+                if condition != 'unlocated':
+                    reason = 'Native content intake remains pending' if condition == 'pending' else ROW_UNAVAILABLE
+                    exception = lifecycle.ContextSelectionRejected if condition == 'pending' else use.ResponseUseRejected
+                    with self.assertRaisesRegex(exception, reason):
+                        use.record_use_judgments(self.source, None, [judgment])
+                    request = self.request()
+                    selected = self.select(request)
+                    manual = lifecycle._select_claude_request(request, self.fixture.root, self.home, self.session)
+                    for result, expected in ((selected, 'use-binding-unverified'), (manual, 'selection-unverified')):
+                        self.assertEqual((result.state, result.reason), ('preserved', expected))
+                        self.assertIs(result.request, request)
+                        self.assertEqual(result.observations, ())
+                    if condition == 'legacy':
+                        with patch('time.sleep', side_effect=AssertionError('No input is waiting for a row')):
+                            prepared = lifecycle.prepare_native_request(request, self.fixture.root, self.home,
+                                platform='claude', session_id=self.session)
+                        self.assertEqual(prepared.state, 'preserved')
+                        self.assertIs(prepared.request, request)
+                self.assertEqual(self.ledger_rows(), before)
 
     def test_claude_model_projection_keeps_one_original_without_authentication_proofs(self):
         receipt = self.record()
@@ -1130,6 +1430,151 @@ class ClaudeResponseContextUseTests(unittest.TestCase):
             self.assertEqual(observed['forwarded_wire_sha256'], hashlib.sha256(wire).hexdigest())
         self.assertEqual(self.log.read_bytes(), before_native)
         self.assertEqual(self.ledger_rows(), before_ledger)
+
+
+class ClaudeInputRowUseTests(_ClaudeUseFixture):
+    def test_queued_human_input_leaves_use_and_judgment_on_the_named_input_row_whatever_the_last_input_row(self):
+        last_rows = {
+            'queued input': None,
+            'task notification': lambda: self.row('user', '<task-notification>peer result</task-notification>',
+                promptSource='system', turnOrigin='task_notification',
+                origin={'kind': 'task-notification', 'producer': 'session-task'}),
+            'app event': lambda: self.owned(shapes.queued_app_event()),
+            'Try again': lambda: self.owned(shapes.queued(dict(type='queued_command', commandMode='prompt',
+                                                               prompt='Try again', rowSource='local'))),
+        }
+        cases = [(key, name, row) for key in ('first-input-row', None) for name, row in last_rows.items()]
+        for key, label, last_row in cases:
+            with self.subTest(link_key=key, last_input_row=label):
+                self.setUp()
+                if key:
+                    self.rows[0]['uuid'] = key
+                    self.write_rows()
+                # With a key, give position evidence that would point at a different row.
+                span = self.row_span(2 if key else 1)
+                self.resolve_row(self.event, 1, link_key=key, span=span)
+                core, root, owner = use.core_api._coordinates(self.source)
+                with core._read_connection(root) as connection:
+                    locator = core._input_row_locator(connection, owner['platform'], self.session, self.event)
+                self.assertEqual(locator['link_key'], key)
+                self.assertEqual(locator['native_row']['start_offset'], span[0])
+                queued = 'Also compare the cached summary'
+                import test_claude_context_intake as intake
+                staged = intake.stage_input(self.fixture.coords, self.log, queued)
+                queued_row = dict(self.owned(shapes.queued_human(queued)), uuid='queued-input')
+                self.rows.extend([queued_row, intake.input_id_row(queued_row, staged)])
+                self.write_rows()
+                self.assertFalse(core.reconcile_native_inputs(**self.fixture.coords)['pending_native_inputs'])
+                if last_row is not None:
+                    self.rows.append(last_row())
+                self.write_rows()
+                receipt = self.record()
+                self.close(receipt)
+                self.assertEqual(_row_bindings(self.fixture.root, 'core_response_context_uses')
+                                 + _row_bindings(self.fixture.root, 'core_response_use_judgments'),
+                                 [(1, self.event)] * 2)
+
+    def test_input_whose_recorded_key_or_position_names_no_transcript_row_cannot_record_even_when_current(self):
+        for named_by in ('key', 'position'):
+            with self.subTest(named_by=named_by):
+                self.setUp()
+                if named_by == 'key':
+                    self.resolve_row(self.event, 1, link_key='absent-row')
+                else:
+                    end = len(self.log.read_bytes())
+                    self.resolve_row(self.event, 1, link_key=None, span=(end, end + 1))
+                with self.assertRaises(use.ResponseUseRejected) as caught:
+                    self.record()
+                self.assertEqual(str(caught.exception), ROW_UNAVAILABLE)
+
+    def test_unkeyed_earlier_input_with_the_current_text_is_unavailable_and_current_input_uses_its_key(self):
+        self.rows = [self.rows[0],
+                     self.row('assistant', [dict(type='text', text='Answer to the first request')], stop_reason='end_turn'),
+                     self.row('user', 'compare original', promptSource='sdk', turnOrigin='sdk'),
+                     self.row('assistant', [self.call], stop_reason='tool_use')]
+        self.write_rows()
+        current = self.fixture.intake('compare original')
+        self.rows[2]['uuid'] = 'second-input-row'
+        self.write_rows()
+        self.resolve_row(current, 3, link_key='second-input-row')
+        with self.assertRaises(use.ResponseUseRejected) as caught:
+            self.record()
+        self.assertEqual(str(caught.exception), ROW_UNAVAILABLE)
+        self.record(current)
+        self.assertEqual(_row_bindings(self.fixture.root, 'core_response_context_uses'), [(3, current)])
+
+    def test_unkeyed_current_input_cannot_record_even_with_an_empty_queue_and_identical_prompt(self):
+        self.rows.insert(2, self.row('user', 'compare original'))
+        self.write_rows()
+        state = route_fixture.ledger.read_session_state(**self.fixture.coords)
+        self.assertEqual(state['latest_input_event_id'], self.event)
+        self.assertFalse(state.get('pending_native_inputs'))
+        with self.assertRaises(use.ResponseUseRejected) as caught:
+            self.record()
+        self.assertEqual(str(caught.exception), ROW_UNAVAILABLE)
+        self.assertEqual(_row_bindings(self.fixture.root, 'core_response_context_uses'), [])
+
+    def test_input_named_by_its_task_notification_row_key_records_use_and_judgment_that_selection_applies(self):
+        notification = '<task-notification>peer result</task-notification>'
+        self.rows = [self.rows[0],
+                     self.row('assistant', [dict(type='text', text='Answer to the compared original')],
+                              stop_reason='end_turn'),
+                     self.row('user', notification, promptSource='system', turnOrigin='task_notification',
+                              origin={'kind': 'task-notification', 'producer': 'session-task'},
+                              uuid='notification-row'),
+                     self.row('assistant', [self.call], stop_reason='tool_use')]
+        self.write_rows()
+        self.event = self.fixture.intake(notification)
+        self.resolve_row(self.event, 3, link_key='notification-row')
+        receipt = self.record()
+        self.close(receipt)
+        self.assertEqual(_row_bindings(self.fixture.root, 'core_response_context_uses')
+                         + _row_bindings(self.fixture.root, 'core_response_use_judgments'), [(3, self.event)] * 2)
+        for later_input in (False, True):
+            with self.subTest(later_input=later_input):
+                if later_input:
+                    self.next_sdk_prompt()
+                result = self.select()
+                self.assertEqual((result.state, len(result.observations)), ('selected', 1))
+                self.assertNotIn(self.observation['value'], json.dumps(result.request))
+                self.assertIn('The selected source was compared; its uncertainty remains', json.dumps(result.request))
+
+    def test_uuidless_row_at_its_recorded_position_binds_an_earlier_input_only_under_the_transcript_path_key(self):
+        for key in ('transcript path', 'device and inode', 'other transcript'):
+            with self.subTest(cursor_key=key):
+                self.setUp()
+                earlier_text = 'compare the second original'
+                self.rows = [self.rows[0],
+                             self.row('assistant', [dict(type='text', text='Answer to the first request')],
+                                      stop_reason='end_turn'),
+                             self.row('user', earlier_text, promptSource='sdk', turnOrigin='sdk'),
+                             self.row('assistant', [self.call], stop_reason='tool_use'),
+                             self.row('user', 'next request', promptSource='sdk', turnOrigin='sdk')]
+                self.write_rows()
+                earlier = self.fixture.intake(earlier_text)
+                self.fixture.intake('next request')
+                identity = self.log.stat()
+                cursor_key = {
+                    'transcript path': native_transcript.cursor_key(self.log),
+                    # The key of an earlier release: a digest of the resolved path, device number and inode.
+                    'device and inode': hashlib.sha256(json.dumps(
+                        [str(self.log.resolve()), identity.st_dev, identity.st_ino]).encode()).hexdigest(),
+                    'other transcript': native_transcript.cursor_key(self.log.with_name('other.jsonl')),
+                }[key]
+                self.resolve_row(earlier, 3, link_key=None, cursor_key=cursor_key)
+                core, root, owner = use.core_api._coordinates(self.source)
+                with core._read_connection(root) as connection:
+                    binding = use._binding(self.source, earlier, transaction=connection)
+                    locator = core._input_row_locator(connection, owner['platform'], owner['session_id'], earlier)
+                self.assertEqual((locator['link_key'], locator['current']), (None, False))
+                native = use._native(str(self.log), 'claude', self.session)
+                if key == 'transcript path':
+                    self.assertEqual(use._bound_input_row(native, binding, 'claude', locator=locator),
+                                     (3, native.records[3]))
+                    continue
+                with self.assertRaises(use.ResponseUseRejected) as caught:
+                    use._bound_input_row(native, binding, 'claude', locator=locator)
+                self.assertEqual(str(caught.exception), ROW_UNAVAILABLE)
 
 
 if __name__ == '__main__':

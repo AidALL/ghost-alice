@@ -37,7 +37,12 @@ class ClaudeNativeReadinessTests(unittest.TestCase):
             if not observed.wait(1):
                 return
             try:
-                self.fixture.append(row)
+                if row.get('promptId') == 'delayed-sdk':
+                    self.fixture.rows.extend([row, fixtures.input_id_row(row, self.observation)])
+                    with self.fixture.log.open('a') as stream:
+                        stream.write(''.join(json.dumps(item) + '\n' for item in self.fixture.rows[-2:]))
+                else:
+                    self.fixture.append(row)
             except Exception as error:
                 errors.append(error)
             finally:
@@ -54,15 +59,67 @@ class ClaudeNativeReadinessTests(unittest.TestCase):
 
     def delayed_input(self):
         f = self.fixture
-        core.stage_native_input(**f.coords,raw_input='A new content decision.',prompt_id='delayed-sdk',transcript_path=str(f.log))
+        self.observation = fixtures.stage_input(f.coords, f.log, 'A new content decision.', 'delayed-sdk')
         return f.row('user','A new content decision.',promptId='delayed-sdk',entrypoint='sdk-cli',userType='external',
             promptSource='sdk',turnOrigin='sdk')
+
+    def readiness(self, request):
+        f = self.fixture
+        owner = dict(platform='claude', session_id='current')
+        return lifecycle._claude_native_readiness(core, f.fixture.root, owner, f.source, request,
+            core.read_session_state(**f.coords), ('context-management-2025-06-27',))
+
+    def test_distinct_queued_prompt_ids_are_not_an_append_condition(self):
+        f = self.fixture
+        f.append(self.publication_result())
+        row = self.delayed_input()
+        request = f.request()
+        request['messages'].append(row['message'])
+        self.assertEqual(self.readiness(request), 'pending-input')
+        for prompt in ('other-1', 'other-2'):
+            f.append(f.row('user', row['message']['content'], promptId=prompt, promptSource='queued'))
+        self.assertIsNone(self.readiness(request))
+
+    def test_an_already_assigned_queued_prompt_does_not_block_a_later_delayed_prompt(self):
+        f = self.fixture
+        f.append(self.publication_result())
+        previous = f.stage('Queued before the new decision.', metadata=dict(promptSource='queued'))
+        self.assertFalse(core.reconcile_native_inputs(**f.coords)['pending_native_inputs'])
+        row = self.delayed_input()
+        request = f.request()
+        request['messages'].append(row['message'])
+        pending = core.read_session_state(**f.coords)['pending_native_inputs'][0]
+        self.assertEqual(pending['scan_boundary'], previous['transcript_boundary'])
+        self.assertLess(pending['scan_boundary']['offset'], pending['transcript_boundary']['offset'])
+        self.assertEqual(self.readiness(request), 'pending-input')
+
+    def test_a_hook_chain_pointing_to_an_already_assigned_prompt_is_not_ready(self):
+        f = self.fixture
+        f.append(self.publication_result())
+        f.stage('A new content decision.', metadata=dict(promptSource='queued'))
+        self.assertFalse(core.reconcile_native_inputs(**f.coords)['pending_native_inputs'])
+        prompt = f.rows[-2]
+        row = self.delayed_input()
+        request = f.request()
+        request['messages'].append(row['message'])
+        f.append(dict(fixtures.input_id_row(prompt, self.observation), uuid='duplicate-parent'))
+        self.assertEqual(self.readiness(request), 'pending-input')
+        self.assertTrue(core.reconcile_native_inputs(**f.coords)['pending_native_inputs'])
+
+    def test_unassigned_queued_row_before_the_current_hook_still_excludes_a_wait(self):
+        f = self.fixture
+        f.append(self.publication_result())
+        f.append(f.row('user', 'A new content decision.', promptId='prior', promptSource='queued'))
+        self.delayed_input()
+        self.assertIsNone(self.readiness(f.request()))
+        f.append(fixtures.input_id_row(f.rows[-1], self.observation))
+        self.assertEqual(self.readiness(f.request()), 'input-ready')
 
     def test_generation_waits_for_the_exact_staged_sdk_native_append(self):
         f = self.fixture; f.append(self.publication_result())
         row = self.delayed_input(); request = f.request(); request['messages'].append(copy.deepcopy(row['message']))
         observed, committed, errors = self.delayed_append(row)
-        native = core._shared_module('native_transcript'); resolve = native.resolve_staged_input
+        native = fixtures.adapter; resolve = native.resolve_staged_input
         def real_resolver(*args,**kwargs):
             result = resolve(*args,**kwargs)
             if args[0].get('native_prompt_id')=='delayed-sdk' and result is None:
@@ -75,7 +132,7 @@ class ClaudeNativeReadinessTests(unittest.TestCase):
         self.assertEqual(result.request['messages'],request['messages'])
         state = core.read_session_state(**f.coords)
         self.assertFalse(state['pending_native_inputs'])
-        self.assertEqual(state['latest_input_event_id'],'')
+        self.assertEqual(state['latest_input_event_id'], self.observation['input_event_id'])
 
     def test_generation_waits_for_the_named_completed_native_publication_result(self):
         f = self.fixture; row = self.publication_result(); request = f.request()
@@ -115,14 +172,29 @@ class ClaudeNativeReadinessTests(unittest.TestCase):
         with patch('time.sleep',side_effect=AssertionError('A different transport cannot become readiness')):
             self.assertEqual(self.prepare(request).state,'preserved')
 
-    def test_unknown_and_contradictory_current_origin_never_waits_or_gains_authority(self):
-        f = self.fixture; f.append(self.publication_result())
-        row = self.delayed_input(); row['origin']={'kind':'unknown'}; f.append(row)
-        before = core.read_session_state(**f.coords)
-        with patch('time.sleep',side_effect=AssertionError('A committed unknown actor cannot become readiness')):
+    def test_a_located_row_is_ready_even_when_the_sender_is_unknown(self):
+        f = self.fixture
+        f.append(self.publication_result())
+        row = self.delayed_input()
+        row['origin'] = {'kind': 'unknown'}
+        f.append(row)
+        self.assertIsNone(self.readiness(f.request()))
+        f.append(fixtures.input_id_row(row, self.observation))
+        self.assertEqual(self.readiness(f.request()), 'input-ready')
+        with patch('time.sleep', side_effect=AssertionError('A located input is ready')):
             result = self.prepare(f.request())
-        self.assertEqual(result.state,'preserved')
-        self.assertEqual(core.read_session_state(**f.coords),before)
+        self.assertEqual(result.state, 'selected')
+        self.assertFalse(core.read_session_state(**f.coords)['pending_native_inputs'])
+        self.assertEqual(core.read_session_events(**f.coords)[-1]['actor'], 'unknown')
+
+    def test_snapshot_io_failure_does_not_nominate_a_wait(self):
+        f = self.fixture
+        f.append(self.publication_result())
+        row = self.delayed_input()
+        request = f.request()
+        request['messages'].append(row['message'])
+        with patch.object(fixtures.adapter.TranscriptSnapshot, 'read', side_effect=OSError):
+            self.assertIsNone(self.readiness(request))
 
     def test_missing_original_or_changed_prefix_never_waits(self):
         f = self.fixture; f.append(self.publication_result()); row = self.delayed_input()
@@ -239,7 +311,7 @@ class ClaudeNativeReadinessTests(unittest.TestCase):
         uses.record_use_judgments(f.source,None,[dict(use_reference=receipt['reference'],disposition=disposition,
             summary='The producer original or conclusion remains necessary.',next_need='Compare the original when its wording is needed.')])
         f.append(f.row('assistant',[dict(type='tool_use',id='wait-carrier',name='Bash',input={'command':'publish current use'})]))
-        choice = dict(f.choice,record=6)
+        choice = dict(f.choice,record=len(f.rows)-1)
         independent = dict(f.choice,disposition=independent_disposition) if independent_disposition else f.choice
         self.receipt = lifecycle.record_disposition(f.source,None,[independent,choice],project_replacements=True)
         result = f.row('user',[dict(type='tool_result',tool_use_id='wait-carrier',content=json.dumps(self.receipt),is_error=False)])
@@ -314,7 +386,7 @@ class ClaudeNativeReadinessTests(unittest.TestCase):
         row = self.delayed_input(); request = f.request(); request['messages'].append(row['message'])
         self.assertEqual(f.select(request).state,'preserved')
         observed, committed, errors = self.delayed_append(row)
-        native = core._shared_module('native_transcript'); resolve = native.resolve_staged_input
+        native = fixtures.adapter; resolve = native.resolve_staged_input
         def resolver(*args,**kwargs):
             result = resolve(*args,**kwargs)
             if args[0].get('native_prompt_id')=='delayed-sdk' and result is None:observed.set()
@@ -367,7 +439,7 @@ class ClaudeNativeReadinessTests(unittest.TestCase):
                 _inspect=inspected,_retained_boundary=(len(f.rows)+1,len(request['messages'])-1))
         self.assertIs(result.request,request)
         self.assertEqual((result.state,result.reason,result.observations),('preserved','selection-inspected',()))
-        self.assertEqual(inspected,[dict(use_reference=receipt['reference'],disposition='replace',record=6,block_indices=(0,))])
+        self.assertEqual(inspected,[dict(use_reference=receipt['reference'],disposition='replace',record=7,block_indices=(0,))])
         self.assertEqual(core.read_session_state(**f.coords),before)
         self.assertEqual(f.log.read_bytes(),original)
 
@@ -402,7 +474,7 @@ class ClaudeNativeReadinessTests(unittest.TestCase):
         self.receipt = lifecycle.record_disposition(f.source,None,[dict(f.choice,disposition='omit'),old_text])
         f.append(self.publication_result())
         text = f.rows[0]['message']['content']
-        core.stage_native_input(**f.coords,raw_input=text,prompt_id='equal-sdk',transcript_path=str(f.log))
+        fixtures.stage_input(f.coords, f.log, text, 'equal-sdk')
         row = f.row('user',text,promptId='equal-sdk',entrypoint='sdk-cli',userType='external',promptSource='sdk',turnOrigin='sdk')
         request = f.request(); request['messages'] = request['messages'][1:]+[row['message']]
         with patch('time.sleep',side_effect=AssertionError('The current wire input is protected')):

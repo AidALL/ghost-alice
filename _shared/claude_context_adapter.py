@@ -4,14 +4,29 @@ This module does not read credentials, choose consumed content, contact a model,
 or modify originals.
 """
 import copy
+import hashlib
+from itertools import chain
+import json
 from pathlib import Path
 import re
 
 import install_destination
-from native_transcript import native_input_actor, correlate_prompt_index
-from source_reference import json_digest
+import native_transcript
+from native_transcript import (_candidate_texts, _row_content, _text_blocks, correlate_prompt_index,
+                               is_task_notification, is_user_role_prompt, matches_input_text, native_input_actor)
+from source_reference import json_digest, matches_input, reference_source_prefix, SourceReferenceError
+from text_lines import committed_byte_lines
 
 platform = 'claude'
+# Start of the line that names an input by Ghost-ALICE's ID. The host stores the systemMessage of a
+# UserPromptSubmit hook in an attachment row under the prompt's row; a message with this line names that input.
+INPUT_ID_LINE_PREFIX = 'ghost-alice-input-id: '
+# Text of the single block in the row the host writes when the user interrupts a turn.
+INTERRUPT_TEXTS = ('[Request interrupted by user]', '[Request interrupted by user for tool use]')
+# Leading tag of the rows the host writes for a built-in slash command and for its output.
+LOCAL_COMMAND_TAGS = ('<command-name>', '<local-command-stdout>')
+# Bytes hashed per read of the part of a transcript that a partial read did not load.
+PREFIX_HASH_CHUNK_BYTES = 65536
 
 
 class NativeContextRejected(ValueError):
@@ -50,6 +65,12 @@ def claude_home(source):
             or str(install_destination.home_directory(source) / '.claude'))
 
 
+def hook_transcript_path(hook_payload):
+    """Return the absolute transcript path supplied by a Claude hook."""
+    path = hook_payload.get('transcript_path') or hook_payload.get('transcriptPath')
+    return path if isinstance(path, str) and Path(path).is_absolute() else None
+
+
 def native_path(home, session):
     """Return the unique exact-session transcript, or None when unavailable."""
     if (not isinstance(session, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', session)
@@ -83,7 +104,7 @@ def native_records_from_rows(rows):
     for record, row in rows.items():
         if not isinstance(row, dict):
             raise NativeContextRejected('A native JSONL object is required')
-        if row.get('type') == 'attachment' and native_input_actor(row) in ('human', 'notification', 'context'):
+        if is_content_user_attachment(row):
             records[record] = _normalize_message('user', row['attachment']['prompt'])
             continue
         if row.get('type') not in ('user', 'assistant'):
@@ -593,3 +614,394 @@ def server_context_omit(request, selections, *, originals=None, _inspect_only=Fa
     reason = ('server-context-replace-requested' if any(observation.get('disposition') == 'replace'
               for observation in observations) else 'server-context-omit-requested')
     return request if _inspect_only else result, observations, reason
+
+
+def input_id_line(input_event_id):
+    """The line that names an input by Ghost-ALICE's ID in the systemMessage of a UserPromptSubmit hook."""
+    return f'{INPUT_ID_LINE_PREFIX}{input_event_id}'
+
+
+def has_input_id_line(entry, input_event_id=None):
+    """Whether the prompt hook names this input, or any input when checking a legacy candidate."""
+    attachment = entry.get('attachment') if entry.get('type') == 'attachment' else None
+    if not (isinstance(attachment, dict) and attachment.get('type') == 'hook_system_message'
+            and attachment.get('hookEvent') == 'UserPromptSubmit' and isinstance(attachment.get('content'), str)):
+        return False
+    lines = attachment['content'].splitlines()
+    if input_event_id is None:
+        return any(line.startswith(INPUT_ID_LINE_PREFIX) and line[len(INPUT_ID_LINE_PREFIX):].strip() for line in lines)
+    return input_id_line(input_event_id) in lines
+
+
+def owns_row(row, session_id):
+    """Whether the row belongs to the session's main chain."""
+    return row.get('sessionId') == session_id and not row.get('isSidechain')
+
+
+def prompt_id_matches(entry, observation):
+    """Whether the row has no host prompt ID or the one the hook observed; the ID can repeat, so it only narrows."""
+    return entry.get('promptId') in (None, observation.get('native_prompt_id'))
+
+
+def prompt_texts(entry):
+    """Every text form of a user or attachment row that a staged input's text can equal."""
+    return _candidate_texts(_row_content(entry)) if entry.get('type') in ('user', 'attachment') else []
+
+
+def row_link_key(entry):
+    """The row's uuid, by which an answer's parentUuid chain reaches the row; None without a non-empty one."""
+    value = entry.get('uuid')
+    return value if isinstance(value, str) and value else None
+
+
+def is_transcript_only(entry):
+    """Whether the host marked the row as shown in the transcript only, as it marks a compaction summary."""
+    return entry.get('isVisibleInTranscriptOnly') is True
+
+
+def is_queued_user_row(entry):
+    """Whether the row is a user-role prompt the host took from its queue."""
+    return is_user_role_prompt(entry) and entry.get('promptSource') == 'queued'
+
+
+def is_content_user_attachment(row):
+    """Whether the row delivers a prompt as a queued_command attachment outside a sidechain.
+
+    The prompt is text or a block list. The mode, the origin and the meta marker are not read.
+    """
+    attachment = row.get('attachment') if row.get('type') == 'attachment' else None
+    return (isinstance(attachment, dict) and attachment.get('type') == 'queued_command'
+            and not row.get('isSidechain')
+            and (isinstance(attachment.get('prompt'), str) or _text_blocks(attachment.get('prompt')) is not None))
+
+
+def _user_content(entry):
+    message = entry.get('message')
+    return message.get('content') if isinstance(message, dict) else None
+
+
+def is_local_command_row(entry):
+    """Whether the host wrote the row for a built-in slash command or for its output.
+
+    The host runs no prompt hook for such a row and starts no turn at it. The row has no
+    promptSource key and its content is text that starts with one of LOCAL_COMMAND_TAGS;
+    a prompt the user typed with the same text has the key.
+    """
+    content = _user_content(entry)
+    return (entry.get('type') == 'user' and 'promptSource' not in entry and isinstance(content, str)
+            and content.startswith(LOCAL_COMMAND_TAGS))
+
+
+def is_interrupt_row(entry):
+    """Whether the host wrote the row when the user interrupted a turn.
+
+    The host runs no prompt hook for the row. The row has no promptSource key and its content
+    is one text block with one of INTERRUPT_TEXTS; a prompt the user typed with the same text has the key.
+    """
+    content = _user_content(entry)
+    return (entry.get('type') == 'user' and 'promptSource' not in entry and isinstance(content, list)
+            and len(content) == 1 and isinstance(content[0], dict) and content[0].get('type') == 'text'
+            and content[0].get('text') in INTERRUPT_TEXTS)
+
+
+def is_input_row(entry):
+    """Whether an input can have the row as its own row; the sender is not read.
+
+    A queued_command attachment with a prompt is an input row whatever its meta marker. A user
+    row is one when it is a prompt or a task notification, except a meta row that is no task
+    notification and a local command row.
+    """
+    return is_content_user_attachment(entry) or (
+        (not entry.get('isMeta') or is_task_notification(entry))
+        and (is_user_role_prompt(entry) or (entry.get('type') == 'user' and is_task_notification(entry)))
+        and not is_local_command_row(entry))
+
+
+def can_bind_input(entry):
+    """Whether a prompt-shaped row can belong to an input after excluding summaries and interruptions."""
+    return is_input_row(entry) and not is_transcript_only(entry) and not is_interrupt_row(entry)
+
+
+def _boundary_start(boundary):
+    """First byte a read needs to check the boundary: the bytes its tail digest covers, or the whole prefix."""
+    return boundary['offset'] - boundary['tail_length'] if 'tail_digest' in boundary else 0
+
+
+class TranscriptSnapshot:
+    """One read of a transcript from byte base: its bytes, prefix digests and row indexes.
+
+    Row positions and digest offsets are positions in the file, whatever base is.
+    """
+
+    def __init__(self, raw, *, base=0, path=None):
+        self.raw, self.base, self.path = raw, base, path
+        self._hashers = {0: hashlib.sha256()}
+        self._index, self._indexed_from = None, None
+        self._uuid_rows = {}
+
+    @classmethod
+    def read(cls, path, boundary=None):
+        """Read the transcript once, from the first byte a check of boundary needs.
+
+        A boundary with tail_digest and a position after the first byte is read from the first
+        byte its digest covers; any other boundary is read from the first byte of the file.
+        None is a settled result: the path names no file or cannot be a path, the file does not
+        hold the bytes that such a boundary recorded before its position (the file is cut before
+        the position or holds other bytes there), or the boundary's fields cannot be compared.
+        Any other OSError is a transient failure and reaches the caller.
+        """
+        try:
+            partial = boundary is not None and 'tail_digest' in boundary
+            appended = native_transcript.read_appended(
+                path, lambda key: (boundary, _boundary_start(boundary)) if partial else None, strict=partial)
+        except (FileNotFoundError, KeyError, TypeError, ValueError):
+            return None
+        return None if appended is None else cls(appended['raw'], base=appended['base'], path=appended['cursor_key'])
+
+    def prefix_digest(self, offset):
+        """SHA-256 hex digest of the file's first offset bytes, or None when this read cannot vouch for them.
+
+        A read from the first byte hashes its own bytes; boundaries grow, so each call hashes
+        only new bytes. A partial read hashes the file before base and accepts the bytes from
+        base only while they equal the bytes it holds. A missing file gives None; any other
+        OSError reaches the caller.
+        """
+        if type(offset) is not int or not self.base <= offset <= self.base + len(self.raw):
+            return None
+        if self.base == 0:
+            point = max(point for point in self._hashers if point <= offset)
+            hasher = self._hashers[point].copy()
+            hasher.update(self.raw[point:offset])
+            self._hashers[offset] = hasher.copy()
+            return hasher.hexdigest()
+        if not isinstance(self.path, str):
+            return None
+        hasher, remaining = hashlib.sha256(), self.base
+        try:
+            with Path(self.path).open('rb') as stream:
+                while remaining:
+                    chunk = stream.read(min(PREFIX_HASH_CHUNK_BYTES, remaining))
+                    if not chunk:
+                        return None
+                    hasher.update(chunk)
+                    remaining -= len(chunk)
+                held = stream.read(offset - self.base)
+        except FileNotFoundError:
+            return None
+        if held != self.raw[:offset - self.base]:
+            return None
+        hasher.update(held)
+        return hasher.hexdigest()
+
+    def matches_boundary(self, boundary):
+        """Whether this read still holds what the boundary captured before its position.
+
+        A file read must have the same resolved path at capture, read and lookup.
+        A boundary with tail_digest compares the bytes right before the position, so a file
+        replaced with other bytes there or cut before the position does not match; a position
+        after the first byte compares at least one byte. A boundary with prefix_digest compares
+        the whole prefix and needs a read from the first byte.
+        """
+        if not isinstance(boundary, dict) or type(boundary.get('offset')) is not int:
+            return False
+        if self.path is not None and (boundary.get('path') != self.path or self.cursor_key(self.path) != self.path):
+            return False
+        offset = boundary['offset']
+        if 'tail_digest' in boundary:
+            length = boundary.get('tail_length')
+            if (type(length) is not int or (offset != 0 and length < 1)
+                    or not (self.base <= offset - length and offset <= self.base + len(self.raw))):
+                return False
+            return native_transcript.tail_matches(self.raw[offset - length - self.base:offset - self.base], boundary)
+        if 'prefix_digest' not in boundary or self.base != 0:
+            return False
+        digest = self.prefix_digest(offset)
+        return digest is not None and digest == boundary['prefix_digest']
+
+    def cursor_key(self, path):
+        """Key under which stored positions name the transcript file."""
+        return native_transcript.cursor_key(path)
+
+    def rows_with(self, char_count, digest, start):
+        """(start, end) file positions of committed user or attachment rows at or after start that carry the text."""
+        if self._index is None or start < self._indexed_from:
+            self._index, self._indexed_from = {}, start
+            for row_start, end, line in committed_byte_lines(self.raw, start - self.base):
+                try:
+                    entry = json.loads(line)
+                except (ValueError, UnicodeError, RecursionError):
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                for text in set(prompt_texts(entry)):
+                    try:
+                        row_digest = native_transcript.text_digest(text)
+                    except UnicodeEncodeError:
+                        continue  # the hook staged UTF-8 bytes, so this text equals no staged input
+                    self._index.setdefault((len(text), row_digest), []).append((row_start + self.base, end + self.base))
+        return [row for row in self._index.get((char_count, digest), []) if row[0] >= start]
+
+    def _index_uuid_rows(self, start):
+        """Keep unique rows separate from the alternatives behind a repeated key."""
+        if start not in self._uuid_rows:
+            rows, duplicates = {}, {}
+            for row_start, end, line in committed_byte_lines(self.raw, start - self.base):
+                try:
+                    entry = json.loads(line)
+                except (ValueError, UnicodeError, RecursionError):
+                    continue
+                key = row_link_key(entry) if isinstance(entry, dict) else None
+                if key is None:
+                    continue
+                row = row_start + self.base, end + self.base, entry
+                if key in rows:
+                    duplicates[key] = [rows.pop(key), row]
+                elif key in duplicates:
+                    duplicates[key].append(row)
+                else:
+                    rows[key] = row
+            self._uuid_rows[start] = rows, duplicates
+        return self._uuid_rows[start]
+
+    def rows_by_uuid(self, start):
+        """Only a unique UUID identifies a parent in an input ID chain."""
+        return self._index_uuid_rows(start)[0]
+
+    def duplicate_rows_by_uuid(self, start):
+        """For legacy exclusion, preserve every possible parent even when its UUID is ambiguous."""
+        return self._index_uuid_rows(start)[1]
+
+
+class TranscriptCache:
+    """Reads each transcript once per caller operation while that read covers the boundaries asked for.
+
+    Rows the host appends after a read wait for the caller's next operation.
+    """
+
+    def __init__(self):
+        self._snapshots = {}
+
+    def snapshot(self, path, boundary):
+        """The kept read when it starts at or before the bytes the boundary compares; otherwise a new read.
+
+        A new read starts earlier than the kept one, so it also covers the boundaries the kept
+        one covered. None and a raised OSError are not kept: the next boundary reads the file again.
+        """
+        kept = self._snapshots.get(path)
+        if kept is not None:
+            try:
+                if kept.base <= _boundary_start(boundary):
+                    return kept
+            except (KeyError, TypeError):
+                pass
+        snapshot = TranscriptSnapshot.read(path, boundary)
+        if snapshot is not None:
+            self._snapshots[path] = snapshot
+        return snapshot
+
+
+def _prompts_named_by_hooks(rows, session_id, input_event_id, prompt_shaped, *, duplicates):
+    """Trace each matching hook to its first prompt. For legacy exclusion follow every possible branch.
+
+    A new input needs a chain of unique keys. A legacy input cannot take a prompt that *might* belong
+    to any ID line, even if a repeated key stops that line from proving ownership.
+    """
+    candidates = chain(rows.values(), chain.from_iterable(duplicates.values()))
+    parents = [entry.get('parentUuid') for _, _, entry in candidates
+               if owns_row(entry, session_id) and has_input_id_line(entry, input_event_id)]
+    reached, seen = {}, set()
+    while parents:
+        key = parents.pop()
+        if not isinstance(key, str) or key in seen:
+            continue
+        seen.add(key)
+        alternatives = (rows[key],) if key in rows else duplicates.get(key, ())
+        for row in alternatives:
+            if prompt_shaped(row[2]):
+                reached[key] = row
+            else:
+                parents.append(row[2].get('parentUuid'))
+    return reached
+
+
+def locate_staged_input(observation, session_id, cursors, *, cache=None, taken=None):
+    """Find the one transcript row of a staged input, or name why no row is usable.
+
+    status is located, row-not-found, row-ambiguous, transcript-unavailable or
+    transcript-read-failed. An input staged with input_event_id is located through the rows
+    that carry its input ID line: each row's parentUuid chain leads to the first prompt-shaped
+    row. An input staged without one uses the host's promptId among prompts no ID line names. Equal text alone
+    locates no row. taken holds the link key and the (cursor key, start offset) of each row that
+    already belongs to another input; a row without a uuid is known by its position alone.
+    """
+    unavailable = dict(status='transcript-unavailable')
+    boundary = observation.get('transcript_boundary')
+    if not isinstance(boundary, dict) or not isinstance(boundary.get('path'), str):
+        return unavailable
+    try:
+        snapshot = (cache if cache is not None else TranscriptCache()).snapshot(boundary['path'], boundary)
+    except OSError:
+        return dict(status='transcript-read-failed')
+    if snapshot is None:
+        return unavailable
+    try:
+        if not snapshot.matches_boundary(boundary):
+            return unavailable
+        cursor_key = snapshot.path
+        start = max(boundary['offset'], cursors.get(cursor_key, 0))
+    except (KeyError, TypeError, ValueError):
+        return unavailable
+    if start > snapshot.base + len(snapshot.raw):
+        return unavailable
+
+    def prompt_shaped(entry):
+        return owns_row(entry, session_id) and is_input_row(entry) and not is_transcript_only(entry)
+
+    def usable(row_start, entry):
+        return (prompt_shaped(entry) and not is_interrupt_row(entry)
+                and matches_input_text(_row_content(entry), observation)
+                and (taken is None or taken.isdisjoint({row_link_key(entry), (cursor_key, row_start)})))
+
+    input_event_id = observation.get('input_event_id')
+    rows = snapshot.rows_by_uuid(start)
+    duplicates = snapshot.duplicate_rows_by_uuid(start) if input_event_id is None else {}
+    reached = _prompts_named_by_hooks(rows, session_id, input_event_id, prompt_shaped, duplicates=duplicates)
+    if input_event_id is not None:
+        candidates = [row for row in reached.values() if usable(row[0], row[2])]
+    else:
+        candidates = []
+        for row_start, end in snapshot.rows_with(observation.get('input_char_count'), observation.get('input_digest'), start):
+            entry = json.loads(snapshot.raw[row_start - snapshot.base:end - snapshot.base])
+            # promptId belongs to a native prompt grain and may repeat, so it narrows the
+            # rows with the staged text and never identifies an input on its own.
+            key = row_link_key(entry)
+            if ((key is None or key in rows) and key not in reached and entry.get('promptId') is not None
+                    and prompt_id_matches(entry, observation)
+                    and usable(row_start, entry)):
+                candidates.append((row_start, end, entry))
+    if len(candidates) != 1:
+        return dict(status='row-ambiguous' if candidates else 'row-not-found', cursor_key=cursor_key)
+    row_start, end, entry = candidates[0]
+    match = dict(status='located', actor=native_input_actor(entry), cursor_key=cursor_key,
+                 start_offset=row_start, end_offset=end, link_key=row_link_key(entry),
+                 input_text=next((text for text in prompt_texts(entry) if matches_input(text, observation)), None))
+    if match['actor'] == 'sdk':
+        try:
+            digest = snapshot.prefix_digest(end)
+        except OSError:
+            return dict(status='transcript-read-failed')
+        if digest is None:
+            return unavailable
+        try:
+            match['native_source'] = reference_source_prefix(boundary['path'], end, 'sha256:' + digest)
+        except SourceReferenceError:
+            return unavailable
+    return match
+
+
+def resolve_staged_input(observation, session_id, cursors, *, allow_unknown=False, cache=None):
+    """Return one native actor and row locator, or None while the row is unresolved or its actor is unknown."""
+    located = locate_staged_input(observation, session_id, cursors, cache=cache)
+    if located['status'] != 'located' or (located['actor'] is None and allow_unknown is not True):
+        return None
+    return {key: value for key, value in located.items() if key not in ('status', 'input_text')}

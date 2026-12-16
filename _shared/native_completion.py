@@ -6,170 +6,163 @@ does not depend on the host ordering its independently registered Stop hooks.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
-from pathlib import Path
 import sqlite3
 
-from completion_check_validator import extract_original_proof, looks_like_evidence_claim, validate_completion_text
+from completion_check_validator import looks_like_evidence_claim, validate_completion_text
 from completion_route import select_completion_route
 import ledger_access
-from native_transcript import native_tool_activity
 
 
-def _source_status_issue(reasons, *, explanation=False):
-    """Describe observed source state without replacing the response model's judgment."""
-    observations = {
-        'source-changed': ('Original observation bytes differ from the reviewed digest. '
-            'The response model compares only the affected claims with the changed source under verification-before-completion.'),
-        'source-unavailable': ('An original observation source could not be read. '
-            'The response model keeps affected acceptance pending until that source or authenticated retained proof is available for the affected review.'),
-    }
-    observed = ' '.join(f'{reason}: {observations[reason]}' for reason in sorted(set(reasons)))
-    acceptance = 'response' if explanation else 'completion claim'
-    return (f"{observed} Core code's Stop script does not pass the {acceptance} for the affected review. "
-        'This source state does not establish that a claim is false. '
-        'Preserve the original proof, source references and verification time. '
-        "Retain unaffected claims and evidence; continue independent work that the human user's instructions authorize. "
-        'Do not replay business work or expand unrelated review.' + (
-            ' Keep any explanation review internal; do not submit completion controls for this explanation.'
-            if explanation else ''))
+@dataclass(frozen=True)
+class _AnswerCheck:
+    issue: str | None
+    repair_target: str | None
+    claim_judgments: list | None = None
+    response_reference: str | None = None
 
 
-def _claim_judgments(reviewed):
-    """Each recorded claim binding with its verdict, so the Stop notice names the claims the recorded review does not support."""
-    verdicts = {j['binding_id']: j['verdict'] for j in reviewed.judgments}
-    return [dict(claim_index=b['claim_index'], criterion_id=b['criterion']['id'], verdict=verdicts.get(b['binding_id']))
-            for b in reviewed.candidate['bindings']]
-
-
-def _recorded_review_issue(source, root, owner, connection, text, selection, *, completion):
-    from completion_assessment import CompletionAssessmentError, ResponseReviewNotRecorded, _lookup_registered_review
+def _check_registered_review(root, owner, connection, text, selection, *, completion):
+    from completion_assessment import CompletionAssessmentError, ResponseReviewNotRecorded, recorded_answer_review
+    target = 'completion_metadata' if completion else 'response_review'
     try:
-        _lookup_registered_review(source, root, owner, connection, text, selection, completion=completion)
+        review = recorded_answer_review(root, owner, connection, selection, text, completion=completion)
     except ResponseReviewNotRecorded:
-        pass  # A completion with no matching review still requires a current route.
+        return None
     except CompletionAssessmentError as exc:
-        if exc.reason in {'source-changed', 'source-unavailable'}:
-            return _source_status_issue([exc.reason], explanation=not completion), 'source_status'
-        if not completion and exc.reason in {'response-unbound', 'response-unsupported', 'criterion-unbound'}:
-            return (f'{exc.reason}: The response model follows verification-before-completion, section Prepare and record the response review, for this exact explanation and its original sources. '
-                    'Keep the review internal; do not submit completion controls for this explanation.'), 'response_review'
-        return f'{exc.reason}: {exc}', 'response_review'
-    return None, 'response_review'
+        return _AnswerCheck(f'{exc.reason}: {exc}', target, response_reference=exc.response_reference)
+    issue = None
+    if review.verdict != 'supported':
+        issue = 'response-unsupported: The recorded review does not confirm support for the matching draft.'
+    elif completion and any(j['verdict'] != 'supported' for j in review.claims):
+        issue = 'assessment-unsupported: The recorded claim review does not support every asserted claim.'
+    return _AnswerCheck(issue, target, review.claims if completion else None, review.response_reference)
 
 
-def _completion_review(source, root, owner, connection, text, selection):
-    issue, repair_target, claim_judgments = None, 'completion_metadata', None
-    from completion_assessment import CompletionAssessmentError, _lookup_completion_response, _proof_for_selection
-    try:
-        reviewed = _lookup_completion_response(source, root, owner, connection, text, selection.state, selection.route)
-        claim_judgments = _claim_judgments(reviewed)
-        if reviewed.source_issues:
-            issue = _source_status_issue(reviewed.source_issues.values())
-            repair_target = 'source_status'
-        elif any(j['verdict'] != 'supported' for j in reviewed.judgments):
-            issue = 'assessment-unsupported: The recorded claim review does not support every asserted claim.'
-    except (CompletionAssessmentError, ValueError, OSError, sqlite3.Error) as exc:
-        reason = getattr(exc, 'reason', 'assessment-unavailable')
-        if reason in {'source-changed', 'source-unavailable'}:
-            issue = _source_status_issue([reason])
-            repair_target = 'source_status'
-        else:
-            issue = f'{reason}: {exc}'
-        if reason == 'response-unsupported':
-            # The claim review still exists when the whole-answer judgment is unsupported.
-            try:
-                claim_judgments = _claim_judgments(_proof_for_selection(source, owner, connection,
-                    extract_original_proof(text), selection.state, selection.route))
-            except (CompletionAssessmentError, ValueError, OSError, sqlite3.Error):
-                claim_judgments = None
-    return issue, repair_target, claim_judgments
-
-
-def _assess_answer(source, root, owner, connection, selection, binding, text, marker, encoding_issue):
+def _assess_answer(root, owner, connection, selection, binding, text, marker, encoding_issue, *, compare_draft=False):
+    if text is None:
+        return _AnswerCheck(None, None)
     if encoding_issue:
-        return encoding_issue, 'response_review', None
+        return _AnswerCheck(encoding_issue, 'response_review')
     event = selection.state.get('canonical_input_event_id') if selection else None
     route = selection.route if selection else None
     same_input = route and event and route['input_event_id'] == event
-    if event and text.strip() and (not marker or (same_input and binding == 'stale')):
-        issue, target = _recorded_review_issue(source, root, owner, connection, text, selection, completion=marker)
-        if issue:
-            return issue, target, None
+    check = None
+    if compare_draft and event and text.strip() and (not marker or (same_input and binding == 'stale')):
+        check = _check_registered_review(root, owner, connection, text, selection, completion=marker)
+        if check is not None and check.issue:
+            return check
     if marker and binding != 'current':
+        if binding == 'invalid':
+            return _AnswerCheck('route-invalid: Core could not validate the response route for this answer.',
+                                'response_route')
         if same_input and binding == 'stale':
-            return ('route-stale: The registered selection cannot be used for this answer. Register the current selection.',
-                    'response_route', None)
-        return ('route-unavailable: The response model must use task-router to register the current '
+            return _AnswerCheck('route-stale: The registered selection cannot be used for this answer. Register the current selection.',
+                    'response_route')
+        return _AnswerCheck('route-unavailable: The response model must use task-router to register the current '
                 'response-route with Core code before submitting evidence. Retain existing proof; '
-                'a missing route does not invalidate the business result.', 'response_route', None)
+                'a missing route does not invalidate the business result.', 'response_route')
     issue = validate_completion_text(text)
-    if issue or not marker:
-        return issue, 'completion_metadata', None
-    return _completion_review(source, root, owner, connection, text, selection)
+    if issue:
+        return _AnswerCheck(issue, 'completion_metadata')
+    if compare_draft and marker:
+        check = _check_registered_review(root, owner, connection, text, selection, completion=True)
+    return check or _AnswerCheck(None, 'completion_metadata')
 
 
-def assess_native_completion(source, *, text='', transaction=None, hook_payload=None):
-    """Return the canonical input/body-bound assessment without mutating proof.
+def assess_stop(source, *, text: str | None, turn_id: str | None):
+    """Check the host observation. A turn names an input, never a reviewed draft."""
+    def matches_input(event):
+        return turn_id == event.get('link_key')
 
-The result is a transient view, not a transferable authorization token. Native
-consumers obtain it directly from this Core API and check their input binding.
-"""
+    return _assess(source, text, None, matches_input=matches_input, turn_id=turn_id)
+
+
+def assess_native_completion(source, *, text='', transaction=None):
+    """Compare a supplied draft with legacy review records, without attributing a delivery."""
     if not isinstance(text, str):
         raise ValueError('Invalid native assessment request')
-    try:
-        body_digest = 'sha256:' + hashlib.sha256(text.encode('utf-8')).hexdigest()
-        encoding_issue = None
-    except UnicodeEncodeError:
-        body_digest = None
-        encoding_issue = (
-            'response-unbound: Core could not encode the observed answer as UTF-8. '
-            'No digest or recorded review was accepted for this answer.'
-        )
+    return _assess(source, text, transaction)
+
+
+def _assess(source, text, transaction, *, matches_input=None, turn_id=None):
+    body_digest = encoding_issue = None
+    if text is not None:
+        try:
+            body_digest = 'sha256:' + hashlib.sha256(text.encode('utf-8')).hexdigest()
+        except UnicodeEncodeError:
+            encoding_issue = (
+                'response-unbound: Core could not encode the observed answer as UTF-8. '
+                'No digest or recorded review was accepted for this answer.'
+            )
     source = dict(source)
     platform, session = source.get('GHOST_ALICE_PLATFORM'), source.get('GHOST_ALICE_SESSION_ID')
     selection, event, route = None, None, None
     context_status, context_issue = 'unavailable', None
-    input_observation = None
-    marker = looks_like_evidence_claim(text)
+    marker = text is not None and looks_like_evidence_claim(text)
     selected = select_completion_route({})
     try:
         ledger, root, owner = ledger_access.coordinates(source)
         with ledger._read_connection(root, transaction) as connection:
             if connection is not None:
                 try:
-                    selection = ledger.read_response_selection(root=root, **owner, transaction=connection)
+                    selection = ledger.read_response_selection(
+                        root=root, **owner, transaction=connection, include_contract=False, matches_input=matches_input)
                     state = selection.state
                     event = state.get('canonical_input_event_id') or None
                     route = selection.route
+                    if matches_input is not None and not event:
+                        context_issue = 'The Stop turn could not be bound to the answered input.'
                 except ValueError as exc:
                     # A damaged route does not erase its independently recorded input.
                     context_issue = str(exc)
                     state = ledger._session_header(connection, platform, session, fields=ledger.INTAKE_CONTEXT_FIELDS)
-                    if state is not None and ledger._canonical_input_bound(connection, Path(root), state):
-                        event = state['latest_input_event_id']
-                        state['canonical_input_event_id'] = event
-                        selection = ledger.ResponseSelection(state, None, None)
-            if event is not None:
-                input_observation = dict(input_digest=state.get('latest_input_digest'),
-                    input_char_count=state.get('latest_input_char_count'))
+                    if state is not None:
+                        answered = ledger.recorded_answered_input(connection, state, matches_input=matches_input)
+                        if answered:
+                            event = answered
+                            state['canonical_input_event_id'] = event
+                            selection = ledger.ResponseSelection(state, None, None)
             selected = select_completion_route(dict(**owner, input_event_id=event, response_route=route))
-            context_status = 'available'
-            issue, repair_target, claim_judgments = _assess_answer(source, root, owner, connection, selection,
-                selected['route_binding'], text, marker, encoding_issue)
+            context_status = 'available' if context_issue is None else 'unavailable'
+            if context_issue is not None and marker and not encoding_issue:
+                # No route was recovered. The lookup failure is independent of that binding.
+                check = _AnswerCheck('assessment-unavailable: Core could not read the selection for this answer.',
+                                     'response_route')
+            else:
+                check = _assess_answer(root, owner, connection, selection,
+                    selected['route_binding'], text, marker, encoding_issue, compare_draft=matches_input is None)
     except (ValueError, OSError, ImportError, AttributeError, TypeError, sqlite3.Error) as exc:
         context_issue = str(exc)
         if context_status == 'available':
-            issue, repair_target, claim_judgments = f'assessment-unavailable: {exc}', 'response_review', None
+            check = _AnswerCheck(f'assessment-unavailable: {exc}', 'response_review')
         else:
-            issue, repair_target, claim_judgments = _assess_answer(source, None, None, None, None,
+            check = _assess_answer(None, None, None, None,
                 'missing', text, marker, encoding_issue)
-    native_activity = (native_tool_activity(platform, session, hook_payload, input_observation=input_observation)
-        if hook_payload is not None else None)
+    scope = None
+    earlier_input = False
+    if matches_input is not None:
+        if event and turn_id:
+            scope = 'turn'
+        elif event and event == selection.state['latest_input_event_id']:
+            scope = 'input'
+        elif event:
+            # With no turn identity, a newer intake makes the selected input ambiguous.
+            event, route, selected = None, None, select_completion_route({})
+            context_status, context_issue = 'unavailable', 'Cannot attribute this Stop to the selected input.'
+            issue = 'assessment-unavailable: ' + context_issue if marker else None
+            check = _AnswerCheck(issue, 'response_route')
+    # Preserve the model's interpretation in the same snapshot as the selected work.
+    intent = None
+    if scope and selected['route_binding'] == 'current':
+        intent = {k: selection.state[k] for k in ledger.REPLY_INTENT_FIELDS if k in selection.state}
     return dict(schema_version='native-completion.v1', platform=platform, session_id=session,
+        intent_at_delivery=intent,
+        comparison_scope=scope, earlier_input=earlier_input,
         input_event_id=event, body_digest=body_digest,
         context_status=context_status, context_issue=context_issue,
-        native_activity=native_activity,
-        response_route=route, completion_route=selected, body_issue=issue,
-        repair_target=repair_target, claim_judgments=claim_judgments,
+        response_route=route, completion_route=selected, body_issue=check.issue,
+        repair_target=check.repair_target, claim_judgments=check.claim_judgments,
+        response_reference=check.response_reference,
         validation_text=text, has_evidence_marker=marker)

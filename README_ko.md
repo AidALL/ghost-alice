@@ -6,6 +6,8 @@ Ghost-ALICE는 Claude Code와 Codex가 어떤 명령을 실행했고 어떤 파�
 
 ## 빠른 시작
 
+Ghost-ALICE는 앱이 전달한 사용자 입력 원문과 답변 본문을 이 컴퓨터에 저장합니다. [Ghost-ALICE를 제거해도](./docs/ko/getting-started/uninstall.md) 저장된 입력과 답변은 남습니다.
+
 작업을 저장하고 PowerShell이나 터미널을 별도로 여세요. 내 운영체제의 명령을 복사해 붙여넣고 Enter를 누르세요. 어느 폴더에서 시작해도 됩니다.
 
 [Git](https://git-scm.com/downloads)을 먼저 설치하세요. Windows에서는 [PowerShell 7.6 이상](https://learn.microsoft.com/ko-kr/powershell/scripting/install/installing-powershell-on-windows)도 필요합니다.
@@ -28,21 +30,21 @@ if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/gho
 
 [설치가 멈췄을 때](./docs/ko/getting-started/installation.md#설치가-멈췄을-때) · [운영체제별 설치 안내](./docs/ko/getting-started/installation.md)
 
-## 버전 0.6.4
+## 공개 릴리스 0.6.4
 
-[v0.6.4 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.4) · [웹사이트](https://aidall.github.io/ghost-alice/index_ko.html) · [아키텍처](./architecture_ko.md)
+[v0.6.4 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.4) · [웹사이트](https://aidall.github.io/ghost-alice/index_ko.html) · [릴리스 아키텍처](https://github.com/AidALL/ghost-alice/blob/v0.6.4/architecture_ko.md)
 
-v0.6.4을 그대로 설치하려면 릴리스 압축을 푼 폴더나 `v0.6.4` 태그를 체크아웃한 폴더에서 `bash install.sh --local-source`(Windows에서는 `.\install.cmd --local-source`)를 실행해 주세요. 운영체제별 명령은 [설치 안내](./docs/ko/getting-started/installation.md), 설치본과 로컬 저장소를 갱신하는 방법은 [업데이트](./docs/ko/getting-started/installation.md#업데이트)를 참고해 주세요.
+v0.6.4를 그대로 설치하려면 릴리스 압축을 푼 폴더나 `v0.6.4` 태그를 체크아웃한 폴더에서 `bash install.sh --local-source`(Windows에서는 `.\install.cmd --local-source`)를 실행해 주세요. 운영체제별 명령은 [설치 안내](./docs/ko/getting-started/installation.md), 설치본과 로컬 저장소를 갱신하는 방법은 [업데이트](./docs/ko/getting-started/installation.md#업데이트)를 참고해 주세요.
 
 Core는 SQLite에 세션 기록을 저장합니다. 설치 후에는 어느 디렉터리에서든 관리 명령으로 호스트별로 선택한 Core 스킬을 갱신할 수 있습니다.
 
-## 거버넌스를 따르는 작업의 진행 방식
+## 요청을 처리하는 과정
 
 <img src="imgs/Ghost-ALICE_logo.png" alt="Ghost-ALICE OS 로고" width="160">
 
-Ghost-ALICE는 사용자가 무엇을 요청했다고 응답 모델이 해석했는지, 어디까지 작업할 계획인지, 답변의 근거를 어떻게 확인했는지 기록합니다.
+도구가 필요한 작업에서 응답 모델은 요청을 새로 해석하거나 해석을 바꾸면 자신이 이해한 목표와 제약을 보여 줍니다. 사용자는 작업 중에도 해석을 바로잡을 수 있습니다. 모델은 허용된 작업을 진행하고, 사용자가 정정하면 그 지시와 충돌하는 작업을 멈춥니다.
 
-응답 모델은 인간 사용자의 목적과 제약을 유지하며 인간 사용자의 지시가 허가한 작업을 수행하고, 반대 근거가 필수 결과나 의존 관계에 영향을 주는지 판단합니다. 영향이 있으면 영향받은 작업을 수정하고, 근거가 뒷받침하는 결과와 미해결 요구는 보존합니다.
+모델은 주장마다 원본 근거를 확인하고 답변 전체가 목적과 제약에 맞는지 판단한 뒤 호스트에 한 번 제출합니다. 호스트는 답변을 표시합니다. Core는 호스트가 Stop으로 보낸 답변을 원장에 저장합니다. 사후 검토가 필요하면 권한을 받은 검토 모델이 [저장된 답변을 조회해 판정합니다](./docs/ko/reference/reply-review.md).
 
 단독 흐름은 [Core 아키텍처](./architecture_ko.md), 상세 계약은 [세션 게이트 매트릭스](./docs/ko/policies/session-gate-matrix.md)를 참고해 주세요.
 
@@ -68,7 +70,7 @@ bash install.sh --addon-source <저장소-또는-경로>
 
 [에이전트 표시 프로필](./docs/ko/getting-started/installation.md#에이전트-표시-프로필)은 사용자에게 보이는 거버넌스 메시지의 양을 정합니다. 기본값과 플랫폼별 명령은 설치 안내에 있습니다.
 
-Ghost-ALICE 입력 경고와 doctor의 입력 목록은 [문제 해결](docs/ko/getting-started/troubleshooting.md#입력-경고와-doctor-목록)을 참고해 주세요.
+Core가 입력을 기록하는 시점과 `--doctor`가 보고하는 오류는 [입력 기록과 진단](docs/ko/getting-started/troubleshooting.md#입력-기록과-진단)을 참고하세요.
 
 전체 제거가 필요하시면 다음 명령을 사용해 주세요.
 

@@ -46,10 +46,11 @@ class SkillStructureCleanlinessTest(unittest.TestCase):
             first_party.write_text('print("project script")\n')
             issues = []
             validate_skills.validate_phase4_references(skill / 'SKILL.md', issues)
-            warnings = [issue.message for issue in issues if issue.rule == '4-3']
-            self.assertEqual(len(warnings), 2, warnings)
-            self.assertTrue(any('other/_vendor/tomli/undocumented.py' in message for message in warnings))
-            self.assertTrue(any('codex_config_toml/project.py' in message for message in warnings))
+            warned_paths = [issue.message.partition(':')[0] for issue in issues if issue.rule == '4-3']
+            self.assertCountEqual(warned_paths, [
+                str(outside.relative_to(skill)),
+                str(first_party.relative_to(skill)),
+            ])
 
     def test_missing_license_or_modified_vendor_fails_the_integrity_check(self):
         for change in ('license', 'parser', 'notice', 'provenance'):

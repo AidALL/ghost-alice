@@ -1,55 +1,35 @@
 #!/usr/bin/env python3
-"""Core's Stop notice: one message per Stop for the user and for add-on Stop hooks.
-
-Core code's Stop script builds the message, records it at the path the hook runner
-sets in GHOST_ALICE_STOP_NOTICE_FILE and returns its text as systemMessage when the
-message's state is notice. Before an add-on Stop hook runs, the runner builds this
-Stop's message and records it unless the file already holds it, so that hook reads
-the message Core code's Stop script returns, whichever of the two runs first, when
-the Stop event JSON carries the answer text.
-"""
+"""Build one structured Stop result and derive the human notice from that result."""
 from __future__ import annotations
 
 import json
 from pathlib import Path
 import re
+import sqlite3
 from typing import Any, Mapping
+from uuid import uuid4
 
 import atomic_write
-from completion_check_validator import (extract_claim_evidence_entries, extract_control_block,
+from codex_transcript_adapter import hook_link_key
+from completion_check_validator import (extract_control_block,
                                         extract_partial_unverified_entries, find_control_block_positions)
-import install_destination
 import ledger_access
-from native_completion import assess_native_completion
-from native_transcript import stop_response_text
+from native_completion import assess_stop
 from session_identity import session_candidates
-import strict_session_log
 
 SCHEMA_VERSION = 'stop-notice.v1'
-FILE_NAME = 'stop-notice.json'
 ENV_FILE = 'GHOST_ALICE_STOP_NOTICE_FILE'
-CLAIM_LIMIT = 160
 CODE = re.compile(r'([a-z]+(?:-[a-z]+)+):')
 # The validator's diagnostic is written for the response model, so the text names only the problem;
 # the message keeps the diagnostic in issues[].detail.
 ISSUE_LABELS = {
     'completion-format': 'the completion block is missing or malformed',
-    'assessment-required': 'no recorded review covers the claims in the completion block',
-    'assessment-invalid': 'the recorded review is not valid for this answer',
-    'assessment-unavailable': 'Core code could not look up a recorded review for this answer',
-    'route-unavailable': 'no current response route is registered for this answer',
-    'route-stale': 'the registered selection cannot be used for this answer',
-    'response-assessment-required': 'no recorded review matches this answer',
-    'review-selection-unavailable': 'the recorded review cannot be applied to the current selection',
-    'response-unbound': 'the recorded review is not bound to this answer',
-    'criterion-unbound': 'a reviewed claim is not bound to a criterion the current route selects',
-    'response-unsupported': 'the recorded review does not support this answer',
-    'source-changed': 'an original source changed after the review',
-    'source-unavailable': 'an original source could not be read',
+    'assessment-unavailable': 'Core code could not determine the work selection for {subject}',
+    'route-unavailable': 'no current response route is registered for {subject}',
+    'route-invalid': 'Core code could not validate the response route for {subject}',
+    'route-stale': 'the registered selection cannot be used for {subject}',
+    'response-unbound': 'Core code could not encode the supplied answer as UTF-8',
 }
-# An explanation whose input has a recorded review of another answer text reports route-unavailable or
-# response-assessment-required with this phrase in its detail.
-OTHER_TEXT_REVIEW = 'binds this input but not this exact answer'
 # Why a declared row is on hold, for each issue the route records against the row's original source.
 HELD_ROW_LABELS = {
     'source-unverified': 'its original source could not be verified',
@@ -59,45 +39,59 @@ HELD_ROW_LABELS = {
 }
 
 
-def native_session(hook_payload: Mapping[str, Any]) -> str:
-    """The session the host named in the payload; an unnamed session stays empty, never guessed from the environment."""
-    return next((value for value in session_candidates(None, dict(hook_payload))
+def native_session(hook_payload) -> str:
+    """Use only the session ID the host supplied with this event."""
+    return next((value for value in session_candidates(None, hook_payload)
                  if isinstance(value, str) and value.strip()), '')
 
 
-def notice_path(env: Mapping[str, str], hook_payload: Mapping[str, Any], platform: str) -> Path:
-    """The notice file in the session folder, next to the hook log."""
-    session = strict_session_log.session_id_from_payload(dict(hook_payload), dict(env), platform=platform)
-    return strict_session_log.log_path(install_destination.home_directory(env), platform, session).parent / FILE_NAME
+def _supplied_answer(hook_payload) -> str | None:
+    """Keep the exact text the host supplied, including significant whitespace."""
+    for key in ('last_assistant_message', 'lastAssistantMessage', 'prompt_response', 'promptResponse'):
+        value = hook_payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
 
 
 def build_stop_notice(platform: str, hook_payload: Mapping[str, Any], env: Mapping[str, str]) -> dict[str, Any]:
-    """Build this Stop's message from the recorded review and the declared remaining work."""
-    text = stop_response_text(dict(hook_payload)) if hook_payload else ''
+    """Observe one host delivery and keep a recording failure separate from its notice."""
     session = native_session(hook_payload)
     source = ledger_access.source_environment(platform, session, environment=env)
-    # An empty answer has no claims or block to compare; the declaration in the current route still stands.
-    assessment = assess_native_completion(source, text=text, hook_payload=dict(hook_payload))
-    message = dict(schema_version=SCHEMA_VERSION, platform=platform, session_id=session, input_event_id=None,
-                   body_digest=assessment['body_digest'], state='quiet', control=None,
-                   claims=None, unsupported_claims=[], issues=[], unresolved_criteria=[],
-                   remaining_work={'declared': False}, text='')
+    text, turn = _supplied_answer(hook_payload), hook_link_key(hook_payload)
+    assessment = assess_stop(source, text=text, turn_id=turn)
+    message = notice_from_assessment(assessment)
+    message['observation_id'] = uuid4().hex
+    if message['body_digest'] and session:
+        try:
+            ledger, root, owner = ledger_access.coordinates(source)
+            if ledger.storage_is_initialized(root):
+                message['reply_key'] = ledger.record_reply_text(root=root, **owner,
+                    observation_id=message['observation_id'], body_digest=message['body_digest'],
+                    text=text, input_event_id=message['input_event_id'],
+                    registration_sequence=message['registration_sequence'],
+                    intent_at_delivery=assessment['intent_at_delivery'])
+        except (ValueError, OSError, ImportError, sqlite3.Error) as exc:
+            # Archive failure is independent of the answer check and the host's decision to stop.
+            message['reply_error'] = str(exc)
+    return message
+
+
+def notice_from_assessment(assessment):
+    """Render the input, answer check and declared work from one assessment."""
+    text = assessment['validation_text']
     control = _control(text) if assessment['body_digest'] is not None else None
     block = extract_control_block(text, control) if control else ''
-    message.update(input_event_id=assessment['input_event_id'], control=control,
-                   remaining_work=_remaining_work(assessment))
-    judgments = assessment.get('claim_judgments')
-    if judgments is not None:
-        # One claim can name several criteria and so carry several recorded verdicts; count claims, not verdicts.
-        entries = extract_claim_evidence_entries(block) if block else []
-        claims: dict[int, list[str]] = {}
-        for judgment in judgments:
-            failed = claims.setdefault(judgment['claim_index'], [])
-            if judgment['verdict'] != 'supported':
-                failed.append(judgment['criterion_id'])
-        message['claims'] = dict(reviewed=len(claims), supported=sum(not failed for failed in claims.values()))
-        message['unsupported_claims'] = [dict(criteria=failed, claim=_claim(entries, index))
-                                         for index, failed in sorted(claims.items()) if failed]
+    current = assessment['completion_route']['route_binding'] == 'current'
+    route = assessment['response_route'] or {}
+    message = dict(schema_version=SCHEMA_VERSION, platform=assessment['platform'], session_id=assessment['session_id'],
+                   input_event_id=assessment['input_event_id'], comparison_scope=assessment['comparison_scope'],
+                   context_status=assessment['context_status'], body_digest=assessment['body_digest'], control=control,
+                   registration_sequence=route.get('registration_sequence') if current else None,
+                   response_reference=assessment['response_reference'], remaining_work=_remaining_work(assessment),
+                   claims=None, unsupported_claims=[], issues=[], unresolved_criteria=[], state='quiet', text='')
+    if message['comparison_scope'] == 'input':
+        message['earlier_input'] = assessment['earlier_input']
     if assessment['body_issue']:
         code = CODE.match(assessment['body_issue'])
         message['issues'] = [dict(code=code.group(1) if code else 'completion-format',
@@ -111,20 +105,15 @@ def build_stop_notice(platform: str, hook_payload: Mapping[str, Any], env: Mappi
     return message
 
 
-def ensure_stop_notice(platform: str, hook_payload: Mapping[str, Any], env: Mapping[str, str],
-                       path: str | Path | None = None) -> dict[str, Any]:
-    """Return this Stop's message; with a path, keep the recorded message when it equals this one, otherwise record this one there."""
-    message = build_stop_notice(platform, hook_payload, env)
-    if path is None:
-        return message
+def record_notice(message, path, env):
+    """Export a completed observation to a path explicitly supplied by a standalone caller."""
     path = Path(path)
     try:
         recorded = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         recorded = None
     if recorded == message:
-        # The other Stop hook already recorded this same message; keep the file as it is.
-        return recorded
+        return message
     try:
         atomic_write.write_bytes(path, json.dumps(message, ensure_ascii=False, indent=2).encode('utf-8'), env=env)
     except (OSError, ValueError) as error:
@@ -138,19 +127,24 @@ def render(message: Mapping[str, Any]) -> str:
     issues = [issue for issue in message['issues'] if issue['code'] != 'assessment-unsupported']
     work = message['remaining_work']
     items, stopped = work.get('items') or [], work.get('control') in {'model-reported-human-stop', 'human-stop'}
+    input_only = message.get('comparison_scope') == 'input'
     summary = []
     if unsupported:
         reviewed = (message['claims'] or {}).get('reviewed', len(unsupported))
         summary.append(f'the recorded review does not support {len(unsupported)} of {reviewed} claims')
     if issues:
-        summary.append(_count(len(issues), 'issue') + ' found while checking this answer')
+        summary.append(_count(len(issues), 'issue') + (' found' if input_only else ' found while checking this answer'))
     if unresolved:
         summary.append('partial completion with ' + _count(len(unresolved), 'unresolved criterion', 'unresolved criteria'))
     if items:
         summary.append(_count(len(items), 'remaining work item', 'remaining work items') + ' the response model declared' + (", the response model reports the human user's stop instruction" if stopped else ''))
-    lines = ['Ghost-ALICE Stop notice: ' + '; '.join(summary) + '.']
+    scope = ''
+    if input_only:
+        target = 'an earlier input' if message['earlier_input'] else 'the input'
+        scope = f'Records for {target} the response model selected (turn unconfirmed). '
+    lines = [f'Ghost-ALICE Stop notice: {scope}' + '; '.join(summary) + '.']
     lines += [f"- Not supported ({_criteria(claim['criteria'])}): {claim['claim']}" for claim in unsupported]
-    lines += [f'- Issue: {_issue_label(issue)}' for issue in issues]
+    lines += [f'- Issue: {_issue_label(issue, input_only=input_only)}' for issue in issues]
     lines += [f"- Unresolved ({_criteria([entry['criterion']])}): {entry['reason']}" for entry in unresolved]
     label = "Remaining work the response model declared, the response model reports the human user's stop instruction" if stopped else 'Remaining work the response model declared'
     for item in items:
@@ -161,9 +155,8 @@ def render(message: Mapping[str, Any]) -> str:
             lines.append('  Prerequisite: not available yet')
         if item.get('source_issue'):
             lines.append('  On hold: ' + HELD_ROW_LABELS.get(item['source_issue'], item['source_issue']))
-    if not items:
-        lines.append('- Remaining work: ' + ('none, as the response model declared' if work.get('declared')
-                                             else 'unknown; the response model made no declaration for this input'))
+    if work.get('declared') and not items:
+        lines.append('- The response model declared that no follow-up is needed in a later call.')
     return '\n'.join(lines)
 
 
@@ -173,17 +166,14 @@ def _control(text: str) -> str | None:
     return min(found)[1] if found else None
 
 
-def _claim(entries: list[dict[str, Any]], index: int) -> str:
-    claim = str(entries[index].get('claim', '')) if 0 <= index < len(entries) else ''
-    return claim if len(claim) <= CLAIM_LIMIT else claim[:CLAIM_LIMIT].rstrip() + '…'
-
-
 def _remaining_work(assessment: Mapping[str, Any]) -> dict[str, Any]:
     """Only the rows the response model declared in the current route; a selected criterion alone is not one."""
     route = assessment.get('response_route')
-    if (not route or route.get('status') != 'ready'
-            or (assessment.get('completion_route') or {}).get('route_binding') != 'current'):
-        return {'declared': False}
+    binding = (assessment.get('completion_route') or {}).get('route_binding')
+    if binding != 'current':
+        return dict(declared=False, route_binding=binding or 'missing')
+    if not route or route.get('status') != 'ready':
+        return dict(declared=False, route_binding='invalid')
     from response_route import declared_work_view
     feedback, issues = declared_work_view(route)
     if not feedback:
@@ -198,14 +188,10 @@ def _remaining_work(assessment: Mapping[str, Any]) -> dict[str, Any]:
     return dict(declared=True, control=feedback['control'], items=items)
 
 
-def _issue_label(issue: Mapping[str, Any]) -> str:
-    if issue['code'] == 'review-criterion-withdrawn':
-        return issue['detail'].removeprefix('review-criterion-withdrawn: ')
-    if OTHER_TEXT_REVIEW in str(issue['detail']):
-        return "the response model's recorded response review covers this input but not this exact answer"
-    if issue['code'] in ISSUE_LABELS:
-        return ISSUE_LABELS[issue['code']]
-    return f"Core code could not check this answer ({issue['code']})"
+def _issue_label(issue: Mapping[str, Any], *, input_only: bool) -> str:
+    subject = 'the supplied text' if input_only else 'this answer'
+    label = ISSUE_LABELS.get(issue['code'])
+    return label.format(subject=subject) if label else f"Core code could not check {subject} ({issue['code']})"
 
 
 def _criteria(ids: list[str]) -> str:

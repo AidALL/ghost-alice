@@ -31,14 +31,13 @@ class CompletionRecoveryTests(unittest.TestCase):
     def check(self, text):
         return validator.validate_completion_text(text, require_completion_check=True)
 
-    def hook(self, text, *, retry=False, platform="codex", record_review=True, review_verdict="supported"):
+    def hook(self, text, *, retry=False, platform="codex"):
         from stop_hook_testing import review_format_fixture
         env = {key: value for key, value in os.environ.items()
                if not key.startswith('GHOST_ALICE_')
                and key not in {'CODEX_THREAD_ID', 'CLAUDE_CODE_ENTRYPOINT'}}
         with tempfile.TemporaryDirectory() as temporary:
-            review_format_fixture(
-                Path(temporary), platform, text, env, review_verdict, record_review=record_review)
+            review_format_fixture(Path(temporary), platform, text, env)
             result = subprocess.run(
                 [sys.executable, "-B", str(HOOK), "--platform", platform],
                 input=json.dumps({"session_id": "fixture-stop", "last_assistant_message": text,
@@ -54,7 +53,7 @@ class CompletionRecoveryTests(unittest.TestCase):
                      '검증은 미완료이며 결과의 한계를 설명합니다.'):
             for platform in ('codex', 'claude'):
                 with self.subTest(text=text, platform=platform):
-                    payload = self.hook(text, platform=platform, record_review=False)
+                    payload = self.hook(text, platform=platform)
                     assert_stop_observation(self, payload)
                     self.assertEqual(set(payload), {"continue", "stop_notice"})
 
@@ -67,14 +66,12 @@ class CompletionRecoveryTests(unittest.TestCase):
                 with self.subTest(text=text, platform=platform):
                     assert_stop_observation(self, self.hook(text, platform=platform))
 
-    def test_readonly_completion_retains_proof_and_review_validation(self):
+    def test_readonly_completion_checks_format_without_demanding_a_draft(self):
         supported = VALID.replace('Business result: 82 hours 40 minutes.',
                                   'The read-only fixture review is complete.')
-        assert_stop_observation(self, self.hook(supported))
-        missing = self.hook(supported, record_review=False)
-        assert_stop_observation(self, missing, issue='assessment-required:', repair_target='completion_metadata')
-        unsupported = self.hook(supported, review_verdict='unsupported')
-        assert_stop_observation(self, unsupported, issue='response-unsupported:')
+        delivered = self.hook(supported)
+        assert_stop_observation(self, delivered)
+        self.assertTrue(delivered['stop_notice']['reply_key'])
         invalid = self.hook(supported.replace('    evidence: python check.py exited 0\n', ''))
         assert_stop_observation(self, invalid, issue='must include evidence', repair_target='completion_metadata')
 
@@ -196,10 +193,9 @@ class CompletionRecoveryTests(unittest.TestCase):
     def test_skill_self_report_does_not_replace_authenticated_review(self):
         for platform in ('claude', 'codex'):
             with self.subTest(platform=platform):
-                payload = self.hook(VALID, platform=platform, record_review=False)
-                assert_stop_observation(self, payload, issue='assessment-required:', repair_target='completion_metadata')
-                self.assertNotIn('Invoke the Claude Code Skill tool', stop_issue(payload))
-                assert_stop_observation(self, self.hook(VALID, platform=platform))
+                payload = self.hook(VALID, platform=platform)
+                assert_stop_observation(self, payload)
+                self.assertIsNone(payload['stop_notice']['response_reference'])
 
     def test_fenced_completion_example_needs_no_recovery(self):
         payload = self.hook("Example:\n```text\n[completion-check]\n- claim-evidence-map:\n```\nUse that shape.")

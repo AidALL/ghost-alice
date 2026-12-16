@@ -1,111 +1,161 @@
 # Response Review
 
-Core code selects acceptance criteria of execution work whose `selectable` flag the intent ledger stores as true, using the current response route, owner, work-unit ID and contract revision. Core code sets the flag by default from the source label unless the response model supplies an explicit value; the flag makes an acceptance criterion available for selection and does not prove the human user's approval. Core code records the response model's review of a response against those acceptance criteria and its original sources; Core code's Stop script compares the delivered text with that record.
+## Before delivery
 
-## Authority and response route prerequisites
+When [What to record](../SKILL.md#what-to-record) requires a review of the upcoming answer, the response model identifies the authorized reviewer and how that reviewer can obtain the delivered reply. It gives the reviewer the relevant input references, the evidence locations and the original verification times through a permitted channel. The reviewer can act in an authorized review session or a later invocation. A requirement for independent review rules out self-approval.
 
-When a review or completion claim depends on a missing or stale response route in Core code, the response model loads `task-router` from the current host's skill catalog and follows the response route registration step in its `Select the next action` section, submitting `response-route.v2` through `_shared/response_route.py` or `record_response_route` with the exact current session metadata. The [source-tree navigation link](../../../task-router/SKILL.md#select-the-next-action) does not identify an installed filesystem path: installed family skills may be flattened.
+The response model selects the review criterion and declares the later action under session-intent-analyzer's `references/ledger-schema.md`, section Core Response Projection. It tells the user who will review the reply. If the reviewer or access is missing, it explains the gap and marks the prerequisite missing. The criterion remains unresolved until the required review is recorded. A required block that covers this criterion uses the [partial format](#partial-result).
 
-Keep Core code APIs, runtime modules, intent ledger, project checkout and installed skills as separate exact locations. A transported path or available protocol does not establish admission, origin or approval.
+In this example the user requires an independent review of the repair report in chat. The model selected criterion `AC1` for that review. The reviewer has access to the original test results. The model supplies this value for `declared_remaining_work` because the reviewer still needs the reply.
+
+```json
+{
+  "schema_version": "declared-remaining-work.v1",
+  "control": "active",
+  "items": [{
+    "criterion_refs": [{"work_unit_id": "repair", "contract_revision": 1, "criterion_id": "AC1"}],
+    "reason": "The independent reviewer needs the delivered repair report.",
+    "next_information": "Compare that reply with the original test results and record the review.",
+    "prerequisite": "missing",
+    "source_refs": []
+  }]
+}
+```
+
+## Select original sources
+
+For a recorded response review, the response model selects the originals that support its claims. It cites a qualifying original directly, even when a separate report summarizes it. Within the granted permissions it keeps each source readable and unchanged at its original path through recording. If authorized work changes the source, the reviewer checks which claims still have original evidence.
+
+- For a claim about a file's current contents, the response model cites the file itself. A snapshot cannot show whether that file changed later.
+- For a one-time result, the response model uses an original record that meets these conditions and contains only that output. The model never uses a host transcript or shared log as the record or copy source for a one-time result. If no qualifying record exists and the human user's instructions, project instructions and host permissions allow storage, the model chooses a location before execution and captures the first output there.
+
+If the model already observed a one-time result without a qualifying record, it may save the result once under the same permissions. A tool must copy the complete original bytes directly from the retained tool result object or from a file containing only that output. The model preserves the original locator and observation time. It never reconstructs evidence from displayed text, conversation context, a summary or a later run.
+
+Keep evidence separate from temporary judgment files. A review grants no permission to delete or indefinitely retain an original. Reading a historical review does not verify current conditions. For a current claim the response model applies [Verify or reuse](verify-or-reuse.md#decision-rules) to the cited originals.
+
+If no permitted source qualifies, the response model leaves only the dependent part of the review unresolved and continues independent authorized work.
+
+## Deliver
+
+The host displays the answer and ends the turn. The response model cannot call tools after final output in that turn. A declaration does not start a reviewer or authorize another session.
+
+Stop checks the applicable route and the format of any report block in the supplied text. It reports problems, unresolved criteria in a partial block and declared work. Native Stop events lack a stable message ID. With an available ledger, Core records each supplied answer as a separate observation. Stop never transfers an earlier judgment by matching the turn or text. A quiet Stop supplies no evidence of success. A recording-only error does not call for resubmission. Do not invoke Stop to obtain a status or to start a review.
 
 ## Prepare and record the response review
 
-Core code records original locations, byte ranges and digests. For new completion or partial completion claims, or an authenticated explanation review that the human user explicitly requested, the response model records its per-claim and whole-response judgments through the Core code APIs below. For a routine source-backed explanation, the response model performs the two judgments using available original passages and locators, without these preparation and recording calls. A changed or missing original cannot support a new judgment; the original recorded judgment remains a historical fact. An idempotent recording call reuses its original judgment without repeating verification of the work.
+After delivery the authorized reviewer identifies the requested reply and uses the following commands through the host's shell tool. The original ledger must be accessible under the reviewer's authorized session identity. A reviewer in another session cannot assume the original session's identity. If the reviewer can inspect the reply but cannot record its findings there, it returns the findings and identifies the missing record.
 
-The CLI reads the response Markdown, claims JSON and judgment JSON files as UTF-8 and writes UTF-8 JSON to stdout. `prepare-response` and `record-response` return references and status. `read-claims` returns the selected claim text. Use `_shared/source_lookup.py` with a literal search, line selection or JSON pointer to retrieve only the passages needed for the judgment; task-router's `references/context-selection.md` defines that reader. Ordinary replies supported entirely by supplied conversation do not require an acceptance criterion of execution work, verification timestamp or separate review process.
+The reviewer resolves `CORE_API` to `../../_shared/completion_assessment.py` from the directory containing this installed reference. For explicitly authorized source-tree execution it uses `_shared/completion_assessment.py` in the named checkout. It keeps the runtime location separate from the ledger root. For these commands only, it sets `GHOST_ALICE_SESSION_INTENT_ROOT`, `GHOST_ALICE_PLATFORM` and `GHOST_ALICE_SESSION_ID` from the session metadata's `ledger_root`, `platform` and `session_id`.
 
-Establish the following values before constructing the call. Use the current trusted runtime binding and the same session metadata used for response route registration.
+### Identify the reply
 
-| Value | Authoritative origin and meaning |
-| --- | --- |
-| `CORE_API` | For a tool call by the response model, resolve `../../_shared/completion_assessment.py` from the directory containing this installed reference. The skill catalog supplies that absolute reference path. For explicit source-tree execution, use `_shared/completion_assessment.py` under the root of the checkout that the task names. Hooks use their registered runtime API. Each API loads its own deployment’s ledger and helpers; the calling shell needs no `GHOST_ALICE_CORE_ROOT`, `GHOST_ALICE_SKILLS_DIR` or `GHOST_ALICE_RUNTIME_SHARED_DIR`. A missing selected API is an installation error. |
-| `LEDGER_ROOT`, `PLATFORM`, `SESSION_ID` | The `ledger_root`, `platform` and `session_id` fields of the current session metadata. After the hook runner reconciles a pending Claude Code input, `--read-intent` supplies `input_event_id`, as the ledger schema describes. |
-| Current response route | The ready owned response route registered through task-router for that session metadata and the current input that Core code recorded: on Claude Code, an input whose transcript row carries the host's human-origin markers; on Codex, every prompt that Codex's prompt-submit event (`UserPromptSubmit`) delivers. A completion review selects exactly one owned work unit; when the response route selects several, pass its exact `--work-unit-id`. An explanation review binds an answer that carries no completion or partial completion block. |
-| `ANSWER` | Absolute runtime scratch path that the human user's instructions and the project instructions do not prohibit and the host's permission rules allow, containing the complete proposed answer with its actual completion or partial completion block. The response model writes the draft through the host's file tool. It includes every paragraph it intends to submit; a proof extract does not cover omitted prose. |
-| `ORIGINAL_SOURCE` | Absolute path to an original observation or source whose contents support the draft. Repeat `--source` for each distinct source. Use the host's existing record of the tool call or the original artifact without rerunning it or making another full copy. Preserve its locator/time; do not turn a later observation into historical proof. |
-| `ORIGINAL_TIME` | The original timezone-bearing verification timestamp for a completion claim. Omit it for an explanation prepared from new source paths; retained completion proof keeps its original time. A later clock reading cannot supply a missing original time. |
-| `CLAIMS` | For an explanation prepared from new source paths, an absolute scratch path that the human user's instructions and the project instructions do not prohibit and the host's permission rules allow, containing a JSON string array of the exact draft sentences or phrases the response model will verify. The response model selects these claims from the complete draft; Core code does not infer them from prose. Completion and partial completion candidates instead obtain their claims from the completion or partial completion block. |
-
-If a required binding or original observation is unavailable, report that recording dependency as unresolved; do not infer a module root from the ledger directory. An authenticated explanation review that the human user explicitly requested needs the current response route but not an acceptance criterion of execution work or a previous completion record.
-
-The response model runs the following form through the host's shell tool after binding every variable above. Each environment assignment applies to this process only. Repeat the same three assignments for `record-response`; do not change the host's thread identity.
+If the reviewer lacks the reply key, it sets `INPUT` to the input event ID of the request that the answer addressed and lists the linked keys. It uses the requested reply's `reply_key` as `KEY`. If it already holds that exact reply in full, it adds `--without-text` to `read-reply` to get the original selection and existing reviews without another copy of the text.
 
 ```bash
-GHOST_ALICE_SESSION_INTENT_ROOT="$LEDGER_ROOT" \
-GHOST_ALICE_PLATFORM="$PLATFORM" \
-GHOST_ALICE_SESSION_ID="$SESSION_ID" \
-python3 "$CORE_API" prepare-response \
-  --response-file "$ANSWER" --source "$ORIGINAL_SOURCE" --verified-at "$ORIGINAL_TIME"
+python3 "$CORE_API" list-replies --input-event-id "$INPUT"
+python3 "$CORE_API" read-reply --reply-key "$KEY"
 ```
 
-For an explanation prepared from new source paths, write the selected exact draft statements as a JSON string array at `CLAIMS`, pass `--claims-file "$CLAIMS"`, and omit `--verified-at`. Supply every source-backed assertion requiring verification; neither an empty list nor a whole-response label substitutes for those claims. For retained completion proof, replace all new `--source` arguments with one `--reuse-candidate` reference to the original reviewed candidate and retain its verification time. An explanation of previously reviewed completion uses `--reuse-candidate` without `--claims-file`; it retains the original proof claim bindings and inherits the original verification time when `--verified-at` is omitted. Never combine newly read sources with historical reuse.
+The reviewer checks the complete text and the original `input_event_id`, selected work and contract revision in `route`. Equal texts can have different keys. If the target or its selection is ambiguous or missing, the reviewer leaves the review unresolved. It never substitutes a draft, another reply or a later selection. The reviewer can review an identified reply under its verified selection even if the original registration had no follow-up declaration.
 
-Core code saves an immutable candidate in the ledger that the session metadata names. The CLI result supplies `candidate_reference`, source IDs with their locators and digests, and `response_binding.binding_id`. It does not return source bodies or another copy of the answer; the caller retains the draft supplied through `--response-file`. Each `bindings[]` entry supplies a derived `binding_id` and `claim_index`; completion entries also identify the acceptance criterion by `id`, `work_unit_id` and `contract_revision`. The caller maps these coordinates to the claims and acceptance criteria it supplied, without copying their prose into another return. For retained proof whose original claim wording is needed, use the same validated source/session environment to invoke `python3 "$CORE_API" read-claims --candidate "$ORIGINAL_CANDIDATE" --index 0`, replacing the candidate and zero-based index with the selected original coordinates. This explicit lookup authenticates the original owner and returns only selected original bindings. Core code derives the IDs; the response model copies them from that result rather than constructing hashes or guessing names. The candidate retains authenticated original-source references. Preparation is storage, not a favorable judgment.
+The reviewer judges the whole reply against the selected criteria and the model's interpretation at delivery. When Stop confirms the selection, `read-reply` returns the available fields in `intent_at_delivery` (`current_goal`, `constraints`, `non_goals` and `latest_scope`). To check that interpretation when necessary, the reviewer retrieves the original input with `--read-input` and the linked `input_event_id` or earlier instructions with `--read-input-range` under session-intent-analyzer's `references/ledger-schema.md`, section Routing input and selective lookup. The user's instructions take precedence. A missing instruction that could change the verdict leaves that judgment unresolved.
 
-The response model then performs two distinct judgments in order:
+`read-reply` returns the recorded `reviews` for that key and their combined `review_status`. An empty list means `unreviewed`. For `conflict` the reviewer reports the opposing judgments and leaves the disagreement unresolved. If Core cannot authenticate a record, the reviewer reports the lookup failure. It never selects a verdict by recency or by the survival of an evidence file. For a request to retrieve an existing review, it reports the recorded findings and stops here.
 
-1. Map each returned `bindings[].claim_index` to its authored or explicitly retrieved original claim, then compare it with the original sources and, for completion, its identified acceptance criterion. Use each returned source locator to read the passages needed for that claim. Preparation returns references, not source bodies; use the original bytes when text decoding is insufficient. Produce a separate judgment per binding with the inspected `source_ids`, supporting/contradicting/unavailable evidence and its implication. Finish this claim comparison before reviewing the answer as a whole; authenticated explanations that the human user explicitly requested require these recorded per-claim judgments too.
-2. Use those completed comparisons, the complete draft supplied through `--response-file`, and the human user's current objective and constraints to judge the whole answer. Determine whether it supplies the requested result, respects scope, preserves unresolved acceptance criteria and avoids broader unsupported conclusions. Retain this separate judgment; agreement with individual sources alone does not establish whole-response adequacy.
+### Prepare the claim bindings
 
-Bind `REVIEW` to an absolute runtime scratch path that the human user's instructions and the project instructions do not prohibit and the host's permission rules allow, then use the host's file tool to write a JSON object with exactly `claims` and `response` at that path. The following is a shape example; copy every ID from the prepared candidate and replace the sample rationale with the actual comparison:
+The reviewer locates the [original sources](#select-original-sources) in the reply's citations or the authorized handoff. It verifies that each source still represents the original observation. Core first measures its length and digest at preparation and checks them again for a new supported judgment. That comparison cannot detect an earlier replacement.
+
+The reviewer supplies a separate `--source` with each distinct absolute path. For an explanation it supplies one `--claim-span START:END` per assertion that needs evidence. It counts Python string characters in the complete original text from zero and excludes the end position. It uses `0:LEN` with the actual character count only if the entire answer is one claim.
+
+```bash
+python3 "$CORE_API" prepare-response --reply-key "$KEY" --source "$ORIGINAL_SOURCE" --claim-span "$START:$END"
+```
+
+For a [completion or partial completion block](#completion-blocks), Core derives the claims from the block. The reviewer supplies the original ISO 8601 verification timestamp with its time zone as `ORIGINAL_TIME`. If the selection contains more than one work unit, the reviewer identifies the one that the block covers with `--work-unit-id`. A later clock reading cannot supply a missing original time.
+
+```bash
+python3 "$CORE_API" prepare-response --reply-key "$KEY" --source "$ORIGINAL_SOURCE" --verified-at "$ORIGINAL_TIME" --work-unit-id "$UNIT"
+```
+
+Core returns `candidate_reference`, the claim and response bindings and the source IDs, locators and digests. Preparation supplies no verdict. The reviewer keeps judgments about context used on a later input separate from the review of this reply.
+
+### Judge the claims and the whole reply
+
+1. The reviewer checks each returned source locator against the cited original. It maps each `bindings[].claim_index` to the original claim and compares it with the cited sources and applicable criterion. It reuses an original passage only under [Verify or reuse](verify-or-reuse.md#decision-rules). Otherwise it reads the needed passage at the original locator. A summary or another model's verdict cannot replace it.
+2. After those comparisons, the reviewer judges the complete reply, including any prose outside the block, against the objective and constraints in force at delivery. It checks whether the reply covers the requested result, discloses unresolved criteria and stays within the evidence. A supported claim about a failed test can accurately report a failure.
+
+The reviewer writes exactly `claims` and `response` to a permitted UTF-8 JSON file `REVIEW`. It supplies one judgment per claim binding and one for `response_binding.binding_id`. Each judgment gives a verdict (`supported | unsupported | unavailable`), the `sources[].source_id` values actually inspected and a reason. A supported factual claim needs inspected evidence. For an unsupported claim the reviewer identifies the conflict. For an unavailable observation it names the gap.
+
+This example covers one claim. The reviewer uses the actual IDs from preparation.
 
 ```json
 {
   "claims": [{
-    "binding_id": "<one bindings[].binding_id from prepare>",
+    "binding_id": "<bindings[0].binding_id>",
     "verdict": "supported",
-    "source_ids": ["<inspected sources[].source_id>"],
-    "rationale": "The identified original observation supports this exact claim and acceptance criterion because ..."
+    "source_ids": ["<sources[0].source_id>"],
+    "rationale": "The original run reports one failure in the named regression."
   }],
   "response": {
-    "binding_id": "<response_binding.binding_id from prepare>",
+    "binding_id": "<response_binding.binding_id>",
     "verdict": "supported",
-    "source_ids": ["<inspected sources[].source_id>"],
-    "rationale": "Using the completed claim comparisons, the complete answer satisfies the stated objective and constraints because ..."
+    "source_ids": ["<sources[0].source_id>"],
+    "rationale": "The reply identifies the failed check the user asked about and leaves the fix unverified."
   }
 }
 ```
 
-Supply one per-claim judgment for each returned binding, with no missing or duplicate bindings. Each judgment uses `supported | unsupported | unavailable`, a substantive rationale and the IDs of sources actually inspected; a supported factual claim requires inspected sources. For unsupported, identify the conflicting original or the answer passages that cannot both hold under the same subject, time, conditions and scope. An internal contradiction needs no invented external source ID. Use unavailable when the necessary evidence cannot be established. An authenticated explanation that the human user explicitly requested cannot use `claims: []` or place its per-claim judgments only inside `response.rationale`. The `response` object records the separately reached whole-response judgment. An explanation reusing a reviewed candidate retains its actual claim bindings and evidence under the reuse contract.
-
-After both judgments, bind `REFERENCE` to the returned `candidate_reference` and invoke:
+The reviewer sets `REFERENCE` to the returned `candidate_reference` and submits both judgments.
 
 ```bash
-GHOST_ALICE_SESSION_INTENT_ROOT="$LEDGER_ROOT" \
-GHOST_ALICE_PLATFORM="$PLATFORM" \
-GHOST_ALICE_SESSION_ID="$SESSION_ID" \
-python3 "$CORE_API" record-response \
-  --candidate "$REFERENCE" --judgment-file "$REVIEW"
+python3 "$CORE_API" record-response --candidate "$REFERENCE" --judgment-file "$REVIEW"
 ```
 
-When files for `ANSWER` or `REVIEW` are prohibited but the human user's instructions and the project instructions do not prohibit Python execution and the host's permission rules let it run, import `completion_assessment` from the directory containing the selected `CORE_API` through the tool that runs Python. Call `prepare_response_review(source, response_text=<complete draft>, source_paths=<absolute original paths>, verified_at=<original time or None>, reuse_candidate=None, work_unit_id=None, claim_statements=None)`, supplying the selected exact draft statements as `claim_statements` only for an explanation prepared from new source paths. Leave that argument unset whenever a completion or partial completion block or a proof-reuse argument selects original proof bindings. For a retained completion explanation, use `reuse_candidate` as described above. Then call `record_response_review(source, candidate_reference, review)`. Construct `source` from the current host environment and bind the three `GHOST_ALICE_*` keys above to their established values. Do not fabricate omitted runtime keys. The other arguments have exactly the same origins and shapes as the CLI. This avoids draft/review scratch files, not source requirements or either judgment.
+Core checks the bindings and records the review against the identified reply. It does not compare meaning or decide truth. The reviewer checks the exit status and JSON receipt. On success, `response_reference` identifies this review. Its `status` distinguishes support for all claims and the reply (`reviewed`), a rejection (`unsupported`) and an unresolved judgment (`unavailable`). A failed command with `status: unavailable` supplies no review receipt. The reviewer reports the finding to the requester without repeating the reply.
 
-Core code validates schema, source integrity, owner/input/contract bindings and the submitted judgments, then atomically stores the per-claim judgments and the whole-response judgment in the ledger. It does not compare meaning or decide truth. Successful recording returns `status: reviewed` and assessment/response references without the answer body. The response model submits the unchanged reviewed draft through host output. An internal recording operation does not itself require a new status answer. Atomic storage does not combine the two judgments, and matching bytes do not prove semantic support.
+## Completion blocks
 
-Read both exit status and returned JSON. `status: unsupported` records the unfavorable judgment and does not authorize submitting that draft; correct the actual claim or answer before preparing a changed candidate. A nonzero result returns `status: unavailable`, `reason` and `detail`; correct the named missing/stale binding, source or schema only when a dependency of work that the human user's instructions authorize requires it. A prepared candidate remains reusable only while its draft, sources and binding match. Changed draft/source content requires a new preparation and review of affected claims plus the complete answer. Preserve immutable judgments, supported original proof and original observation times. An unchanged failure does not trigger another submission or running the work again.
+The response model uses the same format on every host. It includes exactly one nonempty top-level `- evidence:` section. It gives each independently judged claim its own entry with `claim`, `criterion`, `evidence` and `verdict` on separate lines. A bare `pass` or `fail` reports whether the result met the criterion.
 
-The explanation review records the response model's judgments; it does not satisfy an acceptance criterion of the work.
+In a partial block, `scope: partial` describes coverage. List each unresolved criterion as `criterion-id: reason`. The answer's `[focus: …]` line separately names the judgment target (`micro`, `meso`, `macro` or `meta`). A macro judgment can have partial coverage.
 
-When either judgment identifies previously undeclared work that the human user's instructions authorize and a required acceptance criterion depends on, the response model declares that work through the existing response route registration before delivering the answer. Follow the selected installed session-intent-analyzer's `references/ledger-schema.md`, section The response model's declared remaining work, for `declared_remaining_work`, its prerequisites and source references. An unmet criterion alone does not establish necessary work. Updating only this declaration preserves the recorded review when the current input, route boundary, selected criteria, original sources and answer remain unchanged; the response model does not repeat the judgments or execute the work again merely to update the declaration.
+Replace the sample claims and locators below with actual results. The examples show the format only. The model uses `[source: user-said]` to attribute a criterion to the human user. The tag cannot prove who supplied it.
 
-## Proof bytes and time
+### Full result
 
-The main verification skill defines the schemas of the completion and partial completion blocks. Keep exactly one nonempty top-level `- evidence:` section in new proof. Core code reads the exact source-reference text from it; nested claim evidence cannot substitute. Missing, empty, duplicate, ambiguous or placeholder evidence remains rejected.
+```text
+[completion-check]
+- acceptance-criteria:
+  - target: The requested behavior passes its regression [source: user-said]
+- claim-evidence-map:
+  - claim: The requested behavior passed its regression
+    criterion: target
+    evidence: Original regression output with source locator
+    verdict: pass
+- unverified:
+  - none
+- evidence: Original regression output with source locator
+```
 
-Supply the original raw timestamp through `--verified-at`; Core code retains that `verified_at` as audit data. Do not add or refine a timestamp in unchanged proof.
+### Partial result
 
-## Deliver
-
-The response model retains a recording-only error; the error neither blocks Stop nor requests resubmission of the answer. Core code's Stop script compares the answer's text with the recorded review, when one exists, so a changed claim shows as a mismatch.
-
-Do not invoke Stop to obtain a read-only status. For the definition of a current acceptance criterion, use the `session_intent_ledger.py --read-state --pointer /acceptance_criteria/<index>` procedure with the current session metadata. Reuse supplied host events when available; a new delivery lookup requires an inspection task that the human user's instructions authorize.
+```text
+[partial-check]
+- scope: partial
+- acceptance-criteria:
+  - target: The requested behavior passes its regression [source: user-said]
+  - installed: The installed behavior is verified [source: user-said]
+- claim-evidence-map:
+  - claim: The requested behavior passed its regression
+    criterion: target
+    evidence: Original regression output with source locator
+    verdict: pass
+- unverified:
+  - installed: Installed observation is unavailable
+- evidence: Original regression output with source locator
+```
 
 ## Recording-only failures
 
-Preserve the original proof of the work after a binding or recording failure. The response model first identifies whether the missing record prevents a required claim or a dependent task that the human user's instructions authorize. If it does not, retain the recording gap without another command or user-facing repair response. An unmet required recording condition stays unresolved.
-
-When a required dependency needs correction, repair only that record: task-router for the current response route, Core code assessment for a per-claim judgment. Retain the original CLI result and reference. An identical unchanged failure suspends that attempt until a relevant state change. Do not fabricate origin, permission, admission, approval, run state or source authority.
-
-If additional task files are prohibited, use stdin or runtime scratch that the human user's instructions and the project instructions do not prohibit and the host's permission rules allow rather than creating them.
-
-Systematic-debugging owns [incident accounting](../../systematic-debugging/SKILL.md#incident-accounting-and-continuation); verification-before-completion owns [useful checks](../SKILL.md#evidence-selection-and-stop-gate); boundary-contract defines what the human user's instructions authorize and how the response model records its boundaries. Recording-specific suspension does not reset those limits.
+On failure the reviewer retains the original result and the reported reason. Preserve immutable judgments, supported original proof and original observation times. A missing record leaves the required review unresolved. The reviewer corrects only a dependency of authorized work when new information changes the next action. If the outcome of recording is unknown, it first checks the existing reviews for that reply. A recording failure alone gives no reason to repeat the work or the answer.

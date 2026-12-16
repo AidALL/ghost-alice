@@ -3,7 +3,7 @@ import unittest
 
 import completion_check_validator as validator
 import stop_hook_testing as skill_evidence
-from stop_hook_testing import assert_stop_observation, user_role_row, skill_call, reply
+from stop_hook_testing import assert_stop_observation
 
 # The test writes these source labels as the response model's claims about the criteria's origin.
 PARTIAL_BODY = """[partial-check]
@@ -104,8 +104,9 @@ class PartialCompletionTests(unittest.TestCase):
             with self.subTest(claim=claim):
                 text = claim + '\n' + PARTIAL
                 self.assertIsNone(self.check(text))
-                result = skill_evidence.run_reviewed_stop( platform='codex', message=text, review_verdict='unsupported')
-                assert_stop_observation(self, result, issue='response-unsupported:')
+                result = skill_evidence.run_reviewed_stop(platform='codex', message=text, review_verdict='unsupported')
+                assert_stop_observation(self, result)
+                self.assertTrue(result['stop_notice']['unresolved_criteria'])
         self.assertIsNotNone(self.check(PARTIAL + '\n[completion-check]\n- unverified:\n  - none'))
 
     def test_full_and_partial_markers_cannot_finalize_the_same_response(self):
@@ -148,11 +149,12 @@ class SuppliedKoreanAnswerTests(unittest.TestCase):
                 self.assertIsNone(validator.validate_completion_text(
                     lead + '\n' + SUPPLIED_PARTIAL_EVIDENCE, require_completion_check=True))
 
-    def test_explicit_korean_all_repairs_finished_cannot_use_partial_evidence(self):
+    def test_korean_closure_prose_cannot_clear_the_unresolved_criterion(self):
         text = '모든 수정이 끝났습니다.\n' + SUPPLIED_PARTIAL_EVIDENCE
         self.assertIsNone(validator.validate_completion_text(text, require_completion_check=True))
         result = skill_evidence.run_reviewed_stop(platform='codex', message=text, review_verdict='unsupported')
-        assert_stop_observation(self, result, issue='response-unsupported:')
+        assert_stop_observation(self, result)
+        self.assertTrue(result['stop_notice']['unresolved_criteria'])
 
 
 
@@ -160,9 +162,9 @@ class PartialRecoveryTests(unittest.TestCase):
 
     def test_partial_diagnostic_does_not_request_replacement_output(self):
         payload = skill_evidence.run_reviewed_stop(platform='codex', message=PARTIAL_BODY, record_review=False)
-        observed = assert_stop_observation(self, payload,
-            issue='assessment-required:', repair_target='completion_metadata')
-        self.assertNotIn('delivery-route:', observed['body_issue'])
+        assert_stop_observation(self, payload)
+        self.assertIsNone(payload['stop_notice']['response_reference'])
+        self.assertEqual([row['criterion'] for row in payload['stop_notice']['unresolved_criteria']], ['lint', 'console'])
         self.assertNotIn('prior_answer_ref', payload)
         self.assertNotIn('prior_answer_ref', payload['stop_notice'])
 
@@ -176,19 +178,13 @@ class PartialRecoveryTests(unittest.TestCase):
 
 class PartialStopTests(unittest.TestCase):
 
-    def test_codex_accepts_supported_partial_without_forcing_none(self):
-        assert_stop_observation(self, skill_evidence.run_reviewed_stop(platform='codex', message=PARTIAL))
-
-    def test_claude_partial_uses_review_independently_of_skill_call(self):
-        assert_stop_observation(self, skill_evidence.run_reviewed_stop([user_role_row('Check it'), reply(PARTIAL)]))
-        assert_stop_observation(self, skill_evidence.run_reviewed_stop([user_role_row('Check it'), skill_call(), reply(PARTIAL)]))
-
-    def test_skill_call_and_partial_marker_cannot_replace_response_review(self):
-        body = PARTIAL_BODY.replace('targeted tests passed', 'checked the targeted behavior')
-        assert_stop_observation(self,
-            skill_evidence.run_reviewed_stop([user_role_row('Check it'), skill_call(), reply(body)], record_review=False),
-            issue='assessment-required:', repair_target='completion_metadata')
-
+    def test_supported_partial_reports_only_the_unresolved_criteria(self):
+        for platform in ('codex', 'claude'):
+            with self.subTest(platform=platform):
+                payload = skill_evidence.run_reviewed_stop(platform=platform, message=PARTIAL)
+                assert_stop_observation(self, payload)
+                pending = payload['stop_notice']['unresolved_criteria']
+                self.assertEqual([row['criterion'] for row in pending], ['lint', 'console'])
 
 if __name__ == '__main__':
     unittest.main()

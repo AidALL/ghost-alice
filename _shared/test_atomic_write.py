@@ -90,6 +90,17 @@ class AtomicWriteTests(unittest.TestCase):
             atomic_write.write_bytes(path, b"durable", sync_folder=True)
         self.assertEqual(flushed, [False, True])
 
+    def test_folder_sync_closes_on_error_and_skips_windows(self):
+        with mock.patch.object(os, "open", return_value=42) as opened, mock.patch.object(
+                os, "close") as closed, mock.patch.object(os, "fsync", side_effect=OSError):
+            with mock.patch.object(os, "name", "nt"):
+                atomic_write.fsync_folder(self.root)
+            opened.assert_not_called()
+            with mock.patch.object(os, "name", "posix"), self.assertRaises(OSError):
+                atomic_write.fsync_folder(self.root)
+            opened.assert_called_once_with(self.root, os.O_RDONLY)
+            closed.assert_called_once_with(42)
+
     def test_a_path_outside_the_owned_root_is_refused_before_anything_is_written(self):
         owned = self.root / "owned"
         owned.mkdir()
