@@ -1,4 +1,4 @@
-/* The landing page and the two installation guides use the same copy control. */
+/* The homepage, roadmap and installation guides share the same copy control. */
 .install-heading {
   display: flex;
   flex-wrap: wrap;

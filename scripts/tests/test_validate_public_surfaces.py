@@ -202,6 +202,23 @@ class PublicSurfaceParityValidatorTest(unittest.TestCase):
         self.assertIn('href="./index_ko.html"', english)
         self.assertEqual(re.findall(r'\bid="([^"]+)"', english), re.findall(r'\bid="([^"]+)"', korean))
 
+    def test_roadmaps_share_navigation_language_and_theme_controls(self) -> None:
+        pages = []
+        for language, suffix, alternate in (("en", "", "_ko"), ("ko", "_ko", "")):
+            home = (REPO_ROOT / f"index{suffix}.html").read_text(encoding="utf-8")
+            self.assertIn(f'href="./roadmap{suffix}.html"', home)
+            roadmap = (REPO_ROOT / f"roadmap{suffix}.html").read_text(encoding="utf-8")
+            self.assert_accessible_homepage(roadmap)
+            self.assertIn(f'<html lang="{language}">', roadmap)
+            self.assertIn(f'href="./index{suffix}.html"', roadmap)
+            self.assertIn(f'href="./roadmap{alternate}.html"', roadmap)
+            for page in (home, roadmap):
+                self.assertIn('src="./docs/assets/theme.js"', page)
+                self.assertIn('href="./docs/assets/home.css"', page)
+                self.assertEqual(re.findall(r'data-theme-choice="([^"]+)"', page), ["system", "light", "dark"])
+            pages.append(re.findall(r'\bid="([^"]+)"', roadmap))
+        self.assertEqual(pages[0], pages[1])
+
     def test_validator_detects_repo_root_homepage_link_drift(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = self.make_fixture(Path(td))

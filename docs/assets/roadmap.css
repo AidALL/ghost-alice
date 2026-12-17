@@ -1,0 +1,99 @@
+.overview, .walkthrough {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 36px 7%;
+}
+.overview { align-items: center; padding-block: clamp(32px, 5vw, 72px); }
+.kicker { font-size: 14px; font-weight: 700; color: var(--accent); margin-bottom: 12px; }
+time.kicker { display: block; color: var(--muted); font-weight: 450; }
+h1 { font-size: clamp(2.5rem, 5.2vw, 4.25rem); line-height: 1.1; letter-spacing: -.04em; word-spacing: .04em; }
+.overview .lead { text-wrap: balance; }
+.route {
+  width: 100%;
+  color: var(--accent);
+  background: radial-gradient(circle, var(--line) 1px, transparent 1.3px) center / 5% 12.5%;
+}
+.horizons section { padding-bottom: clamp(36px, 4.5vw, 58px); }
+.available, .horizons .steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 30px 4%;
+  margin-top: 24px;
+}
+.horizons h2 { display: flex; align-items: center; gap: 14px; }
+.horizons h2::before, .horizons h2::after { content: ""; }
+.horizons h2::before {
+  width: 10px;
+  height: 10px;
+  background: var(--accent);
+  border: 3px solid var(--accent);
+  border-radius: 50%;
+}
+.horizons h2::after { flex: 1; border-top: 2px solid var(--accent); opacity: .5; }
+#next h2::before { background: transparent; border-color: var(--accent-2); }
+#next h2::after { border-top: 2px dashed var(--accent-2); }
+.horizons h3 { margin-bottom: 7px; font-size: 19px; }
+#next li::before { color: var(--accent-2); margin-bottom: 6px; }
+p { color: var(--muted); text-wrap: pretty; }
+.walkthrough {
+  grid-template-columns: 1fr 2fr;
+  align-items: start;
+  padding-block: clamp(28px, 4vw, 48px);
+  border-top: 1px solid var(--line);
+}
+.walkthrough h2 { margin-bottom: 12px; }
+fieldset {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+fieldset input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+fieldset label {
+  border-bottom: 2px solid var(--line);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  text-align: center;
+  padding: 14px 2px;
+}
+fieldset label span { margin-right: 4px; font: 13px ui-monospace, monospace; }
+fieldset label:hover { color: var(--ink); }
+fieldset input:checked + label { color: var(--accent); border-color: currentColor; }
+fieldset input:focus-visible + label { outline: 2px solid var(--accent); outline-offset: -4px; }
+.result { order: 1; grid-column: 1 / -1; padding: 24px; min-height: 9.5rem; }
+.result p:first-child { color: var(--ink); font-size: 18px; font-weight: 650; margin-bottom: 8px; }
+@media screen {
+  fieldset input:not(:checked) + label + .result { display: none; }
+}
+@media (max-width: 900px) {
+  .horizons .steps { grid-template-columns: repeat(2, 1fr); }
+  .walkthrough { grid-template-columns: 1fr; gap: 22px; }
+  .walkthrough br { display: none; }
+}
+@media (max-width: 680px) {
+  .overview { grid-template-columns: 1fr; }
+  .available, .horizons .steps { grid-template-columns: 1fr; gap: 20px; margin-top: 20px; }
+  .route { display: none; }
+  .walkthrough br { display: initial; }
+  .horizons h3 { font-size: 18px; }
+  fieldset label { font-size: 14px; padding-block: 10px; }
+  fieldset label span { display: block; margin: 0 0 4px; }
+  .result { min-height: 12rem; padding: 18px; }
+  .result p:first-child { font-size: 17px; }
+}
+@media print {
+  .horizons li, .available > div { break-inside: avoid; }
+  .horizons h2 { break-after: avoid; }
+  .topbar, .route, .walkthrough h2 + p, #get-started, footer { display: none; }
+  .overview, .walkthrough { grid-template-columns: 1fr; padding-block: 18px; }
+  fieldset { display: block; border: 0; }
+  fieldset label { color: var(--ink); padding: 0; border: 0; break-after: avoid; }
+  .result { padding: 8px 0 16px; min-height: auto; break-inside: avoid; }
+}

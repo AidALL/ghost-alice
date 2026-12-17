@@ -51,6 +51,7 @@ def _scan_files(paths: list[Path], patterns: dict[str, re.Pattern[str]]) -> list
 
 
 class PublicCommandSurfaceTest(unittest.TestCase):
+    INSTALL_PAGES = ("index.html", "index_ko.html", "roadmap.html", "roadmap_ko.html")
     PRIMARY_INSTALL_GUIDES = [
         REPO_ROOT / "README.md",
         REPO_ROOT / "README_ko.md",
@@ -60,8 +61,7 @@ class PublicCommandSurfaceTest(unittest.TestCase):
     PUBLIC_DOC_SURFACES = [
         REPO_ROOT / "README.md",
         REPO_ROOT / "README_ko.md",
-        REPO_ROOT / "index.html",
-        REPO_ROOT / "index_ko.html",
+        *(REPO_ROOT / name for name in INSTALL_PAGES),
         *_markdown_files(REPO_ROOT / "docs"),
     ]
     WINDOWS_NATIVE_WRAPPER_REQUIREMENTS = {
@@ -120,16 +120,16 @@ class PublicCommandSurfaceTest(unittest.TestCase):
                 self.assertIn("### Windows · PowerShell", quick_start.split("```text", 1)[0])
                 self.assertIn("### Linux · macOS · WSL", quick_start.split("```bash", 1)[0])
 
-    def test_homepage_copy_sources_match_the_install_guides(self) -> None:
-        for name in ("index.html", "index_ko.html"):
+    def test_site_copy_sources_match_the_install_guides(self) -> None:
+        for name in self.INSTALL_PAGES:
             with self.subTest(page=name):
                 text = (REPO_ROOT / name).read_text(encoding="utf-8")
-                hero = text.split('id="get-started"', 1)[1].split("</section>", 1)[0]
-                commands = re.findall(r"<pre><code>(.*?)</code></pre>", hero, re.DOTALL)
+                install = text.partition('id="get-started"')[2].partition("</section>")[0]
+                commands = re.findall(r"<pre><code>(.*?)</code></pre>", install, re.DOTALL)
                 self.assertEqual([html.unescape(c) for c in commands], [WINDOWS_QUICK_START, UNIX_QUICK_START])
                 self.assertIn('src="./docs/assets/quick-install.js"', text)
-                self.assertIn("Windows", hero)
-                self.assertIn("Linux", hero)
+                self.assertIn("Windows", install)
+                self.assertIn("Linux", install)
 
     def test_public_docs_avoid_powershell_style_installer_command_surface(self) -> None:
         self.assertEqual([], _scan_files(self.PUBLIC_DOC_SURFACES, self.PUBLIC_DOC_FORBIDDEN_PATTERNS))

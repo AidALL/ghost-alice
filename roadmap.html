@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ghost-ALICE OS — Development Roadmap</title>
+  <meta name="description" content="Explore what Ghost-ALICE supports today and our plans for resuming work, controlling actions, verifying results, improving Core performance and supporting more apps.">
+  <link rel="alternate" hreflang="en" href="https://aidall.github.io/ghost-alice/roadmap.html">
+  <link rel="alternate" hreflang="ko" href="https://aidall.github.io/ghost-alice/roadmap_ko.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Ghost-ALICE OS">
+  <meta property="og:title" content="Ghost-ALICE OS — Development Roadmap">
+  <meta property="og:description" content="Explore what Ghost-ALICE supports today and our plans for resuming work, controlling actions, verifying results, improving Core performance and supporting more apps.">
+  <meta property="og:url" content="https://aidall.github.io/ghost-alice/roadmap.html">
+  <meta property="og:image" content="https://aidall.github.io/ghost-alice/imgs/Ghost-ALICE_logo.png">
+  <meta property="og:image:alt" content="Ghost-ALICE OS logo">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="ko_KR">
+  <meta name="twitter:card" content="summary">
+  <script src="./docs/assets/theme.js"></script>
+  <link rel="icon" href="./icon.png">
+  <link rel="stylesheet" href="./docs/assets/quick-install.css">
+  <link rel="stylesheet" href="./docs/assets/home.css">
+  <link rel="stylesheet" href="./docs/assets/roadmap.css">
+  <script defer src="./docs/assets/quick-install.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="topbar"><div class="wrap">
+    <a class="brand" href="./index.html"><img src="icon.png" alt="" width="33" height="33">Ghost-ALICE OS</a>
+    <nav aria-label="Main navigation">
+      <a href="#get-started">Install</a>
+      <a href="./index.html#features">Features</a>
+      <a href="./index.html#how-it-works">How it works</a>
+      <a href="./index.html#routes">Docs</a>
+      <a href="./roadmap.html" aria-current="page">Roadmap</a>
+      <a href="https://github.com/AidALL/ghost-alice">GitHub <span aria-hidden="true">↗</span></a>
+    </nav>
+    <div class="tools">
+      <a class="language" href="./roadmap_ko.html" lang="ko" hreflang="ko">한국어</a>
+      <div class="themes" role="group" aria-label="Theme">
+        <button class="theme-option" type="button" data-theme-choice="system" title="Auto" aria-label="Auto" aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v13H3z M8 21h8 M12 17v4"/></svg></button>
+        <button class="theme-option" type="button" data-theme-choice="light" title="Light" aria-label="Light" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1.5 1.5 M17.5 17.5L19 19 M5 19l1.5-1.5 M17.5 6.5L19 5 M17 12a5 5 0 1 1-10 0a5 5 0 1 1 10 0"/></svg></button>
+        <button class="theme-option" type="button" data-theme-choice="dark" title="Dark" aria-label="Dark" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 14A9.5 9.5 0 0 1 10 3a9 9 0 1 0 11 11Z"/></svg></button>
+      </div>
+    </div>
+  </div></header>
+  <main id="main" tabindex="-1">
+    <header class="wrap overview">
+      <div>
+        <time class="kicker" datetime="2026-12-17">Updated December 17, 2026</time>
+        <h1>Development <em>Roadmap</em></h1>
+        <p class="lead">We’re improving how AI resumes work so you won’t have to repeat today’s instructions tomorrow.</p>
+      </div>
+      <svg class="route" aria-hidden="true" viewBox="0 0 480 192" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M24 144h64c48 0 48-96 96-96h32c48 0 48 72 96 72"/>
+        <circle cx="24" cy="144" r="6" fill="var(--bg)"/>
+        <circle cx="200" cy="48" r="30" fill="currentColor" opacity=".1" stroke="none"/>
+        <circle cx="200" cy="48" r="18" fill="currentColor"/>
+        <path d="m192 48 5 5 11-11" stroke="var(--bg)"/>
+        <g stroke="var(--accent-2)">
+          <path d="M312 120h40c48 0 48-72 96-72" stroke-dasharray="5 9"/>
+          <circle cx="312" cy="120" r="7" fill="var(--bg)"/>
+          <path d="m436 37 13 11-13 12"/>
+        </g>
+      </svg>
+    </header>
+    <div class="wrap horizons">
+      <section id="now" aria-labelledby="now-heading">
+        <h2 id="now-heading">Available today</h2>
+        <div class="available">
+          <div>
+            <h3>Check results against your request</h3>
+            <p>When you correct a request, the AI stops work that conflicts with the change. Before replying, it checks sources or test results and flags anything it couldn’t verify.</p>
+          </div>
+          <div>
+            <h3>Keep a local record</h3>
+            <p>Ghost-ALICE stores a local copy of the requests, replies, file paths and commands it receives from your app. It links a reply to the original request when it can verify the match.</p>
+          </div>
+          <div>
+            <h3>Supported apps</h3>
+            <p>You can use Ghost-ALICE’s shared instructions and skills in Claude Code and Codex.</p>
+          </div>
+        </div>
+      </section>
+      <section id="next" aria-labelledby="next-heading">
+        <h2 id="next-heading">What’s next</h2>
+        <ol class="steps">
+          <li>
+            <h3>Understand complex requests</h3>
+            <p>We’ll improve how the AI separates multiple requests in one message and recognizes when “Why did you change this?” calls for an explanation.</p>
+          </li>
+          <li>
+            <h3>Carry corrections forward</h3>
+            <p>A correction should change the very next action while leaving other instructions intact. You should be able to switch tasks and return without repeating yourself.</p>
+          </li>
+          <li>
+            <h3>Approvals and retries</h3>
+            <p>If the target changes, the AI should check whether your approval still applies. When a result is delayed, it should check what happened before trying again.</p>
+          </li>
+          <li>
+            <h3>Verify what a change affects</h3>
+            <p>We’ll improve how the AI traces and fixes errors in related results. For example, a change in March sales should trigger a check of both March and the first-quarter total.</p>
+          </li>
+          <li>
+            <h3>Token use and Core performance</h3>
+            <p>We’ll read the relevant parts of long documents first, send less duplicate material to the model and speed up how Core stores and retrieves work records.</p>
+          </li>
+          <li>
+            <h3>App support and diagnostics</h3>
+            <p>We plan to add adapters for more apps and make it easier to see which skills and hooks work in each app after installation.</p>
+          </li>
+        </ol>
+      </section>
+    </div>
+    <section class="wrap walkthrough" aria-labelledby="example-heading">
+      <div>
+        <p class="kicker">Planned behavior</p>
+        <h2 id="example-heading">What carries over <br>when you return?</h2>
+        <p>Select a step to see which instructions the AI should follow.</p>
+      </div>
+      <fieldset aria-label="Editing steps">
+        <input type="radio" name="step" id="step-1" aria-controls="result-1" aria-describedby="result-1" checked>
+        <label for="step-1"><span>01</span> Request</label>
+        <div class="result" id="result-1">
+          <p>“Edit the Korean and English guides. Skip the HTML files.”</p>
+          <p>Edit both guides and leave the HTML files untouched.</p>
+        </div>
+        <input type="radio" name="step" id="step-2" aria-controls="result-2" aria-describedby="result-2">
+        <label for="step-2"><span>02</span> Add a rule</label>
+        <div class="result" id="result-2">
+          <p>“Keep both titles as they are.”</p>
+          <p>Edit only the body of each guide. Leave both titles and the HTML files untouched.</p>
+        </div>
+        <input type="radio" name="step" id="step-3" aria-controls="result-3" aria-describedby="result-3">
+        <label for="step-3"><span>03</span> Next day</label>
+        <div class="result" id="result-3">
+          <p>“Pick up where we left off on the guides yesterday.”</p>
+          <p>Continue editing only the body of each guide. As requested yesterday, leave both titles and the HTML files untouched.</p>
+        </div>
+        <input type="radio" name="step" id="step-4" aria-controls="result-4" aria-describedby="result-4">
+        <label for="step-4"><span>04</span> Revise</label>
+        <div class="result" id="result-4">
+          <p>“You can change the English title.”</p>
+          <p>Edit the body of both guides and, if needed, the English title. Leave the Korean title and the HTML files untouched.</p>
+        </div>
+      </fieldset>
+    </section>
+    <section id="get-started" aria-labelledby="install-heading">
+      <div class="wrap install">
+        <div class="instruction">
+          <h2 id="install-heading">Installation and updates</h2>
+          <p>Open the app once to finish setup and save your work. Run the command in a new terminal to install from <code>main</code> on GitHub.</p>
+        </div>
+        <div class="platform">
+          <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
+          <details><summary>Show command</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
+        </div>
+        <div class="platform">
+          <h3><span>Linux · macOS · WSL <small>Terminal</small></span></h3>
+          <details><summary>Show command</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
+        </div>
+        <div class="notes">
+          <p>Git is required. Check which apps will close and enter <code>y</code> only if you agree. Reopen the apps after installation.</p>
+          <p><a href="./docs/getting-started/installation.html">Installation guide</a> · <a href="https://github.com/AidALL/ghost-alice/releases">Release notes <span aria-hidden="true">↗</span></a></p>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer><div class="wrap"><a href="https://github.com/AidALL/ghost-alice">Ghost-ALICE OS ↗</a><a href="https://github.com/AidALL/ghost-alice/blob/main/LICENSE">Apache-2.0</a></div></footer>
+</body>
+</html>

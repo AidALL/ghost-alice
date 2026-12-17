@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ghost-ALICE OS — 개발 로드맵</title>
+  <meta name="description" content="Ghost-ALICE가 지금 지원하는 기능과 작업 재개, 실행 제어, 검증, Core 성능 및 앱 지원에 관한 개발 계획을 소개합니다.">
+  <link rel="alternate" hreflang="en" href="https://aidall.github.io/ghost-alice/roadmap.html">
+  <link rel="alternate" hreflang="ko" href="https://aidall.github.io/ghost-alice/roadmap_ko.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Ghost-ALICE OS">
+  <meta property="og:title" content="Ghost-ALICE OS — 개발 로드맵">
+  <meta property="og:description" content="Ghost-ALICE가 지금 지원하는 기능과 작업 재개, 실행 제어, 검증, Core 성능 및 앱 지원에 관한 개발 계획을 소개합니다.">
+  <meta property="og:url" content="https://aidall.github.io/ghost-alice/roadmap_ko.html">
+  <meta property="og:image" content="https://aidall.github.io/ghost-alice/imgs/Ghost-ALICE_logo.png">
+  <meta property="og:image:alt" content="Ghost-ALICE OS 로고">
+  <meta property="og:locale" content="ko_KR">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta name="twitter:card" content="summary">
+  <script src="./docs/assets/theme.js"></script>
+  <link rel="icon" href="./icon.png">
+  <link rel="stylesheet" href="./docs/assets/quick-install.css">
+  <link rel="stylesheet" href="./docs/assets/home.css">
+  <link rel="stylesheet" href="./docs/assets/roadmap.css">
+  <script defer src="./docs/assets/quick-install.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">본문으로 이동</a>
+  <header class="topbar"><div class="wrap">
+    <a class="brand" href="./index_ko.html"><img src="icon.png" alt="" width="33" height="33">Ghost-ALICE OS</a>
+    <nav aria-label="주요 메뉴">
+      <a href="#get-started">설치</a>
+      <a href="./index_ko.html#features">기능</a>
+      <a href="./index_ko.html#how-it-works">작동 방식</a>
+      <a href="./index_ko.html#routes">문서</a>
+      <a href="./roadmap_ko.html" aria-current="page">로드맵</a>
+      <a href="https://github.com/AidALL/ghost-alice">GitHub <span aria-hidden="true">↗</span></a>
+    </nav>
+    <div class="tools">
+      <a class="language" href="./roadmap.html" lang="en" hreflang="en">English</a>
+      <div class="themes" role="group" aria-label="테마">
+        <button class="theme-option" type="button" data-theme-choice="system" title="자동" aria-label="자동" aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v13H3z M8 21h8 M12 17v4"/></svg></button>
+        <button class="theme-option" type="button" data-theme-choice="light" title="밝게" aria-label="밝게" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1.5 1.5 M17.5 17.5L19 19 M5 19l1.5-1.5 M17.5 6.5L19 5 M17 12a5 5 0 1 1-10 0a5 5 0 1 1 10 0"/></svg></button>
+        <button class="theme-option" type="button" data-theme-choice="dark" title="어둡게" aria-label="어둡게" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 14A9.5 9.5 0 0 1 10 3a9 9 0 1 0 11 11Z"/></svg></button>
+      </div>
+    </div>
+  </div></header>
+  <main id="main" tabindex="-1">
+    <header class="wrap overview">
+      <div>
+        <time class="kicker" datetime="2026-12-17">2026년 12월 17일 업데이트</time>
+        <h1>개발 <em>로드맵</em></h1>
+        <p class="lead">오늘 바꾼 조건을 내일 다시 설명하지 않아도 되도록, AI가 작업을 이어 가는 방식을 개선하고 있습니다.</p>
+      </div>
+      <svg class="route" aria-hidden="true" viewBox="0 0 480 192" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M24 144h64c48 0 48-96 96-96h32c48 0 48 72 96 72"/>
+        <circle cx="24" cy="144" r="6" fill="var(--bg)"/>
+        <circle cx="200" cy="48" r="30" fill="currentColor" opacity=".1" stroke="none"/>
+        <circle cx="200" cy="48" r="18" fill="currentColor"/>
+        <path d="m192 48 5 5 11-11" stroke="var(--bg)"/>
+        <g stroke="var(--accent-2)">
+          <path d="M312 120h40c48 0 48-72 96-72" stroke-dasharray="5 9"/>
+          <circle cx="312" cy="120" r="7" fill="var(--bg)"/>
+          <path d="m436 37 13 11-13 12"/>
+        </g>
+      </svg>
+    </header>
+    <div class="wrap horizons">
+      <section id="now" aria-labelledby="now-heading">
+        <h2 id="now-heading">지금 할 수 있는 일</h2>
+        <div class="available">
+          <div>
+            <h3>요청과 결과 대조</h3>
+            <p>요청을 정정하면 AI는 새 조건과 충돌하는 작업을 멈춥니다. 답하기 전에는 결과를 원본 자료나 테스트 결과와 대조하고 확인하지 못한 부분을 밝힙니다.</p>
+          </div>
+          <div>
+            <h3>작업 내역 기록</h3>
+            <p>Ghost-ALICE는 앱이 전달한 요청과 답변, 파일 경로와 실행 명령을 내 컴퓨터에 저장합니다. 어떤 요청에 대한 답변인지 확인되면 두 기록을 연결합니다.</p>
+          </div>
+          <div>
+            <h3>지원 앱</h3>
+            <p>Claude Code와 Codex에서 Ghost-ALICE의 공통 지침과 스킬을 사용할 수 있습니다.</p>
+          </div>
+        </div>
+      </section>
+      <section id="next" aria-labelledby="next-heading">
+        <h2 id="next-heading">앞으로의 계획</h2>
+        <ol class="steps">
+          <li>
+            <h3>요청 해석과 작업 선택</h3>
+            <p>한 메시지에 담긴 여러 요청을 구분하고, “왜 이렇게 고쳤어?”라는 질문을 새 수정 지시로 오해하는 일을 줄입니다.</p>
+          </li>
+          <li>
+            <h3>정정과 작업 재개</h3>
+            <p>바로 다음 행동부터 바뀐 조건을 반영하는 게 우선입니다. 다른 일을 하다 돌아와도 AI가 그 작업에서 정한 나머지 조건까지 지키도록 합니다.</p>
+          </li>
+          <li>
+            <h3>승인 범위와 중복 실행 방지</h3>
+            <p>작업 대상이 달라지면 기존 승인이 여전히 유효한지 확인합니다. 결과가 늦게 도착할 때는 실제 상태를 먼저 확인해 중복 실행을 막습니다.</p>
+          </li>
+          <li>
+            <h3>결과 검증과 오류 수정</h3>
+            <p>3월 매출이 바뀌면 3월 수치와 1분기 합계를 다시 검산하듯, 변경의 영향을 받는 부분을 찾아 검증하고 오류를 바로잡습니다.</p>
+          </li>
+          <li>
+            <h3>토큰 사용량과 Core 성능</h3>
+            <p>긴 자료에서 필요한 부분을 먼저 읽고 같은 내용을 모델에 반복해서 보내는 일을 줄입니다. Core가 작업 기록을 저장하고 찾는 시간도 단축할 계획입니다.</p>
+          </li>
+          <li>
+            <h3>앱 지원 확대와 설치 진단</h3>
+            <p>새 어댑터를 추가하고, 설치 후 각 앱에서 어떤 스킬과 훅이 실제로 작동하는지 확인하기 쉽게 만듭니다.</p>
+          </li>
+        </ol>
+      </section>
+    </div>
+    <section class="wrap walkthrough" aria-labelledby="example-heading">
+      <div>
+        <p class="kicker">계획 예시</p>
+        <h2 id="example-heading">작업을 다시 열면 <br>무엇이 남을까요?</h2>
+        <p>단계를 선택해 AI가 어떤 조건을 지켜야 하는지 살펴보세요.</p>
+      </div>
+      <fieldset aria-label="문서 편집 단계">
+        <input type="radio" name="step" id="step-1" aria-controls="result-1" aria-describedby="result-1" checked>
+        <label for="step-1"><span>01</span> 처음 요청</label>
+        <div class="result" id="result-1">
+          <p>“한국어판과 영어판 가이드를 다듬어 줘. HTML 파일은 빼고.”</p>
+          <p>두 가이드를 편집합니다. HTML 파일은 건드리지 않습니다.</p>
+        </div>
+        <input type="radio" name="step" id="step-2" aria-controls="result-2" aria-describedby="result-2">
+        <label for="step-2"><span>02</span> 조건 추가</label>
+        <div class="result" id="result-2">
+          <p>“두 문서 모두 제목은 그대로 둬.”</p>
+          <p>두 가이드의 본문만 다듬습니다. 제목과 HTML 파일은 그대로 둡니다.</p>
+        </div>
+        <input type="radio" name="step" id="step-3" aria-controls="result-3" aria-describedby="result-3">
+        <label for="step-3"><span>03</span> 다음 날</label>
+        <div class="result" id="result-3">
+          <p>“어제 하던 가이드 작업을 이어서 해 줘.”</p>
+          <p>어제 정한 조건에 따라 두 가이드의 본문만 계속 편집합니다. 제목과 HTML 파일은 그대로 둡니다.</p>
+        </div>
+        <input type="radio" name="step" id="step-4" aria-controls="result-4" aria-describedby="result-4">
+        <label for="step-4"><span>04</span> 일부 변경</label>
+        <div class="result" id="result-4">
+          <p>“영어판 제목은 바꿔도 돼.”</p>
+          <p>두 가이드의 본문과 영어판 제목을 편집할 수 있습니다. 한국어판 제목과 HTML 파일은 그대로 둡니다.</p>
+        </div>
+      </fieldset>
+    </section>
+    <section id="get-started" aria-labelledby="install-heading">
+      <div class="wrap install">
+        <div class="instruction">
+          <h2 id="install-heading">설치 및 업데이트</h2>
+          <p>지원 앱을 한 번 열어 초기 설정을 마치고 작업을 저장하세요. 아래 명령은 새 터미널에서 실행하며 GitHub의 <code>main</code>을 설치합니다.</p>
+        </div>
+        <div class="platform">
+          <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
+          <details><summary>명령 보기</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
+        </div>
+        <div class="platform">
+          <h3><span>Linux · macOS · WSL <small>터미널</small></span></h3>
+          <details><summary>명령 보기</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
+        </div>
+        <div class="notes">
+          <p>Git이 필요합니다. 종료할 프로그램을 확인하고 동의할 때만 <code>y</code>를 입력하세요. 설치 후 앱을 다시 여세요.</p>
+          <p><a href="./docs/ko/getting-started/installation.html">설치 안내</a> · <a href="https://github.com/AidALL/ghost-alice/releases">릴리스 노트 <span aria-hidden="true">↗</span></a></p>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer><div class="wrap"><a href="https://github.com/AidALL/ghost-alice">Ghost-ALICE OS ↗</a><a href="https://github.com/AidALL/ghost-alice/blob/main/LICENSE">Apache-2.0</a></div></footer>
+</body>
+</html>
