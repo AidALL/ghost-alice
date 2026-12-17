@@ -17,16 +17,7 @@
   <meta property="og:locale" content="ko_KR">
   <meta property="og:locale:alternate" content="en_US">
   <meta name="twitter:card" content="summary">
-  <script>
-    (() => {
-      try {
-        const stored = localStorage.getItem("ghostAliceTheme") || "system";
-        document.documentElement.dataset.theme = ["system", "light", "dark"].includes(stored) ? stored : "system";
-      } catch {
-        document.documentElement.dataset.theme = "system";
-      }
-    })();
-  </script>
+  <script src="./docs/assets/theme.js"></script>
   <link rel="icon" href="./icon.png">
   <link rel="stylesheet" href="./docs/assets/quick-install.css">
   <link rel="stylesheet" href="./docs/assets/home.css">
@@ -41,6 +32,7 @@
       <a href="#features">기능</a>
       <a href="#how-it-works">작동 방식</a>
       <a href="#routes">문서</a>
+      <a href="./roadmap_ko.html">로드맵</a>
       <a href="https://github.com/AidALL/ghost-alice">GitHub <span aria-hidden="true">↗</span></a>
     </nav>
     <div class="tools">
@@ -60,6 +52,7 @@
           <h1 id="hero-heading">AI가 답하기 전에<br><em>요청과 결과를 대조합니다</em></h1>
           <p class="lead">AI는 결과가 사용자의 목적에 맞는지 확인하고 빠뜨린 부분을 보완합니다. 확인하지 못한 내용은 따로 밝힙니다. Ghost-ALICE는 파일 경로와 실행한 명령, 앱이 전달한 사용자 입력 원문과 답변 본문을 이 컴퓨터에 저장합니다. <a href="./docs/ko/getting-started/uninstall.html">Ghost-ALICE를 제거해도</a> 저장된 입력과 답변은 남습니다.</p>
           <a class="jump" href="#get-started">설치·업데이트 <span aria-hidden="true">↓</span></a>
+          <a class="jump" href="./roadmap_ko.html">로드맵 <span aria-hidden="true">→</span></a>
           <div class="support">
             <div id="support-label">공개 릴리스 <a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.7.1">Core 0.7.1</a></div>
             <table aria-labelledby="support-label">
@@ -151,36 +144,5 @@
     </section>
   </main>
   <footer><div class="wrap"><a href="https://github.com/AidALL/ghost-alice">Ghost-ALICE OS ↗</a><a href="https://github.com/AidALL/ghost-alice/blob/main/LICENSE">Apache-2.0</a></div></footer>
-  <script>
-    const themeButtons = Array.from(document.querySelectorAll("[data-theme-choice]"));
-    const validThemes = new Set(["system", "light", "dark"]);
-
-    function readThemeChoice() {
-      try {
-        const stored = localStorage.getItem("ghostAliceTheme");
-        return validThemes.has(stored) ? stored : "system";
-      } catch {
-        return "system";
-      }
-    }
-
-    function applyThemeChoice(choice) {
-      const nextChoice = validThemes.has(choice) ? choice : "system";
-      document.documentElement.dataset.theme = nextChoice;
-      themeButtons.forEach((button) => {
-        button.setAttribute("aria-pressed", String(button.dataset.themeChoice === nextChoice));
-      });
-      try {
-        localStorage.setItem("ghostAliceTheme", nextChoice);
-      } catch {
-        /* ignore storage failures */
-      }
-    }
-
-    applyThemeChoice(readThemeChoice());
-    themeButtons.forEach((button) => {
-      button.addEventListener("click", () => applyThemeChoice(button.dataset.themeChoice));
-    });
-  </script>
 </body>
 </html>

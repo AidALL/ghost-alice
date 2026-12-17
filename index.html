@@ -17,16 +17,7 @@
   <meta property="og:locale" content="en_US">
   <meta property="og:locale:alternate" content="ko_KR">
   <meta name="twitter:card" content="summary">
-  <script>
-    (() => {
-      try {
-        const stored = localStorage.getItem("ghostAliceTheme") || "system";
-        document.documentElement.dataset.theme = ["system", "light", "dark"].includes(stored) ? stored : "system";
-      } catch {
-        document.documentElement.dataset.theme = "system";
-      }
-    })();
-  </script>
+  <script src="./docs/assets/theme.js"></script>
   <link rel="icon" href="./icon.png">
   <link rel="stylesheet" href="./docs/assets/quick-install.css">
   <link rel="stylesheet" href="./docs/assets/home.css">
@@ -41,6 +32,7 @@
       <a href="#features">Features</a>
       <a href="#how-it-works">How it works</a>
       <a href="#routes">Docs</a>
+      <a href="./roadmap.html">Roadmap</a>
       <a href="https://github.com/AidALL/ghost-alice">GitHub <span aria-hidden="true">↗</span></a>
     </nav>
     <div class="tools">
@@ -60,6 +52,7 @@
           <h1 id="hero-heading">AI checks its work<br><em>before it replies</em></h1>
           <p class="lead">The AI checks the result against your goal, corrects omissions and tells you what it couldn’t verify. Ghost-ALICE logs file paths and commands on your computer. It also saves the text of prompts and replies it receives from the app. The saved prompts and replies remain after you <a href="./docs/getting-started/uninstall.html">uninstall Ghost-ALICE</a>.</p>
           <a class="jump" href="#get-started">Install or update <span aria-hidden="true">↓</span></a>
+          <a class="jump" href="./roadmap.html">Roadmap <span aria-hidden="true">→</span></a>
           <div class="support">
             <div id="support-label">Published release <a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.7.1">Core 0.7.1</a></div>
             <table aria-labelledby="support-label">
@@ -151,36 +144,5 @@
     </section>
   </main>
   <footer><div class="wrap"><a href="https://github.com/AidALL/ghost-alice">Ghost-ALICE OS ↗</a><a href="https://github.com/AidALL/ghost-alice/blob/main/LICENSE">Apache-2.0</a></div></footer>
-  <script>
-    const themeButtons = Array.from(document.querySelectorAll("[data-theme-choice]"));
-    const validThemes = new Set(["system", "light", "dark"]);
-
-    function readThemeChoice() {
-      try {
-        const stored = localStorage.getItem("ghostAliceTheme");
-        return validThemes.has(stored) ? stored : "system";
-      } catch {
-        return "system";
-      }
-    }
-
-    function applyThemeChoice(choice) {
-      const nextChoice = validThemes.has(choice) ? choice : "system";
-      document.documentElement.dataset.theme = nextChoice;
-      themeButtons.forEach((button) => {
-        button.setAttribute("aria-pressed", String(button.dataset.themeChoice === nextChoice));
-      });
-      try {
-        localStorage.setItem("ghostAliceTheme", nextChoice);
-      } catch {
-        /* ignore storage failures */
-      }
-    }
-
-    applyThemeChoice(readThemeChoice());
-    themeButtons.forEach((button) => {
-      button.addEventListener("click", () => applyThemeChoice(button.dataset.themeChoice));
-    });
-  </script>
 </body>
 </html>

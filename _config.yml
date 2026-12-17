@@ -13,6 +13,10 @@ defaults:
     values: { layout: none }
   - scope: { path: "index_ko.html" }
     values: { layout: none }
+  - scope: { path: "roadmap.html" }
+    values: { layout: none }
+  - scope: { path: "roadmap_ko.html" }
+    values: { layout: none }
 include:
   - "README.md"
 exclude:

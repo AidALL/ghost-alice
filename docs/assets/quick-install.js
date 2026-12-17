@@ -1,6 +1,6 @@
 // Read the visible command, including text inside GitHub Pages syntax highlighting.
 const ko = document.documentElement.lang === "ko";
-const copyLabel = ko ? "명령 복사" : "Copy";
+const copyLabel = ko ? "설치 명령어 복사" : "Copy install command";
 const showLabel = ko ? "명령 보기" : "Show command";
 const success = ko ? "복사 완료 · 터미널에 붙여넣고 Enter" : "Copied. Paste the command and press Enter.";
 const manual = ko ? "자동 복사 차단 · 아래 명령을 직접 복사" : "Clipboard access is blocked. Copy the command below.";
