@@ -30,9 +30,9 @@ If the installer asks to close apps, check the list and type `y` followed by Ent
 
 [If installation stops](./docs/getting-started/installation.md#if-installation-stops) · [Installation guide](./docs/getting-started/installation.md)
 
-## Published release 0.7.0
+## Published release 0.7.1
 
-[Release v0.7.0](https://github.com/AidALL/ghost-alice/releases/tag/v0.7.0) · [Website](https://aidall.github.io/ghost-alice/) · [Release architecture](https://github.com/AidALL/ghost-alice/blob/v0.7.0/architecture.md)
+[Release v0.7.1](https://github.com/AidALL/ghost-alice/releases/tag/v0.7.1) · [Website](https://aidall.github.io/ghost-alice/) · [Release architecture](https://github.com/AidALL/ghost-alice/blob/v0.7.1/architecture.md)
 
 To install or update Core from `main`, copy the command for your system from [Quick Start](#quick-start) and run it as shown. See [Update](./docs/getting-started/installation.md#update) to update a local checkout separately.
 
