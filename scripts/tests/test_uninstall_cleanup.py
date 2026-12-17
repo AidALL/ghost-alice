@@ -2129,7 +2129,7 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
                 self.assertFalse(original.exists())
                 self.assertFalse(unused.exists())
 
-    def test_completed_retirement_deletes_clean_backup_but_keeps_review_original(self):
+    def test_retirement_backs_up_only_modified_skills_for_review(self):
         import retired_assets
         from installer_assets import write_ownership_marker
         results = []
@@ -2144,13 +2144,13 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
             results.append(result)
         # The record owner is real: no retirement API is replaced by a call counter.
         cleanup.cleanup_obsolete_copies(root=self.ghost, platform='codex', completed=[])
-        self.assertFalse(Path(results[0]['backup_path']).exists())
-        self.assertFalse(Path(results[0]['work_path']).exists())
+        self.assertFalse(Path(results[0]['path']).exists())
+        self.assertNotIn('backup_path', results[0])
         self.assertEqual((Path(results[1]['backup_path'])/'SKILL.md').read_text(), 'user change')
         self.assertTrue(Path(results[1]['work_path']).exists())
 
     def test_completed_retirement_keeps_live_dependencies_and_receipt_until_retry(self):
-        import retired_assets
+        from installer_testing import retired_skill_receipt
         from installer_assets import write_ownership_marker
         for dependency in ('codex', 'claude', 'pending', 'service', 'unreadable-inventory'):
             with self.subTest(dependency=dependency):
@@ -2159,9 +2159,8 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
                 target = _write_managed_skill(base, 'jailbreak-detector')
                 write_ownership_marker(target, platform='codex', asset_id=target.name,
                     source_repo=str(base / 'repo'), source_commit='old', install_mode='copy')
-                retired = retired_assets.retire_skill(target, platform='codex', source_root=base / 'repo',
-                                                      pending_root=ghost)
-                backup, receipt = Path(retired['backup_path']), Path(retired['work_path'])
+                receipt = retired_skill_receipt(ghost, target, phase='complete')
+                backup = receipt.parent / target.name
                 before, work = (backup / 'SKILL.md').read_bytes(), receipt.read_bytes()
                 live = None
                 if dependency in {'codex', 'claude'}:

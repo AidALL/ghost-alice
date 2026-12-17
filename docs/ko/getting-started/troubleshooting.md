@@ -164,7 +164,7 @@ git diff --staged > ghost-alice-local-staged.diff
 
 ## 스킬 백업 뒤 설치 중단
 
-인스톨러가 `jailbreak-detector` 같은 이전 스킬을 옮긴 뒤 멈추면 화면에 표시된 상세 로그에서 `retired-incomplete`가 적힌 줄을 찾아 주세요. 호스트와 원래 경로(`path`)를 확인하고, 이유(`reason`)와 오류 내용(`errors`)이 있으면 함께 읽어 주세요. 폴더 이동 뒤 설치 기록을 쓰지 못했다면 스킬은 이미 백업 폴더에 있고 호스트의 설치 목록에는 이름이 남아 있을 수 있습니다.
+인스톨러가 `jailbreak-detector`처럼 제공이 끝난 스킬을 제거하다가 멈추면 화면에 표시된 상세 로그에서 `retired-incomplete`가 적힌 줄을 찾아 주세요. 호스트, 원래 경로(`path`), 이유(`reason`)와 오류 내용(`errors`)을 확인해 주세요. 인스톨러는 변경이 없는 관리 스킬을 설치 경로에서 바로 삭제합니다. 삭제 후 설치 기록 갱신에 실패했다면 같은 명령을 다시 실행해 남은 참조를 정리해 주세요. 이동 기록이 있는 항목은 [복구에 필요한 파일](../reference/installer-architecture.md#폐기와-최종-정리)을 그대로 두세요.
 
 - 로그에 `install.lock`을 보유한 프로세스와 그 직계 자식만 기록을 쓸 수 있다고 나오면 이전 인스톨러가 종료될 때까지 기다려 주세요. 잠금 파일, 백업과 `work.json`은 그대로 두세요. 제공이 끝난 스킬의 정리를 마치려면 [v0.6.2](https://github.com/AidALL/ghost-alice/releases/tag/v0.6.2) 이상의 인스톨러를 실행해 주세요. `--local-source`를 사용한다면 선택한 폴더의 인스톨러 버전을 확인해 주세요.
 - 설치 원본이 등록돼 있고 요청한 호스트마다 현재도 제공하는 Core 스킬이 하나 이상 있으면 [업데이트](./installation.md#업데이트) 명령으로 호스트별 선택을 유지할 수 있습니다. 자동 설치를 다시 하려면 저장소 폴더에서 `bash install.sh`를, Windows PowerShell에서는 `.\install.cmd`를 실행해 주세요. 스킬 이름을 생략하면 기본 Core 스킬 전체를 설치합니다. 이전에 호스트나 스킬을 지정했다면 제공이 끝난 스킬을 빼고 다시 지정하세요.

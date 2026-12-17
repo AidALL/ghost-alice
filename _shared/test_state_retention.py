@@ -535,19 +535,18 @@ class AppendTests(RetentionTestCase):
 
     def test_an_audit_line_that_cannot_be_written_moves_the_retired_asset_back(self):
         import retired_assets
-        asset = self.root / "commands" / "asset.md"
+        asset = self.root / "commands" / "jailbreak-detector.md"
         asset.parent.mkdir()
-        asset.write_text("managed\n", encoding="utf-8")
+        edited = "@jailbreak-detector/SKILL.md\n\n$ARGUMENTS\nuser addition\n"
+        asset.write_text(edited, encoding="utf-8")
         pending = self.root / "pending"
         pending.mkdir()
         (pending / "install-state").write_text("", encoding="utf-8")  # the audit log's folder cannot be created
         with mock.patch('uninstall_cleanup.release_target_records', create=True), \
                 mock.patch('uninstall_cleanup.platforms_referencing_target', return_value=[]), \
                 self.assertRaises(OSError):
-            retired_assets._retire(asset, ownership=retired_assets.OWNERSHIP_GHOST_ALICE_MANAGED,
-                                   backup_root=self.root / "backups", platform="claude",
-                                   source_root=self.root, pending_root=pending)
-        self.assertEqual(asset.read_text(encoding="utf-8"), "managed\n")
+            retired_assets.retire_command(asset, source_root=self.root, pending_root=pending)
+        self.assertEqual(asset.read_text(encoding="utf-8"), edited)
         # The move back has its own audit line, which cannot be written either and stays recorded.
         self.assertEqual({failure["policy"] for failure in self.failures()}, {"install-state-events"})
 
