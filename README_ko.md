@@ -26,7 +26,7 @@ if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/gho
 
 인스톨러는 `main`에서 최신 파일을 받아 Claude Code와 Codex 중 설치된 앱에 Ghost-ALICE를 설치합니다. 이미 설치했다면 각 앱에서 선택한 Core 스킬 중 지금도 제공하는 스킬을 갱신합니다.
 
-앱 종료 질문이 나오면 목록을 확인하고 종료에 동의할 때만 `y`와 Enter를 누르세요. 설치가 끝나면 앱을 다시 여세요.
+앱 종료 질문이 나오면 목록을 확인하고 정상 종료에 동의할 때만 `y`와 Enter를 누르세요. 앱이 계속 실행 중이면 인스톨러가 강제 종료할지 따로 묻습니다. 저장하지 않은 작업은 사라질 수 있습니다. 설치가 끝나면 앱을 다시 여세요.
 
 [설치가 멈췄을 때](./docs/ko/getting-started/installation.md#설치가-멈췄을-때) · [운영체제별 설치 안내](./docs/ko/getting-started/installation.md)
 

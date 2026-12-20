@@ -28,7 +28,7 @@ if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/gho
 
 The installer downloads the latest files from `main` and installs Ghost-ALICE for Claude Code and Codex if it finds them. On later runs, it updates the Core skills you selected for each app, skipping discontinued skills.
 
-If the installer asks to close apps, check the list and type `y` followed by Enter only if you agree. Reopen the apps when installation finishes.
+When the installer lists apps, type `y` and press Enter to request a normal exit if you agree. If any apps stay open, the installer asks separately before forcing them to quit. Unsaved work may be lost. Reopen the apps after installation.
 
 [If installation stops](#if-installation-stops) · [How to answer the prompt to close apps](#close-programs-before-installation)
 
@@ -78,21 +78,27 @@ If installation exits with code 1 and names a command under `~/.ghost-alice/vers
 
 ## Close Programs Before Installation
 
-Run installation and update commands from a terminal and save your work in the related hosts first. Before changing installed files, the installer checks the selected platforms, every host with an installed Core selection, and hosts involved in unfinished installations. If related host programs or record-writing CLIs are running, it displays their observed program names and process IDs (PIDs) and asks for permission to close them. Answer after the question appears; input entered before each question is discarded. The installer continues only after its process observation confirms their absence.
+Save your work and run the install or update command in a separate terminal. On Windows, macOS and Linux the installer checks for ChatGPT, Aside, Antigravity and Claude, even when you select only one platform. It also checks the programs and record-writing commands for the platforms you selected, the hosts with Core installed and the hosts involved in unfinished installations.
 
-On macOS the list shows the desktop app once for its bundled helpers. The Codex app can appear as `ChatGPT`. If you agree, the installer asks that running app to quit. A separately running CLI is listed with its own PID.
+1. The installer lists the desktop apps and process IDs (PIDs) it found. Answer `y` to ask them to quit normally. This can disconnect active sessions.
+2. If an app is still running after five seconds, the installer shows the remaining app processes and asks again. Only a second `y` allows it to force quit those processes. Unsaved work may be lost. Canceling at this point leaves the remaining apps running and does not reopen apps that already quit.
+3. The installer checks for remaining command-line programs and asks separately before stopping them. It continues only after it confirms that the listed programs have exited.
+
+Wait for each question before typing. The installer discards earlier keystrokes. These answers apply to each `[y/N]` question.
 
 | Answer | Installer action |
 | --- | --- |
-| `y` or `yes` | Close the listed programs that are still running, using the method shown in the prompt. The installer checks that they have exited. |
+| `y` or `yes` | Allow only the action and processes shown in this question. |
 | Enter, `n`, `no` or end of input (EOF) | Cancel installation with exit code 1 before changing installed files. |
 | Other input | Ask again. |
 
-On Windows, the prompt lists the windowless `codex.exe` and `claude.exe` backends that the installer will force stop. Save your work before answering `y`. The installer checks the start time and window state again before stopping a backend. It requests a normal exit for other programs with a window. Close any remaining windowless programs yourself, including record-writing commands.
+The installer can recognize apps in different folders. On Windows it checks the executable’s product information or the registered Codex package. On Linux it compares the program registered in the applications menu with the running executable. An unregistered app or a menu entry that launches a different program can leave an app off the list. Close any running apps missing from the list yourself.
 
-The Codex desktop app can restart its backends. When the installer identifies the app and its supervising processes in the same Windows package, it lists their `ChatGPT.exe` processes alongside the backends. Answering `y` disconnects active sessions. The installer asks the app to close, then force stops the listed app processes that remain before stopping their backends. If you want to keep the app open, answer `n` to cancel installation. If the installer cannot verify or close the app, quit it yourself and press Enter to recheck.
+On macOS the installer lists each app once for its bundled helpers. The Codex app can appear as `ChatGPT`. On Windows the installer can also list the `ChatGPT.exe` processes that restart Codex backends. Asking Windows to close a window may leave an app running in the system tray. If a process has no main window, Windows cannot deliver the window-close request.
 
-If a program remains running or a request fails, close it yourself, then press Enter to recheck or `n` to cancel. Enter only checks the waiting programs again. A new process requires a new question and affirmative answer, even when Windows reuses the PID of a previous background process. If closing a related program could terminate the installer or its terminal, the installer stops and asks you to rerun from an independent terminal. If process observation fails, resolve the reported error before rechecking.
+Windows has a separate prompt for force stopping windowless `codex.exe` and `claude.exe` backends. The installer checks the start time and window state again before stopping a backend. Close other windowless programs such as record-writing commands yourself.
+
+A newly started app requires fresh consent, even if it reuses a PID. If the installer cannot confirm an app’s identity or a process remains after the approved actions, close it yourself. At the recheck prompt, press Enter to check again or `n` to cancel. If closing a program could stop the installer or its terminal, rerun the command in an independent terminal. Resolve any reported process lookup errors before rechecking.
 
 Noninteractive runs and automatic post-merge installations proceed only when the installer confirms that the related programs have exited. Otherwise they stop with exit code 1 without prompting or closing any programs. The post-merge hook reports the installation result without failing the Git merge.
 

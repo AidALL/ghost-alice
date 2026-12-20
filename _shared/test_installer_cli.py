@@ -463,7 +463,7 @@ class CandidateHandoffTests(CliCase):
                     rows.extend(dict(ProcessId=pid, ParentProcessId=1, Name='codex.exe', ExecutablePath=r'C:\Tools\codex.exe',
                                      MainWindowHandle=0, StartTime=started) for pid, started in running.items())
                     return ToolResult(0, json.dumps(rows))
-                def stop(pids, *, macos_apps, windows_force, windows_owners):
+                def stop(pids, *, windows_force, windows_owners, **kwargs):
                     self.assertEqual(windows_owners, {})
                     self.assertEqual(pids, [11, 12])
                     self.assertEqual(windows_force, running)
@@ -471,7 +471,7 @@ class CandidateHandoffTests(CliCase):
                     return {}
                 observe = hosts.observe_writers
                 with mock.patch.object(hosts.runner, 'run_command', side_effect=inventory), \
-                        mock.patch.object(hosts, 'observe_writers', side_effect=lambda platforms: observe(platforms, platform='win32')), \
+                        mock.patch.object(hosts, 'observe_writers', side_effect=lambda platforms, **kw: observe(platforms, platform='win32', **kw)), \
                         mock.patch.object(hosts, 'request_writer_termination', side_effect=stop) as request, \
                         mock.patch('builtins.input', side_effect=[reply, 'n']):
                     result, output = self.captured(cli.confirm_host_shutdown, ['codex'], interactive=interactive)
@@ -485,6 +485,101 @@ class CandidateHandoffTests(CliCase):
                     self.assertIn('codex.exe: still running (PID: 12)', output)
                     self.assertEqual(output.count('[y/N]'), 1, output)
 
+    def test_normal_desktop_exit_never_asks_for_force_or_runs_without_consent(self):
+        from installer import hosts
+        app = hosts.DesktopApp('com.anthropic.claudefordesktop', 100)
+        for interactive, ancestor, reply, success in [(True, False, 'y', True), (True, False, 'n', False),
+                                                       (False, False, 'y', False), (True, True, 'y', False)]:
+            current = {'desktop': hosts.WriterObservation('running', pids=(10,), desktop_apps={10: app},
+                                                         ancestor_pids=(10,) if ancestor else ())}
+            def stop(pids, *, force_desktops, **kwargs):
+                self.assertEqual(pids, [10])
+                self.assertFalse(force_desktops)
+                current.clear()
+                return {}
+            with self.subTest(interactive=interactive, ancestor=ancestor, reply=reply), \
+                    mock.patch.object(hosts, 'observe_writers', return_value=current), \
+                    mock.patch.object(hosts, 'request_writer_termination', side_effect=stop) as request, \
+                    mock.patch('builtins.input', side_effect=[reply]) as answer:
+                result, output = self.captured(cli.confirm_host_shutdown, ['codex'], interactive=interactive)
+                self.assertEqual(result, success, output)
+                self.assertEqual(answer.call_count, int(interactive and not ancestor))
+                self.assertEqual(request.call_count, int(success))
+
+    def test_force_consent_only_covers_desktop_instances_that_survive_the_normal_request(self):
+        from installer import hosts
+        for answer in ('n', '', EOFError(), 'y'):
+            active = {11: hosts.DesktopApp('com.google.antigravity', 101),
+                      12: hosts.DesktopApp('at.studio.AsideBrowser', 102)}
+            calls = []
+            def observe(platforms, *, include_desktops):
+                self.assertTrue(include_desktops)
+                return {'desktop': hosts.WriterObservation('running' if active else 'absent',
+                        pids=tuple(active), desktop_apps=active.copy(), programs=((11, 'Antigravity'), (12, 'Aside')))}
+            def stop(pids, *, desktop_apps, force_desktops, **kwargs):
+                self.assertEqual(desktop_apps, active)
+                calls.append((pids, force_desktops))
+                active.pop(12 if force_desktops else 11)
+                return {}
+            with self.subTest(answer=answer), mock.patch.object(hosts, 'observe_writers', side_effect=observe), \
+                    mock.patch.object(hosts, 'request_writer_termination', side_effect=stop), \
+                    mock.patch('builtins.input', side_effect=['y', answer]), \
+                    mock.patch.object(cli.time, 'monotonic', side_effect=[0, 6, 7, 13]):
+                result, output = self.captured(cli.confirm_host_shutdown, ['codex'], interactive=True)
+            self.assertEqual(result, answer == 'y', output)
+            self.assertEqual(calls, [([11, 12], False)] + ([([12], True)] if result else []))
+            first, second, _ = output.split('[y/N]')
+            self.assertNotIn('force', first.lower())
+            self.assertIn('force', second.lower())
+            self.assertIn('Unsaved', second)
+            self.assertIn('Aside', second)
+            self.assertNotIn('Antigravity', second)
+
+    def test_replacement_desktop_cannot_inherit_force_consent_even_with_same_pid(self):
+        from installer import hosts
+        def observed(started):
+            return {'desktop': hosts.WriterObservation('running', pids=(10,),
+                    desktop_apps={10: hosts.DesktopApp('com.openai.codex', started)})}
+        first, new = observed(1), observed(2)
+        with mock.patch.object(hosts, 'observe_writers', side_effect=[first] * 4 + [new] * 2), \
+                mock.patch.object(hosts, 'request_writer_termination', return_value={}) as request, \
+                mock.patch('builtins.input', side_effect=['y', 'y', 'n']), \
+                mock.patch.object(cli.time, 'monotonic', side_effect=[0, 6]):
+            result, output = self.captured(cli.confirm_host_shutdown, ['codex'], interactive=True)
+        self.assertFalse(result, output)
+        request.assert_called_once()
+        self.assertFalse(request.call_args.kwargs['force_desktops'])
+        self.assertEqual(output.count('[y/N]'), 3, output)
+        self.assertNotIn('force', output.split('[y/N]')[2].lower())
+
+    def test_new_app_gets_a_normal_request_while_a_supervisor_is_waiting_for_force_consent(self):
+        from installer import hosts
+        owner = hosts.DesktopApp(r'C:\ChatGPT\ChatGPT.exe', 100)
+        new = hosts.DesktopApp(r'C:\Aside\Aside.exe', 101)
+        active, calls = {10: owner}, []
+        def observe(platforms, **kwargs):
+            if not active:
+                return {'codex': hosts.WriterObservation('absent')}
+            return {'desktop': hosts.WriterObservation('running', pids=tuple(active),
+                    desktop_apps=active.copy(), windows_owners={10: (20,)})}
+        def stop(pids, *, force_desktops, windows_owners, **kwargs):
+            self.assertEqual(set(windows_owners), {10} & set(pids))
+            calls.append((pids, force_desktops))
+            if len(calls) == 1:
+                active[11] = new
+            elif len(calls) == 2:
+                del active[11]
+            else:
+                active.clear()
+            return {}
+        with mock.patch.object(hosts, 'observe_writers', side_effect=observe), \
+                mock.patch.object(hosts, 'request_writer_termination', side_effect=stop), \
+                mock.patch('builtins.input', side_effect=['y', 'y', 'y', 'n']), \
+                mock.patch.object(cli.time, 'monotonic', side_effect=[0, 6, 7, 8]):
+            result, output = self.captured(cli.confirm_host_shutdown, ['codex'], interactive=True)
+        self.assertTrue(result, output)
+        self.assertEqual(calls, [([10], False), ([11], False), ([10], True)])
+
     def test_windows_codex_desktop_stops_before_it_can_respawn_either_backend(self):
         from installer import hosts
         app = r'C:\Program Files\WindowsApps\OpenAI.Codex_26.1209.5187.0_x64__2p2nqsd0c76g0\app'
@@ -495,15 +590,20 @@ class CandidateHandoffTests(CliCase):
             tree = {80: (1, desktop), 70: (80, desktop), 10: (70, backend), 20: (80, backend),
                     60: (80, desktop), 90: (1, r'C:\Other\ChatGPT.exe')}
             stopped = []
+            normal = []
             def run(args, **kwargs):
                 command = args[-1]
                 if 'Get-CimInstance Win32_Process' in command:
                     rows = [dict(ProcessId=pid, ParentProcessId=parent, Name=exe.split('\\')[-1],
                                  ExecutablePath=exe, MainWindowHandle=99 if pid in (80, 90) else 0,
-                                 StartTime=1000 - pid) for pid, (parent, exe) in tree.items()]
+                                 CodexRoot=app, StartTime=1000 - pid) for pid, (parent, exe) in tree.items()]
                     return ToolResult(0, json.dumps(rows))
                 pid = int(command.split('Get-Process -Id ', 1)[1].split()[0])
                 self.assertIn(f'{1000 - pid}L', command)
+                if '.CloseMainWindow()' in command:
+                    self.assertNotIn('.Kill()', command)
+                    normal.append(pid)
+                    return ToolResult(0)
                 self.assertIn('.Kill()', command)
                 stopped.append(pid)
                 parent, exe = tree.pop(pid)
@@ -513,12 +613,12 @@ class CandidateHandoffTests(CliCase):
             with self.subTest(answer=answer), mock.patch.object(hosts.sys, 'platform', 'win32'), \
                     mock.patch.object(hosts.os, 'getpid', return_value=999), \
                     mock.patch.object(hosts.runner, 'run_command', side_effect=run), \
-                    mock.patch('builtins.input', side_effect=[answer, 'n']), \
-                    mock.patch.object(cli.time, 'monotonic', side_effect=[0, 6]):
+                    mock.patch('builtins.input', side_effect=['y', answer, 'y', 'n']), \
+                    mock.patch.object(cli.time, 'monotonic', side_effect=[0, 6, 7, 13, 14, 20]):
                 result, output = self.captured(cli.confirm_host_shutdown, ['codex'], interactive=True)
                 self.assertEqual(result, answer == 'y', output)
-                self.assertEqual(output.count('[y/N]'), 1, output)
-                self.assertIn('Codex desktop', output)
+                self.assertEqual(output.count('[y/N]'), 3 if result else 2, output)
+                self.assertEqual(normal, [80, 70])
                 self.assertIn('ChatGPT.exe', output)
                 self.assertNotIn('PID: 60', output)
                 self.assertNotIn('PID: 90', output)
@@ -527,43 +627,46 @@ class CandidateHandoffTests(CliCase):
     def test_windows_owner_failure_does_not_repeat_the_question_for_replacement_children(self):
         from installer import hosts
         def inventory(backend):
-            return {'codex': hosts.WriterObservation('running', pids=(10, backend),
-                    windows_force={10: 100, backend: 200}, windows_owners={10: (backend,)})}
+            return {'desktop': hosts.WriterObservation('running', pids=(10,),
+                    desktop_apps={10: hosts.DesktopApp(r'C:\ChatGPT\ChatGPT.exe', 100)}, windows_owners={10: (backend,)}),
+                    'codex': hosts.WriterObservation('running', pids=(backend,), windows_force={backend: 200})}
         first, replaced = inventory(11), inventory(12)
-        with mock.patch.object(hosts, 'observe_writers', side_effect=[first, first, replaced, replaced]), \
+        with mock.patch.object(hosts, 'observe_writers', side_effect=[first, first] + [replaced] * 5), \
                 mock.patch.object(hosts.runner, 'run_command', return_value=ToolResult(1, '', 'Access denied')) as run, \
                 mock.patch.object(hosts.sys, 'platform', 'win32'), \
-                mock.patch('builtins.input', side_effect=['y', 'n']), \
-                mock.patch.object(cli.time, 'monotonic', side_effect=[0, 6]):
+                mock.patch('builtins.input', side_effect=['y', 'y', 'n']), \
+                mock.patch.object(cli.time, 'monotonic', side_effect=[0, 6, 7, 13]):
             result, output = self.captured(cli.confirm_host_shutdown, ['codex'], interactive=True)
         self.assertFalse(result)
-        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_count, 2)
+        self.assertNotIn('.Kill()', run.call_args_list[0].args[0][-1])
         self.assertIn('Get-Process -Id 10 ', run.call_args.args[0][-1])
         self.assertIn('Access denied', output)
         self.assertIn('Press Enter to check again', output)
-        self.assertEqual(output.count('[y/N]'), 1, output)
+        self.assertEqual(output.count('[y/N]'), 2, output)
 
     def test_windows_failed_owner_only_blocks_its_own_descendants(self):
         from installer import hosts
         app = r'C:\Program Files\WindowsApps\OpenAI.Codex_26.1209.5187.0_x64__2p2nqsd0c76g0\app'
-        rows = [dict(ProcessId=pid, ParentProcessId=parent, ExecutablePath=path, MainWindowHandle=0, StartTime=pid)
+        rows = [dict(ProcessId=pid, ParentProcessId=parent, ExecutablePath=path, CommandLine=path, MainWindowHandle=0,
+                     CodexRoot=app, ProductName='Aside' if pid == 13 else None, StartTime=pid)
                 for pid, parent, path in [(10, 1, app + r'\ChatGPT.exe'), (11, 10, app + r'\ChatGPT.exe'),
-                                          (12, 11, app + r'\resources\codex.exe'), (13, 1, r'C:\Tools\claude.exe')]]
+                                          (12, 11, app + r'\resources\codex.exe'), (13, 1, r'C:\Programs\Aside\Aside.exe')]]
         calls = []
         def run(args, **kwargs):
             command = args[-1]
             if 'Get-CimInstance Win32_Process' in command:
                 return ToolResult(0, json.dumps(rows))
             pid = int(command.split('Get-Process -Id ', 1)[1].split()[0])
-            calls.append(pid)
+            calls.append((pid, '.Kill()' in command))
             return ToolResult(1, '', 'Access denied') if pid == 10 else ToolResult(0)
         with mock.patch.object(hosts.sys, 'platform', 'win32'), mock.patch.object(hosts.os, 'getpid', return_value=999), \
                 mock.patch.object(hosts.runner, 'run_command', side_effect=run), \
-                mock.patch('builtins.input', side_effect=['y', 'n']), \
-                mock.patch.object(cli.time, 'monotonic', side_effect=[0, 6]):
+                mock.patch('builtins.input', side_effect=['y', 'y', 'n']), \
+                mock.patch.object(cli.time, 'monotonic', side_effect=[0, 6, 7, 13]):
             result, output = self.captured(cli.confirm_host_shutdown, ['codex', 'claude'], interactive=True)
         self.assertFalse(result)
-        self.assertEqual(calls, [10, 13], output)
+        self.assertEqual(calls, [(10, False), (11, False), (13, False), (10, True), (13, True)], output)
 
     def test_windows_reused_pid_and_change_from_close_to_force_need_fresh_consent(self):
         from installer import hosts
@@ -589,7 +692,7 @@ class CandidateHandoffTests(CliCase):
         current = [11, 12]
         requested = []
         displays = []
-        def observe(platforms):
+        def observe(platforms, **kwargs):
             return {'codex': hosts.WriterObservation('running' if current else 'absent', pids=tuple(current),
                 programs=tuple((pid, 'Codex.exe' if pid == 11 else 'codex.exe') for pid in current),
                 manual_pids=(12,) if 12 in current else ())}
@@ -599,7 +702,7 @@ class CandidateHandoffTests(CliCase):
                 return 'y'
             current.clear()
             return ''
-        def request(pids, *, macos_apps, windows_force, windows_owners):
+        def request(pids, *, windows_force, **kwargs):
             self.assertEqual(windows_force, {})
             requested.extend(pids)
             for pid in pids:
@@ -655,7 +758,8 @@ print('SELECTED=' + cli.prompt_platform(), flush=True)
     def test_only_displayed_still_present_pids_are_requested_and_new_pid_needs_consent(self):
         from installer import hosts
         current = [11, 12, 14]
-        app_bundles = {14: 'com.openai.codex'}
+        instance = hosts.DesktopApp('com.openai.codex', 100)
+        app_bundles = {14: instance}
         requested = []
         displays = []
         replies = iter(('y', 'yes', 'n'))
@@ -666,20 +770,20 @@ print('SELECTED=' + cli.prompt_platform(), flush=True)
                 # The app moved from PID 14 to 13. PID 14 now belongs to a CLI.
                 current[:] = [12, 13, 14]
                 app_bundles.clear()
-                app_bundles[13] = 'com.openai.codex'
+                app_bundles[13] = instance
             elif reply == 'yes':
                 self.assertEqual(requested, [12])
             return reply
-        def request(pids, *, macos_apps, windows_force, windows_owners):
+        def request(pids, *, desktop_apps, windows_force, **kwargs):
             self.assertEqual(windows_force, {})
             requested.extend(pids)
-            self.assertEqual(macos_apps, {13: 'com.openai.codex'} if 13 in pids else {})
+            self.assertEqual(desktop_apps, {13: instance} if 13 in pids else {})
             if 13 in pids:
                 current.clear()
             return {}
-        with mock.patch.object(hosts, 'observe_writers', side_effect=lambda platforms: {
+        with mock.patch.object(hosts, 'observe_writers', side_effect=lambda platforms, **kwargs: {
                 'codex': hosts.WriterObservation('running' if current else 'absent', pids=tuple(current),
-                                                 macos_apps=app_bundles.copy())}), \
+                                                 desktop_apps=app_bundles.copy())}), \
                 mock.patch.object(hosts, 'request_writer_termination', side_effect=request), \
                 mock.patch('builtins.input', side_effect=answer), \
                 mock.patch.object(cli.time, 'sleep'), \
@@ -722,14 +826,14 @@ print('SELECTED=' + cli.prompt_platform(), flush=True)
             with self.subTest(answer=answer, interactive=interactive, cause=cause):
                 current = {'value': running}
                 requested = []
-                def request(pids, *, macos_apps, windows_force, windows_owners):
+                def request(pids, *, windows_force, **kwargs):
                     self.assertEqual(windows_force, {})
                     requested.extend(pids)
                     self.assertFalse(marker.exists())
                     current['value'] = absent
                     return {}
                 with mock.patch.dict(os.environ, {source.REQUEST_ENV: '', 'GHOST_ALICE_INSTALL_LOCALE': 'en'}), \
-                        mock.patch.object(hosts, 'observe_writers', side_effect=lambda platforms: current['value']), \
+                        mock.patch.object(hosts, 'observe_writers', side_effect=lambda platforms, **kwargs: current['value']), \
                         mock.patch.object(hosts, 'request_writer_termination', side_effect=request), \
                         mock.patch.object(source, 'interactive', return_value=interactive), \
                         mock.patch.object(source, 'prepare_source', side_effect=prepare), \
@@ -754,7 +858,7 @@ print('SELECTED=' + cli.prompt_platform(), flush=True)
         detail.parent.mkdir(exist_ok=True)
         detail.write_text(json.dumps(dict(schema_version=1, **record)))
         marker = self.home / 'recovery-started'
-        def observe(platforms):
+        def observe(platforms, **kwargs):
             self.assertEqual(set(platforms), {'claude', 'codex'})
             return {'claude': hosts.WriterObservation('running', pids=(43212,)),
                     'codex': hosts.WriterObservation('absent')}
@@ -813,7 +917,7 @@ print('SELECTED=' + cli.prompt_platform(), flush=True)
                 before = (target / 'SKILL.md').read_bytes()
                 pending = cli.install_transaction.unfinished(ghost)
                 running_host = 'claude' if interruption == 'later-host' else 'codex'
-                def observe(platforms):
+                def observe(platforms, **kwargs):
                     return {host: hosts.WriterObservation('running', pids=(43213,)) if host == running_host
                             else hosts.WriterObservation('absent') for host in platforms}
                 options = cli.Options(platform='codex' if interruption == 'later-host' else 'claude', platform_explicit=True)
@@ -828,7 +932,7 @@ print('SELECTED=' + cli.prompt_platform(), flush=True)
                     self.assertEqual(code, 1, output)
                     self.assertEqual((target / 'SKILL.md').read_bytes(), before)
                     self.assertEqual(cli.install_transaction.unfinished(ghost), pending)
-                    observer.side_effect = lambda platforms: {host: hosts.WriterObservation('absent') for host in platforms}
+                    observer.side_effect = lambda platforms, **kwargs: {host: hosts.WriterObservation('absent') for host in platforms}
                     code, output = self.captured(cli.dispatch, options)
                     self.assertEqual(code, 0, output)
                     self.assertFalse(target.exists(), 'Recovery may restore the interrupted publish after host exit')
@@ -1497,7 +1601,7 @@ class AcquiredReleaseTests(ReleaseCase):
         for host in ('.claude', '.codex'):
             (self.home / host).mkdir()
         self.stub('installer.hosts.observe_writers',
-                  side_effect=lambda platforms: {host: cli.hosts.WriterObservation('absent') for host in platforms})
+                  side_effect=lambda platforms, **kwargs: {host: cli.hosts.WriterObservation('absent') for host in platforms})
         self.stub('installer.hosts.confirm_project_trust', '')
         for target in ('installer.source.acquire_release', 'installer.prerequisites.require_git_for_release'):
             self.patches.enter_context(mock.patch(target, side_effect=AssertionError(f'{target} belongs to the caller')))
