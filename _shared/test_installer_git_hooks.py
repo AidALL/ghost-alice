@@ -440,6 +440,16 @@ class RefusedRegistrationTests(GitHooksCase):
                 self.assertIn(f"Diagnostic details: {probe.stderr.strip()}", message)
         self.assertFalse(self.folder.exists())
 
+    def test_a_git_read_warning_stops_registration_before_it_records_a_missing_value(self):
+        self.set_value("elsewhere")
+        warning = "warning: unable to access config: Permission denied"
+        with mock.patch.object(git_hooks, "_git_config", return_value=runner.ToolResult(1, "", warning)) as config:
+            message = self.refused()
+        config.assert_called_once_with(self.repo / ".git" / "config", "--get", "core.hooksPath")
+        self.assertIn(warning, message)
+        self.assertEqual(self.value(), "elsewhere")
+        self.assertFalse(self.folder.exists())
+
     def test_a_locked_git_configuration_stops_the_first_registration(self):
         self.set_value("elsewhere")
         lock = self.repo / ".git" / "config.lock"

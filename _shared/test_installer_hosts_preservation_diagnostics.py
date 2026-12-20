@@ -70,6 +70,104 @@ class WriterObservationTests(unittest.TestCase):
             # The simulated ps inventories below run on Windows CI too.
             self.enterContext(mock.patch.object(os, 'getuid', create=True, return_value=1000))
 
+    def test_desktop_exit_inventory_is_separate_from_record_writers(self):
+        names = ['ChatGPT', 'Aside', 'Antigravity', 'Claude']
+        bundles = ['com.openai.codex', 'at.studio.AsideBrowser', 'com.google.antigravity',
+                   'com.anthropic.claudefordesktop']
+        with tempfile.TemporaryDirectory() as directory:
+            paths = {}
+            for pid, (name, bundle) in enumerate(zip(names, bundles), 10):
+                contents = Path(directory) / (name + '.app') / 'Contents'
+                contents.mkdir(parents=True)
+                (contents / 'Info.plist').write_bytes(plistlib.dumps({
+                    'CFBundleIdentifier': bundle, 'CFBundleExecutable': name}))
+                paths[pid] = (contents / 'MacOS' / name).as_posix()
+            rows = ''.join(f'{pid} 1 {path}\n' for pid, path in paths.items()) + '14 1 /bin/Aside\n'
+            with mock.patch.object(hosts.runner, 'run_command', return_value=ToolResult(0, rows)), \
+                    mock.patch.object(hosts, '_macos_launch_times', return_value={10: 1, 11: 2, 12: 3, 13: 4}), \
+                    mock.patch.object(hosts.os, 'getpid', return_value=11):
+                self.assertEqual(set(hosts.observe_writers(['codex'], platform='darwin')), {'codex'})
+                seen = hosts.observe_writers(['codex'], platform='darwin', include_desktops=True)
+            self.assertEqual(seen['desktop'].programs, tuple(enumerate(names, 10)))
+            self.assertEqual(seen['desktop'].ancestor_pids, (11,))
+            self.assertEqual(seen['codex'].pids, ())
+            self.assertEqual(seen['desktop'].desktop_apps[11], hosts.DesktopApp(bundles[1], 2))
+
+    def test_windows_desktops_do_not_require_a_backend_or_include_unrelated_programs(self):
+        paths = [r'D:\Suite\Shell\ChatGPT.exe', r'D:\Tools\Browser\Aside.exe',
+                 r'E:\Develop Tools\Editor\Antigravity.exe', r'F:\Vendor\app-1.2.3\Claude.exe',
+                 r'C:\Other\ChatGPT.exe', r'C:\Tools\claude.exe', r'C:\Aside\Aside.exe',
+                 r'C:\Antigravity\Antigravity.exe', r'C:\Program Files\WindowsApps\Other_1_x64__abc\app\ChatGPT.exe']
+        rows = [dict(ProcessId=pid, ParentProcessId=1, ExecutablePath=exe, CommandLine=exe, MainWindowHandle=0, StartTime=pid)
+                for pid, exe in enumerate(paths, 10)]
+        rows[0]['CodexRoot'] = r'D:\Suite'
+        for row, product in zip(rows[1:], ['Aside Browser', 'Antigravity', 'Claude', 'Another app',
+                                            'Claude Code', 'Another app', None, None]):
+            row['ProductName'] = product
+        rows.extend([dict(rows[3], ProcessId=20, ParentProcessId=13),
+                     dict(rows[2], ProcessId=21, StartTime=None),
+                     dict(rows[1], ProcessId=22, CommandLine='Aside.exe --type=renderer'),
+                     dict(rows[0], ProcessId=23, ExecutablePath=r'D:\Suite-copy\ChatGPT.exe'),
+                     dict(rows[3], ProcessId=24, ProductName=None),
+                     dict(rows[0], ProcessId=25, CodexRoot=None, ProductName='ChatGPT'),
+                     dict(rows[0], ProcessId=26, CodexRoot=None,
+                          ExecutablePath=r'C:\WindowsApps\OpenAI.Codex_26.1_x64__2p2nqsd0c76g0\app\ChatGPT.exe')])
+        with mock.patch.object(hosts.runner, 'run_command', return_value=ToolResult(0, json.dumps(rows))):
+            seen = hosts.observe_writers(['claude'], platform='win32', include_desktops=True)
+        self.assertEqual(set(seen['desktop'].desktop_apps), {10, 11, 12, 13, 25})
+        self.assertEqual(seen['desktop'].manual_pids, (21,))
+        self.assertEqual(seen['claude'].windows_force, {15: 15})
+        self.assertEqual(seen['claude'].pids, (15, 24))
+        self.assertEqual(seen['claude'].manual_pids, (24,))
+
+    def test_linux_uses_proc_executable_and_start_time_and_skips_helpers(self):
+        names = ['chatgpt', 'aside', 'antigravity', 'claude', 'aside', 'antigravity', 'claude']
+        rows = ''.join(f'{pid} 1 {name}\n' for pid, name in enumerate(names, 10))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        entries = root / 'applications'
+        entries.mkdir()
+        self.enterContext(mock.patch.dict(os.environ, XDG_DATA_HOME=str(root), XDG_DATA_DIRS=str(root/'other')))
+        paths = []
+        for index, name in enumerate(names):
+            path = root / ('My tools' if index < 5 else name) / name
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+            paths.append(str(path.resolve()))
+            if index < 4:
+                (entries / f'product-{index}.desktop').write_text(
+                    f'[Desktop Entry]\nType=Application\nName={name.title()}\nExec="{path.as_posix()}" %U\n',
+                    encoding='utf-8')
+        (entries / 'broken.desktop').write_text('[Desktop Entry]\nExec="bad')
+        (entries / 'different.desktop').write_text(
+            f'[Desktop Entry]\nType=Application\nName=Unrelated\nExec="{paths[5]}"\n')
+        def process(pid):
+            return hosts.DesktopApp(paths[pid - 10], 100 + pid)
+        with mock.patch.object(hosts.runner, 'run_command', return_value=ToolResult(0, rows)), \
+                mock.patch.object(hosts, '_linux_process', side_effect=process), \
+                mock.patch.object(hosts, '_process_argv', side_effect=lambda pid, _: ['aside', '--type=renderer']
+                                  if pid == 14 else ['app']):
+            seen = hosts.observe_writers(['claude'], platform='linux', include_desktops=True)
+        self.assertEqual(seen['desktop'].pids, (10, 11, 12, 13))
+        self.assertEqual(seen['desktop'].desktop_apps[12], process(12))
+        self.assertEqual(seen['claude'].pids, (16,))
+
+    def test_linux_desktop_registration_selects_the_exact_file_and_respects_user_removal(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        user, system = root / 'user', root / 'system'
+        for directory in (user, system):
+            (directory / 'applications').mkdir(parents=True)
+        self.enterContext(mock.patch.dict(os.environ, XDG_DATA_HOME=str(user), XDG_DATA_DIRS=str(system)))
+        program = root / 'editor tools' / 'antigravity'
+        program.parent.mkdir()
+        program.touch()
+        file = 'editor.desktop'
+        (system / 'applications' / file).write_text(
+            f'[Desktop Entry]\nName=Antigravity\nType=Application\nExec="{program.as_posix()}" %F\n',
+            encoding='utf-8')
+        self.assertEqual(hosts._linux_desktop_executables(), {program.resolve()})
+        (user / 'applications' / file).write_text('[Desktop Entry]\nType=Application\nHidden=true\n')
+        self.assertEqual(hosts._linux_desktop_executables(), set())
+
     def test_macos_codex_bundle_owns_its_helpers_but_not_an_independent_cli(self):
         with tempfile.TemporaryDirectory() as directory:
             contents = Path(directory) / 'A renamed app.app' / 'Contents'
@@ -154,14 +252,14 @@ class WriterObservationTests(unittest.TestCase):
         self.assertNotIn(16, seen['codex'].pids)
 
     def test_windows_only_a_verified_codex_package_owner_can_be_stopped(self):
-        app = r'C:\Program Files\WindowsApps\OpenAI.Codex_26.1209.5187.0_x64__2p2nqsd0c76g0\app'
+        app = r'D:\Registered\Any version\bin'
         for directory, start, owners, manual in [
                 (app, 100, (10,), ()), (app, 300, (), (11,)), (app, None, (), (11,)),
-                (r'C:\Other\app', 100, (), ()), (app.replace('OpenAI.Codex_', 'OpenAI.Other_'), 100, (), ())]:
+                (r'C:\Other\app', 100, (), ()), (r'D:\Registered\Any version-copy\bin', 100, (), ())]:
             rows = [dict(ProcessId=10, ParentProcessId=1, ExecutablePath=directory + r'\ChatGPT.exe',
-                         MainWindowHandle=42, StartTime=start),
-                    dict(ProcessId=11, ParentProcessId=10, ExecutablePath=directory + r'\resources\codex.exe',
-                         MainWindowHandle=0, StartTime=200),
+                         MainWindowHandle=42, StartTime=start, CodexRoot=r'D:\Registered\Any version'),
+                    dict(ProcessId=11, ParentProcessId=10, ExecutablePath=directory + r'\worker\codex.exe',
+                         MainWindowHandle=0, StartTime=200, CodexRoot=r'D:\Registered\Any version'),
                     dict(ProcessId=12, ParentProcessId=10, Name='shell.exe', MainWindowHandle=0)]
             with self.subTest(directory=directory, start=start), \
                     mock.patch.object(hosts.os, 'getpid', return_value=12), \
@@ -260,6 +358,90 @@ class WriterObservationTests(unittest.TestCase):
 
 
 class WriterTerminationTests(unittest.TestCase):
+    def test_macos_and_windows_normal_requests_cannot_force_a_desktop_exit(self):
+        for platform, identity, normal, force in [
+                ('darwin', 'at.studio.AsideBrowser', 'app.terminate', 'app.forceTerminate'),
+                ('win32', r'C:\Program Files\Antigravity\Antigravity.exe', 'CloseMainWindow()', '.Kill()')]:
+            for approved in (False, True):
+                with self.subTest(platform=platform, approved=approved), \
+                        mock.patch.object(hosts.runner, 'run_command', return_value=ToolResult(0)) as run:
+                    app = hosts.DesktopApp(identity, 123456)
+                    self.assertEqual(hosts.request_writer_termination([10], platform=platform,
+                                     desktop_apps={10: app}, force_desktops=approved), {})
+                    command = ' '.join(run.call_args.args[0])
+                    self.assertIn('123456', command)
+                    if platform == 'win32':
+                        self.assertEqual(run.call_args.kwargs['env']['GHOST_ALICE_DESKTOP_EXE'], identity)
+                        self.assertIn('$process.Path -ne $env:GHOST_ALICE_DESKTOP_EXE', command)
+                        self.assertNotIn(identity, command)
+                    else:
+                        self.assertIn(identity, command)
+                    self.assertIn(force if approved else normal, command)
+                    self.assertNotIn(normal if approved else force, command)
+
+    @unittest.skipUnless(sys.platform == 'linux' and hasattr(os, 'pidfd_open'), 'Linux pidfd')
+    def test_linux_only_signals_the_approved_instance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory) / 'Independent tools' / 'aside'
+            app.parent.mkdir()
+            shutil.copyfile('/bin/sh', app)
+            app.chmod(0o700)
+            entries = Path(directory) / 'applications'
+            entries.mkdir()
+            (entries / 'browser.desktop').write_text(
+                f'[Desktop Entry]\nType=Application\nName=Aside\nExec="{app}" %U\n', encoding='utf-8')
+            self.enterContext(mock.patch.dict(os.environ, XDG_DATA_HOME=directory))
+            with subprocess.Popen([str(app), '-c', 'trap "" TERM; echo ready; read reply'],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+                try:
+                    self.assertEqual(child.stdout.readline().strip(), 'ready')
+                    seen = hosts.observe_writers(['codex'], include_desktops=True)['desktop']
+                    pid = child.pid
+                    instance = seen.desktop_apps[pid]
+                    changed = hosts.DesktopApp(instance.identity, instance.started + 1)
+                    self.assertIn(pid, hosts.request_writer_termination([pid], desktop_apps={pid: changed},
+                                                                      force_desktops=True))
+                    self.assertEqual(hosts.request_writer_termination([pid], desktop_apps={pid: instance}), {})
+                    self.assertIsNone(child.poll())
+                    self.assertEqual(hosts.request_writer_termination([pid], desktop_apps={pid: instance},
+                                                                     force_desktops=True), {})
+                    self.assertEqual(child.wait(timeout=5), -signal.SIGKILL)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+
+    @unittest.skipUnless(sys.platform == 'win32', 'real Windows process lifetime')
+    def test_windows_windowless_desktop_survives_normal_request_and_requires_same_instance(self):
+        with tempfile.TemporaryDirectory(prefix="ghost user's 앱 ") as directory:
+            exe = Path(directory) / 'Aside.exe'
+            # A renamed cmd.exe has a different product name. Build a fixture that declares its own.
+            program = ('[assembly: System.Reflection.AssemblyProduct("Aside")] '
+                       'public class Fixture { public static void Main() { System.Console.ReadLine(); } }')
+            subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                            '$ErrorActionPreference="Stop"; Add-Type -TypeDefinition $env:FIXTURE_CODE '
+                            '-OutputAssembly $env:FIXTURE_EXE -OutputType ConsoleApplication'],
+                           env=dict(os.environ, FIXTURE_CODE=program, FIXTURE_EXE=str(exe)), check=True)
+            with subprocess.Popen([str(exe)], stdin=subprocess.PIPE,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  creationflags=subprocess.CREATE_NO_WINDOW) as child:
+                try:
+                    pid = child.pid
+                    seen = hosts.observe_writers(['codex'], include_desktops=True)['desktop']
+                    app = seen.desktop_apps[pid]
+                    self.assertEqual(Path(app.identity), exe)
+                    failure = hosts.request_writer_termination([pid], desktop_apps={pid: app})
+                    self.assertIn('No main window', failure[pid])
+                    changed = hosts.DesktopApp(app.identity, app.started - 1)
+                    self.assertIn(pid, hosts.request_writer_termination([pid], desktop_apps={pid: changed},
+                                                                      force_desktops=True))
+                    self.assertIsNone(child.poll())
+                    self.assertEqual(hosts.request_writer_termination([pid], desktop_apps={pid: app},
+                                                                     force_desktops=True), {})
+                    self.assertIsNotNone(child.wait(timeout=5))
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+
     @unittest.skipUnless(sys.platform == 'win32', 'real Windows process lifetime')
     def test_windows_force_only_the_observed_windowless_process_instance(self):
         with tempfile.TemporaryDirectory(prefix='ghost 백엔드 ') as directory:
@@ -351,6 +533,9 @@ class WriterTerminationTests(unittest.TestCase):
             for force in ({12: 100}, {11: True}, {11: 0}, {11: '123'}, {11: -1}):
                 with self.subTest(force=force), self.assertRaises(ValueError):
                     hosts.request_writer_termination([11], windows_force=force, platform='win32')
+            for apps in ({}, {12: hosts.DesktopApp('aside', 1)}, {11: hosts.DesktopApp('aside', 0)}):
+                with self.subTest(apps=apps), self.assertRaises(ValueError):
+                    hosts.request_writer_termination([11], desktop_apps=apps, force_desktops=True)
             kill.assert_not_called()
             run.assert_not_called()
 

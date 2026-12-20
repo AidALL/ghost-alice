@@ -534,7 +534,7 @@ def _source_repo_hook_item_from_change(change: dict[str, Any], *, apply_changes:
     if registered:
         repository = Path(change["common_dir"])
         place = repository / "config"
-        # `git config --file` answers "no value" for a file that it cannot open.
+        # Git follows a moved Git directory when the recorded path now points to it.
         git_config = ["git", "--git-dir", str(repository), "config", "--local"]
         item["config_file"] = place.as_posix()
     else:
@@ -563,7 +563,7 @@ def _source_repo_hook_item_from_change(change: dict[str, Any], *, apply_changes:
         item.update(action="manual-review", reason="source-repo-hook-path-read-failed", errors=[str(exc)])
         return item
 
-    if current.returncode == 1:
+    if git_hooks.hook_path_is_unset(current.returncode, current.stdout, current.stderr):
         item.update(action="unchanged", reason="source-repo-hook-path-absent")
         return item
     if current.returncode != 0:

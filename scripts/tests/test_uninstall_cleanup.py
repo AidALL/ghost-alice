@@ -1379,7 +1379,8 @@ class ConfigurationRecoveryTest(unittest.TestCase):
                 record_name, owner_kind = 'source-repo-hook-path.json', 'source-repo-hook-config'
                 (root / 'repo').mkdir()
                 query_rc = 128 if failure == 'query' else 1 if failure == 'absent' else 0
-                replies = [subprocess.CompletedProcess([], query_rc, 'managed/hooks\n', 'query denied' if query_rc == 128 else '')]
+                value = 'managed/hooks\n' if query_rc == 0 else ''
+                replies = [subprocess.CompletedProcess([], query_rc, value, 'query denied' if query_rc == 128 else '')]
                 if query_rc == 0:
                     replies.append(subprocess.CompletedProcess([], 128, '', 'restore denied'))
                 stack.enter_context(mock.patch.object(cleanup.subprocess, 'run', side_effect=replies))
@@ -3588,6 +3589,27 @@ class UninstallCleanupTest(unittest.TestCase):
                 self.assertEqual(retry.returncode, 0, msg=retry.stderr + retry.stdout)
                 self.assertEqual(self._hook_path(git, repo), "custom-hooks")
                 self.assertFalse(any(path.exists() for path in [*files, manifest]))
+
+    def test_only_a_silent_git_exit_one_means_the_hook_path_is_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            repo = root / "repo"
+            (repo / ".git").mkdir(parents=True)
+            change = self._fixed_change(root, repo, before="custom-hooks")
+            for value, diagnostic in (("", ""), ("", "warning: unable to access config: Permission denied"),
+                                      ("managed/hooks\n", "")):
+                result = subprocess.CompletedProcess(["git"], 1, value, diagnostic)
+                with self.subTest(value=value, diagnostic=diagnostic), \
+                        mock.patch.object(cleanup.subprocess, "run", return_value=result) as run:
+                    item = cleanup._source_repo_hook_item_from_change(change, apply_changes=True)
+                    run.assert_called_once()
+                    if value or diagnostic:
+                        self.assertEqual(item["action"], "manual-review")
+                        self.assertEqual(item["reason"], "source-repo-hook-path-read-failed")
+                        if diagnostic:
+                            self.assertIn(diagnostic, item["errors"][0])
+                    else:
+                        self.assertEqual(item["reason"], "source-repo-hook-path-absent")
 
     def test_full_removal_restores_the_value_of_a_repository_with_a_moved_git_folder(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

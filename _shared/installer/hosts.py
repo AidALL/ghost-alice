@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import configparser
 import json
 import ntpath
 import os
 import plistlib
 import re
 import shlex
+import shutil
 import signal
 import sys
 from typing import TYPE_CHECKING
@@ -30,12 +32,27 @@ CLAUDE_MANAGED_BLOCK_BEGIN = "<!-- Ghost-ALICE managed block begin: claude-boots
 CLAUDE_MANAGED_BLOCK_END = "<!-- Ghost-ALICE managed block end: claude-bootstrap -->"
 HOOK_ACTION_LABEL = " + ".join(hook_definitions.CORE_HOOK_IDS)
 GLOBAL_RULE_BLOCKS = "_shared/global_rule_blocks.py"
-MACOS_HOST_BUNDLES = {'com.openai.codex': 'codex', 'com.anthropic.claudefordesktop': 'claude'}
+# A bundle without a host adapter participates only in installer shutdown.
+MACOS_DESKTOP_BUNDLES = {'com.openai.codex': 'codex', 'com.anthropic.claudefordesktop': 'claude',
+                         'at.studio.AsideBrowser': None, 'com.google.antigravity': None}
+# Executable stem -> product names declared by the executable or desktop entry.
+DESKTOP_PRODUCTS = {'chatgpt': ('chatgpt', 'chatgpt desktop', 'codex'),
+                    'claude': ('claude', 'claude desktop'),
+                    'aside': ('aside', 'aside browser', 'asidebrowser'),
+                    'antigravity': ('antigravity', 'google antigravity')}
+
+
+@dataclass(frozen=True)
+class DesktopApp:
+    """The bundle ID or executable path and launch time of one desktop process."""
+
+    identity: str
+    started: int
 
 
 @dataclass(frozen=True)
 class WriterObservation:
-    """A host/CLI process observation, not authority to stop a process or move its records."""
+    """A process observation. The installer separately obtains consent for each action."""
 
     state: str
     detail: str = ''
@@ -43,13 +60,13 @@ class WriterObservation:
     programs: tuple[tuple[int, str], ...] = ()
     ancestor_pids: tuple[int, ...] = ()
     manual_pids: tuple[int, ...] = ()
-    macos_apps: dict[int, str] = field(default_factory=dict)
+    desktop_apps: dict[int, DesktopApp] = field(default_factory=dict)
     windows_force: dict[int, int] = field(default_factory=dict)  # PID -> exact creation FILETIME
     # Desktop supervisors in shutdown order, each with the PIDs it can restart.
     windows_owners: dict[int, tuple[int, ...]] = field(default_factory=dict)
 
 
-def _macos_host_bundle(executable: str) -> str | None:
+def _macos_desktop_bundle(executable: str) -> str | None:
     """Identify the bundle's main executable regardless of the app's installed name or location."""
     if '/Contents/MacOS/' not in executable:
         return None
@@ -64,9 +81,74 @@ def _macos_host_bundle(executable: str) -> str | None:
         return None
     if isinstance(info, dict) and info.get('CFBundleExecutable') == path.name:
         identifier = info.get('CFBundleIdentifier')
-        if isinstance(identifier, str) and identifier in MACOS_HOST_BUNDLES:
+        if isinstance(identifier, str) and identifier in MACOS_DESKTOP_BUNDLES:
             return identifier
     return None
+
+
+def _macos_launch_times(bundles: dict[int, str]) -> dict[int, int]:
+    script = """ObjC.import('AppKit')
+function run(args) {
+    const result = {}
+    for (let i = 0; i < args.length; i += 2) {
+        const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(args[i]))
+        if (!app.isNil() && ObjC.unwrap(app.bundleIdentifier) === args[i+1] && !app.launchDate.isNil())
+            result[args[i]] = Math.round(app.launchDate.timeIntervalSince1970 * 1000)
+    }
+    return JSON.stringify(result)
+}"""
+    args = [arg for pid, bundle in bundles.items() for arg in (str(pid), bundle)]
+    try:
+        result = runner.run_command(['/usr/bin/osascript', '-l', 'JavaScript', '-e', script, *args], capture=True)
+        times = json.loads(result.stdout or '') if result.ok else {}
+        if isinstance(times, dict):
+            return {int(pid): start for pid, start in times.items() if type(start) is int and start > 0}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _linux_process(pid: int) -> DesktopApp:
+    proc = Path('/proc') / str(pid)
+    # Field 2 can contain spaces and parentheses. Field 22 counts clock ticks since boot.
+    fields = (proc / 'stat').read_bytes().rsplit(b')', 1)[-1].split()
+    return DesktopApp(os.readlink(proc / 'exe'), int(fields[19]))
+
+
+def _linux_desktop_executables() -> set[Path]:
+    """Read the XDG application registrations. Never execute a desktop entry."""
+    home = os.environ.get('XDG_DATA_HOME') or str(Path.home() / '.local/share')
+    system = os.environ.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share'
+    executables = set()
+    seen = set()
+    for root in (home, *system.split(os.pathsep)):
+        if not Path(root).is_absolute():
+            continue
+        directory = Path(root) / 'applications'
+        for path in directory.rglob('*.desktop'):
+            # Higher-priority entries, including Hidden=true, replace the same desktop file ID.
+            entry_id = '-'.join(path.relative_to(directory).parts)
+            if entry_id in seen or not path.is_file():
+                continue
+            seen.add(entry_id)
+            try:
+                config = configparser.ConfigParser(interpolation=None, delimiters=('=',), strict=False)
+                config.read(path, encoding='utf-8')
+                entry = config['Desktop Entry']
+                if entry.get('Type') != 'Application' or entry.getboolean('Hidden', False):
+                    continue
+                argv = shlex.split(entry.get('Exec', ''))
+                if not argv:
+                    continue
+                program = argv[0] if os.path.isabs(argv[0]) else shutil.which(argv[0])
+                if not program:
+                    continue
+                executable = Path(program).resolve(strict=True)
+                if entry.get('Name', '').casefold() in DESKTOP_PRODUCTS.get(executable.name.casefold(), ()):
+                    executables.add(executable)
+            except (configparser.Error, KeyError, OSError, RuntimeError, ValueError):
+                continue
+    return executables
 
 
 def _ancestor_pids(pid: int, parents: dict[int, int]) -> set[int]:
@@ -77,20 +159,19 @@ def _ancestor_pids(pid: int, parents: dict[int, int]) -> set[int]:
     return result
 
 
-def _windows_codex_owners(pid: int, executables: dict[int, str], parents: dict[int, int]) -> list[int]:
+def _windows_codex_owners(pid: int, executables: dict[int, str], parents: dict[int, int],
+                          packages: dict[int, str]) -> list[int]:
     """Follow only the desktop and utility processes that own this packaged Codex backend."""
-    backend = ntpath.normcase(executables[pid])
-    if not backend.endswith(r'\app\resources\codex.exe'):
+    package = packages.get(pid)
+    if not package or ntpath.basename(executables[pid]).lower() != 'codex.exe':
         return []
-    app = ntpath.dirname(ntpath.dirname(backend))
-    package = ntpath.dirname(app)
-    if (not ntpath.isabs(package) or ntpath.basename(ntpath.dirname(package)) != 'windowsapps'
-            or not re.fullmatch(r'openai\.codex_[0-9.]+_(x64|x86|arm64)__2p2nqsd0c76g0', ntpath.basename(package))):
-        return []
-    desktop = ntpath.join(app, 'chatgpt.exe')
-    owners = []
     parent = parents.get(pid)
-    while parent and parent not in owners and ntpath.normcase(executables.get(parent, '')) == desktop:
+    desktop = ntpath.normcase(executables.get(parent, ''))
+    if ntpath.basename(desktop) != 'chatgpt.exe':
+        return []
+    owners = []
+    while (parent and parent not in owners and packages.get(parent) == package
+           and ntpath.normcase(executables.get(parent, '')) == desktop):
         owners.append(parent)
         parent = parents.get(parent)
     return owners
@@ -118,19 +199,63 @@ def _process_argv(pid: int, platform: str) -> list[str]:
     return [os.fsdecode(arg) for arg in arguments]
 
 
-def _windows_process_command(command: str) -> runner.ToolResult:
+def _windows_process_command(command: str, *, executable: str | None = None) -> runner.ToolResult:
     # The console code page and Python's default pipe encoding can differ on Windows.
     command = '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ' + command
+    env = {'GHOST_ALICE_DESKTOP_EXE': executable} if executable else None
     return runner.run_command(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command],
-                              capture=True, encoding='utf-8')
+                              capture=True, encoding='utf-8', env=env)
 
 
-def observe_writers(platforms, *, platform: str | None = None) -> dict[str, WriterObservation]:
+def _windows_process_rows(include_desktops: bool) -> list[dict]:
+    """Use the current session's live process metadata and the registered Codex package."""
+    desktop_names = ','.join(f'"{name}.exe"' for name in DESKTOP_PRODUCTS) if include_desktops else ''
+    command = """
+$session = (Get-Process -Id $PID).SessionId
+$rows = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {$_.SessionId -eq $session})
+$root = $null
+if ($rows.Name -contains "ChatGPT.exe") {
+    try {
+        $root = Get-AppxPackage -Name OpenAI.Codex -ErrorAction Stop |
+            Where-Object {$_.PackageFamilyName -eq "OpenAI.Codex_2p2nqsd0c76g0"} |
+            Select-Object -First 1 -ExpandProperty InstallLocation
+    } catch { $root = $null }
+}
+$rows | ForEach-Object {
+    $row = $_
+    $handle = $started = $failure = $product = $null
+    try {
+        $proc = Get-Process -Id $row.ProcessId -ErrorAction Stop
+        $handle = $proc.MainWindowHandle.ToInt64()
+        if ($proc.SessionId -eq $session -and ($proc.ProcessName + ".exe") -eq $row.Name) {
+            $started = $proc.StartTime.ToFileTimeUtc()
+            if ($row.Name -in @(%s) -and $proc.Path -eq $row.ExecutablePath) {
+                try { $product = $proc.MainModule.FileVersionInfo.ProductName } catch { $product = $null }
+            }
+        }
+    } catch { $failure = $_.Exception.Message }
+    [pscustomobject]@{
+        ProcessId=$row.ProcessId; ParentProcessId=$row.ParentProcessId; Name=$row.Name
+        ExecutablePath=$row.ExecutablePath; CommandLine=$row.CommandLine; ProductName=$product
+        CodexRoot=$root; MainWindowHandle=$handle; StartTime=$started; WindowLookupError=$failure
+    }
+} | ConvertTo-Json -Compress
+""" % desktop_names
+    result = _windows_process_command(command)
+    if not result.ok:
+        raise ValueError(result.stderr or 'Windows process discovery failed')
+    rows = json.loads(result.stdout or '')
+    return [rows] if isinstance(rows, dict) else rows
+
+
+def observe_writers(platforms, *, platform: str | None = None,
+                    include_desktops: bool = False) -> dict[str, WriterObservation]:
     """Observe supported host processes and surviving host ledger/hook CLIs.
 
     The OS inventory covers the current POSIX user or Windows session. Missing CLI identity remains
     unknown. This snapshot neither tracks process history nor proves that no writer can start after
-    the observation; the caller owns the common waiting policy.
+    the observation. Only installation asks for a separate desktop group. Record movement and
+    cleanup check the selected hosts alone.
     """
     selected = tuple(dict.fromkeys(platforms))
     if not selected:
@@ -138,39 +263,34 @@ def observe_writers(platforms, *, platform: str | None = None) -> dict[str, Writ
     platform = sys.platform if platform is None else platform
     manual = {}
     windows_force = {}
+    windows_visible = set()
     windows_started = {}
     windows_owners = {}
+    windows_products = {}
+    windows_packages = {}
+    linux_desktops = None
     try:
         if platform == 'win32':
-            command = ('$session = (Get-Process -Id $PID).SessionId; '
-                       'Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {$_.SessionId -eq $session} | '
-                       'ForEach-Object {$row = $_; $handle = $null; $started = $null; $failure = $null; '
-                       'try {$proc = Get-Process -Id $row.ProcessId -ErrorAction Stop; '
-                       '$handle = $proc.MainWindowHandle.ToInt64(); '
-                       'if (($handle -eq 0 -or $row.Name -eq "ChatGPT.exe") -and $proc.SessionId -eq $session '
-                       '-and ($proc.ProcessName + ".exe") -eq $row.Name) {'
-                       '$started = $proc.StartTime.ToFileTimeUtc()}} '
-                       'catch {$failure = $_.Exception.Message}; '
-                       '[pscustomobject]@{ProcessId=$row.ProcessId; ParentProcessId=$row.ParentProcessId; '
-                       'Name=$row.Name; ExecutablePath=$row.ExecutablePath; CommandLine=$row.CommandLine; '
-                       'MainWindowHandle=$handle; StartTime=$started; WindowLookupError=$failure}} | ConvertTo-Json -Compress')
-            result = _windows_process_command(command)
-            if not result.ok:
-                raise ValueError(result.stderr or 'Windows process discovery failed')
-            rows = json.loads(result.stdout or '')
-            rows = [rows] if isinstance(rows, dict) else rows
             processes = []
             native = {host + '.exe' for host in hook_definitions.SUPPORTED_PLATFORMS}
-            for row in rows:
+            for row in _windows_process_rows(include_desktops):
                 pid = int(row['ProcessId'])
                 executable = row.get('ExecutablePath') or row['Name']
                 processes.append((pid, int(row['ParentProcessId']), executable, row.get('CommandLine')))
+                windows_products[pid] = (row.get('ProductName') or '').strip().casefold()
+                root = row.get('CodexRoot')
+                if root and ntpath.isabs(root):
+                    root = ntpath.normcase(ntpath.normpath(root))
+                    if ntpath.normcase(ntpath.normpath(executable)).startswith(root + '\\'):
+                        windows_packages[pid] = root
                 handle, started = row.get('MainWindowHandle'), row.get('StartTime')
                 if type(handle) is not int or row.get('WindowLookupError'):
                     manual[pid] = 'Main-window lookup unavailable: ' + (row.get('WindowLookupError') or 'no result')
                     continue
                 if type(started) is int and started > 0:
                     windows_started[pid] = started
+                if handle:
+                    windows_visible.add(pid)
                 if handle == 0:
                     # Interpreters may be writing records. Only native backends can be force stopped.
                     if ntpath.basename(executable).lower() not in native:
@@ -204,17 +324,70 @@ def observe_writers(platforms, *, platform: str | None = None) -> dict[str, Writ
     parents = {pid: parent for pid, parent, _, _ in processes}
     ancestors = _ancestor_pids(os.getpid(), parents)
     apps = {}
+    desktops = {}
+    desktop_pids = set()
     unknown = []
-    for pid, _, executable, _ in processes:
+    for pid, parent, executable, command in processes:
         if platform == 'darwin':
-            bundle = _macos_host_bundle(executable)
+            bundle = _macos_desktop_bundle(executable)
             if bundle:
-                host = MACOS_HOST_BUNDLES[bundle]
-                if host in running:
+                host = MACOS_DESKTOP_BUNDLES[bundle]
+                if include_desktops:
+                    desktop_pids.add(pid)
+                    apps[pid] = bundle
+                elif host in running:
                     running[host].add(pid)
                     apps[pid] = bundle
                 continue
         name = ntpath.basename(executable).lower().removesuffix('.exe')
+        if include_desktops and name in DESKTOP_PRODUCTS:
+            if platform == 'win32':
+                product = windows_products[pid]
+                packaged = name == 'chatgpt' and pid in windows_packages
+                if not packaged and product not in DESKTOP_PRODUCTS[name]:
+                    if name == 'claude':
+                        # Claude Code and the desktop share a filename. Missing product
+                        # metadata must not turn an unrecognized app into a force-only CLI.
+                        if product != 'claude code':
+                            windows_force.pop(pid, None)
+                            manual.setdefault(pid, 'Cannot distinguish Claude desktop from Claude Code')
+                        if name in running:
+                            running[name].add(pid)
+                    continue
+                windows_force.pop(pid, None)
+                if not ntpath.isabs(executable) or not executable.lower().endswith('.exe'):
+                    desktop_pids.add(pid)
+                    manual[pid] = 'Process executable path unavailable'
+                    continue
+                if (ntpath.normcase(executables.get(parent, '')) == ntpath.normcase(executable)
+                        or (pid not in windows_visible and not command)
+                        or re.search(r'(?:^|\s)"?--type=', command or '')):
+                    # A windowless helper may outlive its parent. With no command line only
+                    # the verified package relationship below can establish a supervisor.
+                    continue
+                desktop_pids.add(pid)
+                if pid in windows_started:
+                    desktops[pid] = DesktopApp(executable, windows_started[pid])
+                    manual.pop(pid, None)
+                else:
+                    manual.setdefault(pid, 'Process start time unavailable')
+                continue
+            if platform == 'linux':
+                try:
+                    if linux_desktops is None:
+                        linux_desktops = _linux_desktop_executables()
+                    instance = _linux_process(pid)
+                    if Path(instance.identity) in linux_desktops:
+                        if not any(arg.startswith('--type=') for arg in _process_argv(pid, platform)[1:]):
+                            desktop_pids.add(pid)
+                            desktops[pid] = instance
+                        continue
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                except (OSError, ValueError, IndexError) as exc:
+                    manual[pid] = str(exc)
+                    desktop_pids.add(pid)
+                    continue
         for host in hook_definitions.SUPPORTED_PLATFORMS:
             if name == host or name.startswith((host + ' helper', host + ' (')):
                 if host in running:
@@ -279,7 +452,7 @@ def observe_writers(platforms, *, platform: str | None = None) -> dict[str, Writ
             unknown.append(f'PID {pid}: the ledger CLI host binding is unavailable')
     if platform == 'win32' and 'codex' in running:
         for backend in sorted(running['codex']):
-            owners = _windows_codex_owners(backend, executables, parents)
+            owners = _windows_codex_owners(backend, executables, parents, windows_packages)
             if not owners:
                 continue
             # Windows retains the original parent PID even after that PID has been recycled.
@@ -292,9 +465,14 @@ def observe_writers(platforms, *, platform: str | None = None) -> dict[str, Writ
             for index in reversed(range(len(owners))):
                 owner = owners[index]
                 windows_owners.setdefault(owner, set()).update(chain[:index + 1])
-                windows_force[owner] = windows_started[owner]
+                if include_desktops:
+                    desktop_pids.add(owner)
+                    desktops[owner] = DesktopApp(executables[owner], windows_started[owner])
+                else:
+                    windows_force[owner] = windows_started[owner]
                 manual.pop(owner, None)
-        running['codex'].update(windows_owners)
+        if not include_desktops:
+            running['codex'].update(windows_owners)
 
     # Show the path when the user must distinguish standalone executables with the same name.
     bundled = {pid for descendants in windows_owners.values() for pid in descendants}
@@ -302,21 +480,29 @@ def observe_writers(platforms, *, platform: str | None = None) -> dict[str, Writ
         programs[pid] = executables[pid]
 
     # Cover bundled helpers with their app. External CLIs and orphaned helpers stay independent.
-    for host, pids in running.items():
-        host_apps = apps.keys() & pids
-        if host_apps:
-            for pid in pids - host_apps:
-                for owner in host_apps & _ancestor_pids(pid, parents):
+    if apps:
+        for pids in running.values():
+            for pid in pids - apps.keys():
+                for owner in apps.keys() & _ancestor_pids(pid, parents):
                     if Path(executables[pid]).is_relative_to(Path(executables[owner]).parents[2]):
                         pids.remove(pid)
                         break
+        if include_desktops:
+            times = _macos_launch_times(apps)
+            for pid, bundle in apps.items():
+                if pid in times:
+                    desktops[pid] = DesktopApp(bundle, times[pid])
+                else:
+                    manual[pid] = 'Application launch time unavailable'
+    if desktop_pids:
+        running['desktop'] = desktop_pids
     return {host: WriterObservation('running',
                                    '; '.join(f'PID {pid}: {manual[pid]}' for pid in sorted(pids & manual.keys()))
-                                   if platform == 'win32' else 'Observed host or ledger CLI processes', tuple(sorted(pids)),
+                                   or 'Observed application or ledger CLI processes', tuple(sorted(pids)),
                                    tuple((pid, programs[pid]) for pid in sorted(pids)),
                                    tuple(sorted(pids & ancestors)),
                                    tuple(sorted(pids & manual.keys())),
-                                   {pid: apps[pid] for pid in apps.keys() & pids},
+                                   {pid: desktops[pid] for pid in desktops.keys() & pids},
                                    {pid: windows_force[pid] for pid in windows_force.keys() & pids},
                                    {pid: tuple(sorted(children)) for pid, children in windows_owners.items()
                                     if pid in pids}) if pids
@@ -326,14 +512,15 @@ def observe_writers(platforms, *, platform: str | None = None) -> dict[str, Writ
             for host, pids in running.items()}
 
 
-def request_writer_termination(pids, *, macos_apps: dict[int, str] | None = None,
+def request_writer_termination(pids, *, desktop_apps: dict[int, DesktopApp] | None = None,
+                               force_desktops: bool = False,
                                windows_force: dict[int, int] | None = None,
                                windows_owners: dict[int, tuple[int, ...]] | None = None,
                                platform: str | None = None) -> dict[int, str]:
     """Request exit of approved PIDs and return per-PID request failures.
 
-    Only explicitly approved Windows backends and their desktop owners may be killed. The caller owns
-    confirmation and subsequent observation. An empty result does not prove exit.
+    The caller obtains separate consent for surviving desktop instances and for windowless
+    Windows backends. An empty result does not prove exit.
     """
     selected = tuple(pids)
     if any(type(pid) is not int or pid <= 0 for pid in selected):
@@ -341,67 +528,86 @@ def request_writer_termination(pids, *, macos_apps: dict[int, str] | None = None
     platform = sys.platform if platform is None else platform
     if platform not in ('darwin', 'linux', 'win32'):
         raise ValueError(f'Process termination requests are unavailable on {platform}')
+    desktop_apps = desktop_apps or {}
+    if ((force_desktops and set(selected) != desktop_apps.keys()) or
+            any(type(pid) is not int or pid not in selected or not isinstance(app, DesktopApp)
+                or type(app.started) is not int or app.started <= 0 or not app.identity
+                for pid, app in desktop_apps.items())):
+        raise ValueError('Desktop exit requires the approved application instances')
     windows_force = windows_force or {}
-    if windows_force and (platform != 'win32' or any(
+    if windows_force and (platform != 'win32' or desktop_apps or any(
             type(pid) is not int or pid not in selected or type(start) is not int or start <= 0
             for pid, start in windows_force.items())):
         raise ValueError('Forced termination requires approved Windows PIDs and creation times')
     windows_owners = windows_owners or {}
-    if any(type(pid) is not int or pid not in windows_force for pid in windows_owners):
+    if any(type(pid) is not int or pid not in desktop_apps for pid in windows_owners):
         raise ValueError('Desktop owners require explicit approval and a creation time')
     failures = {}
     deferred = set()
     for pid in dict.fromkeys((*windows_owners, *selected)):
         if pid in deferred:
             continue
+        app = desktop_apps.get(pid)
         try:
             if platform == 'win32':
-                if pid in windows_force:
-                    # Hold the handle across the identity check and exit. A desktop close
-                    # may only hide the window in the tray, leaving its supervisor alive.
+                action = ''
+                if app or pid in windows_force:
+                    # Hold the handle across the identity check and the one approved action.
+                    started = app.started if app else windows_force[pid]
                     action = ('$null = $process.Handle; '
-                              f'if ($process.StartTime.ToFileTimeUtc() -ne {windows_force[pid]}L) '
+                              f'if ($process.StartTime.ToFileTimeUtc() -ne {started}L) '
                               '{throw "Process identity changed"}; ')
-                    if pid in windows_owners:
-                        action += ('if ($process.ProcessName -ne "ChatGPT") {throw "Desktop identity changed"}; '
-                                   'if ($process.MainWindowHandle -ne [IntPtr]::Zero -and $process.CloseMainWindow() '
-                                   '-and $process.WaitForExit(2500)) {exit 0}; ')
+                    if app:
+                        action += 'if ($process.Path -ne $env:GHOST_ALICE_DESKTOP_EXE) {throw "Desktop identity changed"}; '
                     else:
                         action += 'if ($process.MainWindowHandle -ne [IntPtr]::Zero) {throw "Window state changed"}; '
+                if force_desktops or pid in windows_force:
                     action += ('if (-not $process.HasExited) {$process.Kill()}; '
                                'if (-not $process.WaitForExit(3000)) {throw "Process did not exit"}')
                 else:
-                    action = ('if (-not $process.CloseMainWindow()) {'
-                              'throw "No main window accepted a close request; close this program manually"}')
+                    action += ('if (-not $process.CloseMainWindow()) {'
+                               'throw "No main window accepted a close request"}')
                 command = (f'try {{$process = Get-Process -Id {pid} -ErrorAction Stop}} '
                            'catch {if ($_.FullyQualifiedErrorId -like "NoProcessFoundForGivenId*") {exit 0}; '
                            'Write-Error $_; exit 1}; '
                            f'try {{{action}}} '
                            'catch {Write-Error $_; exit 1}')
-                result = _windows_process_command(command)
+                result = _windows_process_command(command, executable=app.identity if app else None)
                 if not result.ok:
                     failures[pid] = ((result.stderr or '').strip() or (result.stdout or '').strip()
                                      or f'Exit request failed with code {result.returncode}')
-            elif platform == 'darwin' and macos_apps and pid in macos_apps:
+            elif platform == 'darwin' and app:
                 # NSRunningApplication targets a live instance; lookup cannot launch the app.
                 script = """ObjC.import('AppKit')
-function run([pid, bundle]) {
+function run([pid, bundle, started]) {
     const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(pid))
     if (app.isNil()) return
-    if (ObjC.unwrap(app.bundleIdentifier) !== bundle) throw Error('Application identity changed')
-    if (!app.terminate) throw Error('Application declined the quit request')
-}"""
+    if (ObjC.unwrap(app.bundleIdentifier) !== bundle || app.launchDate.isNil() ||
+        Math.round(app.launchDate.timeIntervalSince1970 * 1000) !== Number(started))
+        throw Error('Application identity changed')
+    if (!app.%s) throw Error('Application exit request failed')
+}""" % ('forceTerminate' if force_desktops else 'terminate')
                 result = runner.run_command(['/usr/bin/osascript', '-l', 'JavaScript', '-e', script,
-                                             str(pid), macos_apps[pid]], capture=True)
+                                             str(pid), app.identity, str(app.started)], capture=True)
                 if not result.ok:
                     failures[pid] = (result.stderr or result.stdout or 'Application quit request failed').strip()
+            elif platform == 'linux' and app:
+                if not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
+                    raise OSError('This system cannot signal a desktop process by file descriptor')
+                fd = os.pidfd_open(pid)
+                try:
+                    if _linux_process(pid) != app:
+                        raise OSError('Application identity changed')
+                    signal.pidfd_send_signal(fd, signal.SIGKILL if force_desktops else signal.SIGTERM)
+                finally:
+                    os.close(fd)
             else:
                 os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass  # This process exited after the caller's observation.
-        except OSError as exc:
+        except (OSError, ValueError, IndexError) as exc:
             failures[pid] = str(exc) or type(exc).__name__
-        if pid in windows_owners and pid in failures:
+        if force_desktops and pid in windows_owners and pid in failures:
             deferred.update(windows_owners[pid])
     return failures
 

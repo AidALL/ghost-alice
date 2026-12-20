@@ -247,20 +247,21 @@ _MESSAGES = {
         "인스톨러가 백그라운드 프로세스(PID {pids})를 강제 종료합니다. 저장하지 않은 작업은 사라질 수 있습니다.\n"
         "위 프로그램을 종료하고 설치를 계속할까요? [y/N]"),
     "shutdown_desktop_question": (
-        "The Codex desktop app (ChatGPT.exe) restarts its backends. Save your work before continuing.\n"
-        "The installer will close the app and force stop any remaining listed processes with PID {pids}.\n"
-        "Active sessions will disconnect. Close the listed programs and continue installation? [y/N]",
-        "Codex 데스크톱 앱(ChatGPT.exe)이 백엔드를 다시 실행합니다. 먼저 작업을 저장해 주세요.\n"
-        "인스톨러가 앱을 닫고, PID {pids} 중 남아 있는 프로세스를 강제 종료합니다.\n"
-        "진행 중인 대화가 끊깁니다. 위 프로그램을 종료하고 설치를 계속할까요? [y/N]"),
+        "Save your work. Active sessions may disconnect. Ask the listed apps to quit normally? [y/N]",
+        "작업을 저장해 주세요. 진행 중인 대화가 끊길 수 있습니다. 위 앱에 정상 종료를 요청할까요? [y/N]"),
+    "shutdown_desktop_force_question": (
+        "These apps are still running. Unsaved work may be lost.\n"
+        "May the installer force quit only the listed processes (PID {pids})? [y/N]",
+        "위 앱이 아직 실행 중입니다. 저장하지 않은 작업은 사라질 수 있습니다.\n"
+        "인스톨러가 위 프로세스(PID {pids})만 강제 종료할까요? [y/N]"),
     "shutdown_targets": (
         "Programs for this termination request:", "이번 종료 요청 대상:"),
     "shutdown_ancestor": (
         "Installation did not start because closing PID {pids} could stop this installer or its terminal. Run the install command from an independent terminal.",
         "PID {pids}를 종료하면 인스톨러나 실행 중인 터미널도 중단될 수 있어 설치를 시작하지 않았습니다. 독립된 터미널에서 설치 명령을 다시 실행해 주세요."),
     "shutdown_manual": (
-        "The installer has no confirmed normal termination method for PID {pids}. Close these programs yourself, then check again.",
-        "PID {pids}의 정상 종료를 요청할 수 있는 수단을 확인하지 못했습니다. 직접 프로그램을 종료한 뒤 다시 확인해 주세요."),
+        "The installer could not confirm how to close PID {pids} safely. Close these programs yourself, then check again.",
+        "인스톨러가 PID {pids}를 안전하게 종료할 방법을 확인하지 못했습니다. 직접 프로그램을 종료한 뒤 다시 확인해 주세요."),
     "terminal_input_unavailable": (
         "The installer could not read an answer to the current question. Retry in a working terminal.",
         "인스톨러가 현재 질문의 답을 읽지 못했습니다. 입력이 가능한 터미널에서 다시 실행해 주세요."),
