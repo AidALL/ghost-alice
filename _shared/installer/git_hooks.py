@@ -126,11 +126,16 @@ def _failure(config: Path, cause: object) -> str:
     return report.message("git_hooks_failed", config=config, cause=cause)
 
 
+def hook_path_is_unset(returncode: int, stdout: str | None, stderr: str | None) -> bool:
+    """Git exits 1 silently for a missing core.hooksPath. Git 2.39 also exits 1 with a warning on read failure."""
+    return returncode == 1 and stdout == "" and stderr == ""
+
+
 def _current_value(config: Path) -> str | None:
     found = _git_config(config, "--get", "core.hooksPath")
     if found.ok:
         return found.stdout.removesuffix("\n")
-    if found.returncode == 1:
+    if hook_path_is_unset(found.returncode, found.stdout, found.stderr):
         return None
     raise ValueError(_failure(config, found.stderr.strip()))
 
