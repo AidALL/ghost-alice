@@ -30,9 +30,9 @@ if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/gho
 
 [설치가 멈췄을 때](./docs/ko/getting-started/installation.md#설치가-멈췄을-때) · [운영체제별 설치 안내](./docs/ko/getting-started/installation.md)
 
-## 공개 릴리스 0.7.1
+## 공개 릴리스 0.7.2
 
-[v0.7.1 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.7.1) · [웹사이트](https://aidall.github.io/ghost-alice/index_ko.html) · [릴리스 아키텍처](https://github.com/AidALL/ghost-alice/blob/v0.7.1/architecture_ko.md)
+[v0.7.2 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.7.2) · [웹사이트](https://aidall.github.io/ghost-alice/index_ko.html) · [릴리스 아키텍처](https://github.com/AidALL/ghost-alice/blob/v0.7.2/architecture_ko.md)
 
 `main` 최신판을 설치하거나 기존 설치본을 갱신하려면 [빠른 시작](#빠른-시작)에서 운영체제에 맞는 명령을 복사해 그대로 실행하세요. 로컬 저장소를 따로 갱신하려면 [업데이트 안내](./docs/ko/getting-started/installation.md#업데이트)를 참고하세요.
 

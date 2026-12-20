@@ -68,7 +68,7 @@ The Windows installer needs PowerShell 7.6 or newer. Windows PowerShell 5.1 is n
 
 `bash install.sh` and `.\install.cmd` fetch Core from the remote Git branch `refs/heads/main` and start the downloaded installer for the detected agent platforms. The installer uses this checkout’s `origin`, or the Ghost-ALICE GitHub repository when no remote is configured.
 
-To install v0.7.1 exactly, extract a source archive from the [v0.7.1 release](https://github.com/AidALL/ghost-alice/releases/tag/v0.7.1) or check out its Git tag. From that folder, run `bash install.sh --local-source` or, on Windows, `.\install.cmd --local-source`. The same option installs the local files from a development checkout or saved package. A later `update` fetches remote `main`.
+To install v0.7.2 exactly, extract a source archive from the [v0.7.2 release](https://github.com/AidALL/ghost-alice/releases/tag/v0.7.2) or check out its Git tag. From that folder, run `bash install.sh --local-source` or, on Windows, `.\install.cmd --local-source`. The same option installs the local files from a development checkout or saved package. A later `update` fetches remote `main`.
 
 After a successful installation, use `~/.ghost-alice/bin/ghost-alice` (Windows: `%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd`) for status, update and removal. When an installation does not finish, run the command that a reported error names; when no error names a command, resolve the reported cause and run the same command again. The Core skills this installer places, runtime and management commands execute without the development clone. The installer attempts automatic acquisition of missing Python 3.11+, Git and Node.js and explains package-manager automatic-consent flags before acquiring the first program.
 
@@ -78,7 +78,7 @@ If installation exits with code 1 and names a command under `~/.ghost-alice/vers
 
 ## Close Programs Before Installation
 
-Save your work and run the install or update command in a separate terminal. On Windows, macOS and Linux the installer checks for ChatGPT, Aside, Antigravity and Claude, even when you select only one platform. It also checks the programs and record-writing commands for the platforms you selected, the hosts with Core installed and the hosts involved in unfinished installations.
+Save your work and run the install or update command in a separate terminal. Even if you select only one platform, the installer checks for Aside, Antigravity and Claude. It also checks for ChatGPT on Windows and Linux. On macOS it checks for the Codex app, which can appear as `ChatGPT` in the list. It also checks the programs and record-writing commands for the platforms you selected, the hosts with Core installed and the hosts involved in unfinished installations.
 
 1. The installer lists the desktop apps and process IDs (PIDs) it found. Answer `y` to ask them to quit normally. This can disconnect active sessions.
 2. If an app is still running after five seconds, the installer shows the remaining app processes and asks again. Only a second `y` allows it to force quit those processes. Unsaved work may be lost. Canceling at this point leaves the remaining apps running and does not reopen apps that already quit.
@@ -94,7 +94,7 @@ Wait for each question before typing. The installer discards earlier keystrokes.
 
 The installer can recognize apps in different folders. On Windows it checks the executable’s product information or the registered Codex package. On Linux it compares the program registered in the applications menu with the running executable. An unregistered app or a menu entry that launches a different program can leave an app off the list. Close any running apps missing from the list yourself.
 
-On macOS the installer lists each app once for its bundled helpers. The Codex app can appear as `ChatGPT`. On Windows the installer can also list the `ChatGPT.exe` processes that restart Codex backends. Asking Windows to close a window may leave an app running in the system tray. If a process has no main window, Windows cannot deliver the window-close request.
+On macOS the installer lists each app once for its bundled helpers. On Windows the installer can also list the `ChatGPT.exe` processes that restart Codex backends. Asking Windows to close a window may leave an app running in the system tray. If a process has no main window, Windows cannot deliver the window-close request.
 
 Windows has a separate prompt for force stopping windowless `codex.exe` and `claude.exe` backends. The installer checks the start time and window state again before stopping a backend. Close other windowless programs such as record-writing commands yourself.
 
