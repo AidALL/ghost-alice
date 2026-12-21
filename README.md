@@ -30,6 +30,8 @@ When the installer lists apps, type `y` and press Enter to request a normal exit
 
 [If installation stops](./docs/getting-started/installation.md#if-installation-stops) · [Installation guide](./docs/getting-started/installation.md)
 
+For Aside or Antigravity, see [project adapters](./docs/reference/project-adapters.md). The separate source command installs instructions and skills in one project. Antigravity event observation is optional.
+
 ## Published release 0.7.2
 
 [Release v0.7.2](https://github.com/AidALL/ghost-alice/releases/tag/v0.7.2) · [Website](https://aidall.github.io/ghost-alice/) · [Release architecture](https://github.com/AidALL/ghost-alice/blob/v0.7.2/architecture.md)

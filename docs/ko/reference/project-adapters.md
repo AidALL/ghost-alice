@@ -1,0 +1,45 @@
+# Aside와 Antigravity 프로젝트 어댑터
+
+[English](../../reference/project-adapters.md) · [설치 안내](../getting-started/installation.md)
+
+Git과 Python 3.11 이상이 필요합니다. 이 명령이 있는 Ghost-ALICE Git 작업 폴더에서 실행하세요. `path/to/project`를 앱에서 여는 기존 프로젝트 폴더 경로로 바꾸세요. 한 앱만 사용한다면 명령에 그 앱의 이름만 남기세요.
+
+~~~sh
+python -B scripts/project_adapters.py install aside antigravity --project "path/to/project"
+python -B scripts/project_adapters.py doctor aside antigravity --project "path/to/project"
+~~~
+
+설치기는 프로젝트 루트의 `AGENTS.md`에 선택한 앱의 관리 블록을 넣고 공통 계약을 `.agents/ghost-alice/common-governance.md`에 복사합니다. 두 앱은 `.agents/skills/` 아래의 Core 스킬과 지원 코드를 공유합니다. 전역 설치와 앱 실행 상태는 건드리지 않습니다. 다른 앱도 같은 프로젝트의 스킬을 발견할 수 있습니다.
+
+## 앱에서 확인하기
+
+- [Aside 프로젝트](https://docs.aside.com/help/how-aside-works)에서 프로젝트 폴더를 열고 새 작업에 공통 계약의 경로와 `task-router`의 첫 제목을 물어 원본과 대조하세요. 자동으로 나타나지 않는 스킬은 지침에 따라 `.agents/skills/<name>/SKILL.md`에서 직접 읽습니다. 적용 범위는 해당 프로젝트입니다.
+- [Antigravity](https://antigravity.google/docs/customization-discovery/)에서는 같은 폴더를 작업공간 루트로 열고 새 대화에서 확인하세요. 제한 모드에서는 프로젝트 훅이 차단될 수 있습니다. 설치기는 신뢰 설정을 바꾸지 않습니다.
+
+`doctor`는 설치 파일과 소스를 비교하고 관찰 파일이 있으면 이벤트 이름을 표시합니다. 이 결과만으로 앱이 지침을 따랐거나 훅을 실행했다고 판단할 수 없습니다. 두 어댑터는 세션 원장을 만들거나 사용자 입력과 답변을 연결하지 않습니다.
+
+## Antigravity 이벤트 관찰
+
+처음 설치할 때 관찰은 꺼져 있습니다. 아래 첫 명령으로 켜고 둘째 명령으로 끕니다. 옵션을 생략하면 기존 설정을 유지합니다.
+
+~~~sh
+python -B scripts/project_adapters.py install antigravity --observe --project "path/to/project"
+python -B scripts/project_adapters.py install antigravity --no-observe --project "path/to/project"
+~~~
+
+관찰을 켜면 설치기가 `.agents/hooks.json`에 `ghost-alice` 항목을 추가합니다. 실행 명령에 로컬 Python과 프로젝트의 절대 경로가 들어갑니다. 이동 후에는 설치 명령을 다시 실행하세요. 공유 저장소에 올리기 전에 로컬 경로와 관찰 파일을 확인하세요.
+
+[Antigravity 훅](https://antigravity.google/docs/hooks/)은 세션 시작, 모델 호출 전후, 도구 실행 전후, 실행 루프 종료를 알립니다. 관찰기는 `.agents/ghost-alice/observations/`에 종류별 최신 샘플 하나씩만 저장합니다. 이벤트 종류, 제공된 호출 번호, 정해진 종료 사유 및 전체 유휴 여부만 남깁니다. 프롬프트, 답변, 오류 본문, 대화 ID는 저장하지 않습니다.
+
+모델 호출은 한 입력에서 여러 번 일어날 수 있습니다. `Stop`이 오면 답변이나 대화 ID가 없어도 종료 신호로 처리합니다. 사유를 알 수 없으면 `UNKNOWN`을 남깁니다. `fullyIdle: false`이면 백그라운드 작업이 남아 있을 수 있습니다. 관찰기는 실행을 막거나 재개를 요청하지 않습니다.
+
+## 갱신과 제거
+
+같은 소스에서 `install`을 다시 실행하면 변경된 파일을 갱신합니다. 관리 중인 파일이 수정됐거나 새 파일이 다른 소유자의 파일과 충돌하면 쓰기 전에 해당 경로를 보고합니다. 기존 변경을 따로 보존하고 설치 당시 파일과 비교하세요. 새 버전이 예전 관리 경로를 더 이상 포함하지 않으면 이전 소스에서 제거한 뒤 새 버전으로 설치하세요.
+
+~~~sh
+python -B scripts/project_adapters.py uninstall aside --project "path/to/project"
+python -B scripts/project_adapters.py uninstall antigravity --project "path/to/project"
+~~~
+
+한 앱을 제거해도 다른 앱이 쓰는 공통 파일은 남습니다. 마지막 앱을 제거할 때 설치기가 관리 블록과 소유한 파일을 정리합니다. 프로젝트의 다른 지침과 다른 훅 항목은 유지합니다.

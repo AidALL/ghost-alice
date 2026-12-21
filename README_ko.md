@@ -30,6 +30,8 @@ if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/gho
 
 [설치가 멈췄을 때](./docs/ko/getting-started/installation.md#설치가-멈췄을-때) · [운영체제별 설치 안내](./docs/ko/getting-started/installation.md)
 
+Aside와 Antigravity는 [프로젝트 어댑터 안내](./docs/ko/reference/project-adapters.md)를 참고하세요. 소스에서 별도 명령을 실행하면 지정한 프로젝트에 지침과 스킬을 설치합니다. Antigravity 이벤트 관찰은 선택 사항입니다.
+
 ## 공개 릴리스 0.7.2
 
 [v0.7.2 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.7.2) · [웹사이트](https://aidall.github.io/ghost-alice/index_ko.html) · [릴리스 아키텍처](https://github.com/AidALL/ghost-alice/blob/v0.7.2/architecture_ko.md)

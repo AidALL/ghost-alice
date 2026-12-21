@@ -1,0 +1,45 @@
+# Aside and Antigravity project adapters
+
+[한국어](../ko/reference/project-adapters.md) · [Installation guide](../getting-started/installation.md)
+
+Use Git and Python 3.11 or later. Run these commands in the Ghost-ALICE Git checkout that contains this script. Replace `path/to/project` with the existing project folder you open in the app. To select just one app, include only its name.
+
+~~~sh
+python -B scripts/project_adapters.py install aside antigravity --project "path/to/project"
+python -B scripts/project_adapters.py doctor aside antigravity --project "path/to/project"
+~~~
+
+The installer adds a managed block for the selected hosts to the project’s `AGENTS.md` and copies the common contract to `.agents/ghost-alice/common-governance.md`. Both hosts share Core skills and support code under `.agents/skills/`. The command leaves global installations and running apps alone. Other tools that read project skills may discover them too.
+
+## Check the host
+
+- In an [Aside Project](https://docs.aside.com/help/how-aside-works), open the project folder. In a new task, ask for the common contract path and the first heading in `task-router`. Compare the answer with the files. The instructions direct Aside to read `.agents/skills/<name>/SKILL.md` when discovery misses a skill. Coverage is limited to that project.
+- In [Antigravity](https://antigravity.google/docs/customization-discovery/), open the same folder as the workspace root and try a new conversation. Restricted Mode may block workspace hooks. The installer leaves trust settings unchanged.
+
+`doctor` compares the installed files with the source and lists any event samples on disk. These checks cannot prove that an app followed instructions or ran a hook. Neither adapter creates a session ledger or binds a reply to an input.
+
+## Optional Antigravity observation
+
+Observation starts off. The first command enables it and the second disables it. Omit the flag to keep the existing setting.
+
+~~~sh
+python -B scripts/project_adapters.py install antigravity --observe --project "path/to/project"
+python -B scripts/project_adapters.py install antigravity --no-observe --project "path/to/project"
+~~~
+
+Enabling observation adds a `ghost-alice` entry to `.agents/hooks.json`. The command uses absolute paths to the local Python interpreter and the project. Run the install command again after moving either. Review local paths and observations before sharing project files.
+
+[Antigravity hooks](https://antigravity.google/docs/hooks/) report session start, events before and after model invocations and tool calls, and execution loop termination. The observer keeps one latest sample per event in `.agents/ghost-alice/observations/`. It retains only the event name, invocation number when supplied, recognized stop reason and idle flag. It discards prompts, replies, error text and conversation IDs.
+
+Several invocations may belong to a single input. A `Stop` event signals the end of an execution loop even without a reply or conversation ID. Missing or unexpected reasons map to `UNKNOWN`. With `fullyIdle: false`, background work may remain. The observer never blocks execution or requests continuation.
+
+## Update and remove
+
+Run `install` again to refresh changed source files. The installer reports edited managed files or collisions with another owner before writing. Preserve your changes and compare them with the original installation. If a newer checkout no longer includes a managed path, uninstall with the previous checkout before installing the new version.
+
+~~~sh
+python -B scripts/project_adapters.py uninstall aside --project "path/to/project"
+python -B scripts/project_adapters.py uninstall antigravity --project "path/to/project"
+~~~
+
+Removing one host keeps the files shared with the remaining host. Removing the last one cleans up the managed block and owned files. Other project instructions and hook entries remain in place.
