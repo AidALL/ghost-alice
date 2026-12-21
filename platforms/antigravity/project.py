@@ -11,20 +11,28 @@ from .observe import SUPPORTED_EVENTS
 NAME = "ghost-alice"
 
 
-def configuration(observer: Path) -> dict:
-    args = [sys.executable, "-I", "-B", str(observer)]
+def handler(script: Path) -> dict:
+    args = [sys.executable, "-I", "-B", str(script)]
     if os.name == "nt":
         # cmd expands variables even in quoted paths.
         if any(c in arg for arg in args for c in '"%!\r\n'):
             raise ValueError("Unsafe Windows command path for the optional hook")
-        command = f'"{args[0]}" -I -B "{observer}"'
+        command = f'"{args[0]}" -I -B "{script}"'
     else:
         command = shlex.join(args)
-    handler = {"type": "command", "command": command, "timeout": 5}
-    return {
-        event: [{"matcher": "*", "hooks": [handler]}] if event.endswith("ToolUse") else [handler]
-        for event in SUPPORTED_EVENTS
-    }
+    return {"type": "command", "command": command, "timeout": 5}
+
+
+def configuration(observer: Path | None, intent: Path | None = None) -> dict | None:
+    entries = {}
+    if observer:
+        sample = handler(observer)
+        for event in SUPPORTED_EVENTS:
+            entries[event] = [{"matcher": "*", "hooks": [sample]}] if event.endswith("ToolUse") else [sample]
+    if intent:
+        for event in ("SessionStart", "PreInvocation"):
+            entries.setdefault(event, []).append(handler(intent))
+    return entries or None
 
 
 def unique_object(pairs):

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from unittest import mock
 
 
@@ -38,6 +39,95 @@ class ProjectAdapters(unittest.TestCase):
         self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         return result.stdout
+
+    def test_antigravity_intent_lifecycle(self):
+        self.run_cli("install", "aside", "antigravity", "--observe")
+        passive = self.hooks.read_bytes()
+        self.run_cli("install", "antigravity", "--intent")
+        self.run_cli("doctor", "antigravity", "aside")
+        handlers = json.loads(self.hooks.read_bytes())["ghost-alice"]
+        for name in ("SessionStart", "PreInvocation"):
+            self.assertTrue(any("intent.py" in h["command"] for h in handlers[name]))
+        self.assertNotIn("intent.py", str(handlers["Stop"]))
+        self.run_cli("install", "antigravity", "--no-observe")
+        self.assertEqual(set(json.loads(self.hooks.read_bytes())["ghost-alice"]), {"SessionStart", "PreInvocation"})
+        self.assertFalse((self.private / "observe.py").exists())
+        self.run_cli("install", "antigravity", "--no-intent", "--observe")
+        self.assertEqual(self.hooks.read_bytes(), passive)
+        self.assertFalse((self.private / "intent.py").exists())
+        self.run_cli("install", "aside", "--intent", ok=False)
+
+    def test_antigravity_records_only_bound_explicit_user_steps(self):
+        self.run_cli("install", "antigravity", "--intent")
+        home = self.project.parent
+        sid = str(uuid.uuid4())
+        transcript = home / ".gemini/antigravity/brain" / sid / ".system_generated/logs/transcript.jsonl"
+        transcript.parent.mkdir(parents=True)
+        ledger = home / "ledger"
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
+                   GHOST_ALICE_SESSION_INTENT_ROOT=str(ledger), GHOST_ALICE_GHOST_ROOT=str(home / "ghost"))
+        prompt = "  같은 요청\n두 번째 줄 🧪  "
+        event = dict(hookEventName="PreInvocation", workspacePaths=[str(self.project)], conversationId=sid,
+                     rootConversationId=sid, transcriptPath=str(transcript), lastUserInput=prompt)
+
+        def invoke(**change):
+            proc = subprocess.run([sys.executable, "-I", "-B", str(self.private / "intent.py")],
+                                  input=json.dumps({**event, **change}).encode(), cwd=home, env=env,
+                                  capture_output=True, check=True)
+            self.assertNotIn(prompt.encode(), proc.stdout + proc.stderr)
+            return json.loads(proc.stdout)
+
+        def append(index, **change):
+            row = dict(step_index=index, type="USER_INPUT", source="USER_EXPLICIT", status="DONE",
+                       content="<USER_REQUEST>\n" + prompt + "\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nprivate")
+            with transcript.open("ab") as stream:
+                stream.write(json.dumps({**row, **change}).encode() + b"\n")
+
+        append(0)
+        whole = json.loads(transcript.read_bytes())["content"]
+        for invalid in [dict(rootConversationId=str(uuid.uuid4())), dict(conversationId="../unsafe"),
+                        dict(lastUserInput=whole), dict(lastUserInput=prompt.strip()),
+                        dict(workspacePaths=[]), dict(lastUserInput="different"), dict(hookEventName="Stop"),
+                        dict(transcriptPath=str(home / "other.jsonl"))]:
+            self.assertEqual(invoke(**invalid), {})
+        self.assertFalse(ledger.exists())
+        receipt = invoke(hookEventName="SessionStart")["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("session-intent-session-receipt.v2", receipt)
+        self.assertIn(sid, receipt)
+        self.assertNotIn("state_path", receipt)
+        for number in (0, 1, 2):
+            self.assertEqual(invoke(invocationNum=number), {})
+        append(1, type="PLANNER_RESPONSE")
+        self.assertEqual(invoke(), {})
+        append(2)
+        self.assertEqual(invoke(), {})
+        append(1)
+        self.assertEqual(invoke(), {})
+        append(3, source="SYSTEM")
+        self.assertEqual(invoke(), {})
+        append(4, truncated_fields=["content"])
+        self.assertEqual(invoke(), {})
+        with transcript.open("ab") as stream:
+            stream.write(b'{"step_index":5')
+        self.assertEqual(invoke(), {})
+        skills = self.project / ".agents/skills"
+        with mock.patch.object(sys, "path", [str(skills / "_shared"), *sys.path]):
+            import ledger_access
+            core = ledger_access.load_ledger(skills / "session-intent-analyzer/scripts/session_intent_ledger.py")
+            coords = dict(root=ledger, platform="antigravity", session_id=sid)
+            events = core.read_session_events(**coords)
+            self.assertEqual([e["link_key"] for e in events], ["antigravity:user:0", "antigravity:user:2"])
+            ids = [e["input_event_id"] for e in events]
+            self.assertNotEqual(*ids)
+            for eid in ids:
+                self.assertEqual(core.read_input_text(**coords, input_event_id=eid)["text"], prompt)
+            core.record_turn(**coords, expected_input_event_id=ids[-1], expected_revision=2,
+                             intent_delta={"routing_summary": "same core"})
+            state = core.read_session_state(**coords)
+            self.assertEqual((state["answered_input_event_id"], state["routing_summary"]), (ids[-1], "same core"))
+        self.run_cli("uninstall", "antigravity")
+        self.assertFalse(self.hooks.exists())
+        self.assertTrue(ledger.is_dir())
 
     def test_aside_project(self):
         agents_md = self.project / "AGENTS.md"

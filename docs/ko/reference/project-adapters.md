@@ -16,7 +16,18 @@ python -B scripts/project_adapters.py doctor aside antigravity --project "path/t
 - [Aside 프로젝트](https://docs.aside.com/help/how-aside-works)에서 프로젝트 폴더를 열고 새 작업에 공통 계약의 경로와 `task-router`의 첫 제목을 물어 원본과 대조하세요. 자동으로 나타나지 않는 스킬은 지침에 따라 `.agents/skills/<name>/SKILL.md`에서 직접 읽습니다. 적용 범위는 해당 프로젝트입니다.
 - [Antigravity](https://antigravity.google/docs/customization-discovery/)에서는 같은 폴더를 작업공간 루트로 열고 새 대화에서 확인하세요. 제한 모드에서는 프로젝트 훅이 차단될 수 있습니다. 설치기는 신뢰 설정을 바꾸지 않습니다.
 
-`doctor`는 설치 파일과 소스를 비교하고 관찰 파일이 있으면 이벤트 이름을 표시합니다. 이 결과만으로 앱이 지침을 따랐거나 훅을 실행했다고 판단할 수 없습니다. 두 어댑터는 세션 원장을 만들거나 사용자 입력과 답변을 연결하지 않습니다.
+`doctor`는 설치 파일과 소스를 비교하고 관찰 파일이 있으면 이벤트 이름을 표시합니다. 새 대화에서 앱의 실제 동작을 별도로 확인하세요. Aside에는 프로젝트 지침과 스킬만 설치합니다. 두 프로젝트 어댑터 모두 답변을 수집하지 않습니다.
+
+## Antigravity 입력 기록
+
+입력 기록은 기본적으로 꺼져 있습니다. 첫 명령으로 켜고 두 번째 명령으로 끕니다. 옵션을 생략하면 기존 설정을 유지합니다. 이벤트 관찰과 별도로 설정할 수 있습니다.
+
+~~~sh
+python -B scripts/project_adapters.py install antigravity --intent --project "path/to/project"
+python -B scripts/project_adapters.py install antigravity --no-intent --project "path/to/project"
+~~~
+
+[Antigravity 훅](https://antigravity.google/docs/hooks/)은 세션 ID와 작업공간을 프로젝트 어댑터에 전달합니다. 세션이 시작되면 어댑터가 Core에 세션 정보를 요청합니다. 모델 호출 전에는 앱이 보낸 입력과 해당 대화의 로컬 기록에서 확인한 마지막 사용자 입력을 대조합니다. Core는 두 내용이 일치할 때 입력 원문을 설정된 의도 원장에 저장합니다. 한 입력에서 모델이 여러 번 호출돼도 한 건만 기록합니다. 같은 문장을 다시 보내면 별도 입력으로 기록합니다. 근거가 없거나 잘렸거나 일치하지 않으면 저장하지 않습니다. 의도를 기록하기 전에 세션 정보와 원장의 최신 입력을 확인하세요. 어댑터를 끄거나 제거해도 원장은 유지됩니다.
 
 ## Antigravity 이벤트 관찰
 

@@ -25,6 +25,7 @@ PRIVATE = ".agents/ghost-alice"
 MANIFEST = f"{PRIVATE}/manifest.json"
 COMMON = f"{PRIVATE}/common-governance.md"
 OBSERVER = f"{PRIVATE}/observe.py"
+INTENT = f"{PRIVATE}/intent.py"
 HOOKS = ".agents/hooks.json"
 SAMPLES = f"{PRIVATE}/observations"
 BEGIN = b"<!-- Ghost-ALICE project adapters begin -->"
@@ -46,6 +47,7 @@ def payload() -> dict[str, Path]:
     files = {
         COMMON: ROOT / "platforms/common-governance.md",
         OBSERVER: ROOT / "platforms/antigravity/observe.py",
+        INTENT: ROOT / "platforms/antigravity/intent.py",
     }
     for name in output.decode("utf-8").split("\0"):
         if not name:
@@ -105,7 +107,7 @@ def load_manifest(raw: bytes | None, allowed: dict[str, Path]) -> dict:
             or not isinstance(data.get("block"), str) or not data["block"]
             or not isinstance(data.get("agents_created"), bool)
             or not isinstance(data.get("hooks_created"), bool)
-            or "hook" not in data or bool(data["hook"]) != (OBSERVER in data["files"])
+            or "hook" not in data or bool(data["hook"]) != bool({OBSERVER, INTENT} & data["files"].keys())
             or (data["hook"] and "antigravity" not in data["hosts"])):
         raise ValueError(f"Invalid or incompatible {MANIFEST}")
     return data
@@ -161,7 +163,7 @@ def apply(project: Path, changes: dict[Path, tuple[bytes | None, bytes | None]],
         raise
 
 
-def run(project: Path, action: str, requested: set[str], observe: bool | None) -> None:
+def run(project: Path, action: str, requested: set[str], observe: bool | None, intent: bool | None = None) -> None:
     sources = payload()
     changes = {}
 
@@ -182,8 +184,8 @@ def run(project: Path, action: str, requested: set[str], observe: bool | None) -
         return
     selected = active - requested if action == "uninstall" else active | requested
     hosts = sorted(selected)
-    enabled = bool(old["hook"]) if observe is None else observe
-    observing = "antigravity" in selected and enabled
+    observing = "antigravity" in selected and (OBSERVER in old["files"] if observe is None else observe)
+    recording = "antigravity" in selected and (INTENT in old["files"] if intent is None else intent)
     agents = read(AGENTS)
     prefix, suffix = split_instructions(agents or b"", old["block"])
     block = instructions(hosts) if hosts else b""
@@ -194,30 +196,31 @@ def run(project: Path, action: str, requested: set[str], observe: bool | None) -
     hook_hash = None
     hooks_created = False
     samples = []
-    if old["hook"] or observing:
+    if OBSERVER in old["files"] or observing:
         for event in SUPPORTED_EVENTS:
             name = f"{SAMPLES}/{event}.json"
             sample = read(name)
             if sample is None:
                 continue
-            if not old["hook"]:
+            if OBSERVER not in old["files"]:
                 raise ValueError(f"Unowned observation file: {name}")
             if is_sample(sample, event):
                 samples.append(event)
                 if not observing:
                     plan(name, sample, None)
+    if old["hook"] or observing or recording:
         existing = read(HOOKS)
-        entry = hooks.configuration(project / OBSERVER) if observing else None
+        entry = hooks.configuration(project / OBSERVER if observing else None, project / INTENT if recording else None)
         hooks_created = old["hooks_created"] if old["hook"] else existing is None
         merged = hooks.merge(existing, old["hook"], entry, hooks_created)
         if entry:
             hook_hash = hooks.fingerprint(entry)
-        if not observing:
+        if not entry:
             plan(HOOKS, existing, merged)
 
     files = {}
     for name, source in sources.items():
-        keep = bool(hosts) and (name != OBSERVER or observing)
+        keep = bool(hosts) and (name != OBSERVER or observing) and (name != INTENT or recording)
         if name not in old["files"] and (not keep or action == "uninstall"):
             continue
         before = read(name)
@@ -239,14 +242,14 @@ def run(project: Path, action: str, requested: set[str], observe: bool | None) -
             after = None
         plan(name, before, after)
 
-    if observing:
+    if hook_hash:
         plan(HOOKS, existing, merged)
     needed = directories(files)
     owned = set(old["created_dirs"])
     new_dirs = {d for d in needed - owned if path_entry_kind(project / d) == "absent"}
     manifest = {
         "schema": 1, "hosts": hosts, "files": files, "block": digest(block),
-        "agents_created": created, "hook": hook_hash, "hooks_created": observing and hooks_created,
+        "agents_created": created, "hook": hook_hash, "hooks_created": bool(hook_hash) and hooks_created,
         "created_dirs": sorted((owned & needed) | new_dirs),
     }
     plan(MANIFEST, raw, (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode() if hosts else None)
@@ -259,6 +262,7 @@ def run(project: Path, action: str, requested: set[str], observe: bool | None) -
     print("Project adapters:", ", ".join(hosts) or "none")
     if "antigravity" in hosts:
         print("Antigravity observation:", "configured" if observing else "off")
+        print("Antigravity user input recording:", "configured" if recording else "off")
     if action == "doctor":
         if observing:
             print("Local samples:", ", ".join(samples) or "none")
@@ -272,20 +276,23 @@ def main() -> int:
     parser.add_argument("--project", type=Path, required=True, help="Existing project directory")
     parser.add_argument("--observe", action=argparse.BooleanOptionalAction,
                         help="Enable or disable passive Antigravity hooks")
+    parser.add_argument("--intent", action=argparse.BooleanOptionalAction,
+                        help="Record verified Antigravity user prompts in the Core ledger")
     args = parser.parse_args()
-    if args.observe is not None and (args.action != "install" or "antigravity" not in args.hosts):
-        parser.error("Changing observation requires install antigravity")
+    if (args.observe is not None or args.intent is not None) and (
+            args.action != "install" or "antigravity" not in args.hosts):
+        parser.error("Changing hooks requires install antigravity")
     try:
         project = args.project.resolve(strict=True)
         if not project.is_dir() or project in (Path.home().resolve(), project.parent):
             raise ValueError("Choose a project directory other than home or a filesystem root")
         if args.action == "doctor":
-            run(project, args.action, set(args.hosts), args.observe)
+            run(project, args.action, set(args.hosts), args.observe, args.intent)
         else:
             lock = install_destination.assert_mutation_path(project / ".ghost-alice-adapter.lock")
             lock.mkdir()
             try:
-                run(project, args.action, set(args.hosts), args.observe)
+                run(project, args.action, set(args.hosts), args.observe, args.intent)
             finally:
                 lock.rmdir()
     except (OSError, ValueError, subprocess.CalledProcessError, RecursionError) as error:

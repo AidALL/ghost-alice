@@ -16,7 +16,18 @@ The installer adds a managed block for the selected hosts to the project’s `AG
 - In an [Aside Project](https://docs.aside.com/help/how-aside-works), open the project folder. In a new task, ask for the common contract path and the first heading in `task-router`. Compare the answer with the files. The instructions direct Aside to read `.agents/skills/<name>/SKILL.md` when discovery misses a skill. Coverage is limited to that project.
 - In [Antigravity](https://antigravity.google/docs/customization-discovery/), open the same folder as the workspace root and try a new conversation. Restricted Mode may block workspace hooks. The installer leaves trust settings unchanged.
 
-`doctor` compares the installed files with the source and lists any event samples on disk. These checks cannot prove that an app followed instructions or ran a hook. Neither adapter creates a session ledger or binds a reply to an input.
+`doctor` compares the installed files with the source and lists any event samples on disk. Verify the app separately in a fresh conversation. Aside installs project instructions and skills only. Neither project adapter captures replies.
+
+## Antigravity input recording
+
+Recording starts off. The first command enables it and the second disables it. Omit the flag to retain the existing setting. This option is independent of event observation.
+
+~~~sh
+python -B scripts/project_adapters.py install antigravity --intent --project "path/to/project"
+python -B scripts/project_adapters.py install antigravity --no-intent --project "path/to/project"
+~~~
+
+The [Antigravity hooks](https://antigravity.google/docs/hooks/) send the session ID and workspace to the project adapter. At session start, the adapter asks Core for the session receipt. Before a model call, it compares the prompt with the last completed explicit user step in the conversation's local transcript. Core stores the exact matching prompt in its configured intent ledger. Repeated calls for a single step create one input. Sending the same text in another step creates another input. Missing, truncated or mismatched evidence leaves the input unwritten. Check the receipt and the latest input in the ledger before recording an interpretation. Disabling or removing the adapter preserves the ledger.
 
 ## Optional Antigravity observation
 
