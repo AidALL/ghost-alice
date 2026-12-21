@@ -24,6 +24,21 @@ import analyze_io_trace
 
 
 class AnalyzeIoTraceTests(unittest.TestCase):
+    def test_session_coordinates_read_the_named_ledger_without_json(self) -> None:
+        root = self.write_trace([]).parent / "ledger with spaces"
+        ledger = analyze_io_trace.load_ledger()
+        for platform, session, goal in (("codex", "first", "selected"), ("codex", "other", "later"),
+                                        ("claude", "first", "other platform")):
+            ledger.record_turn(root=root, platform=platform, session_id=session, intent_delta={"current_goal": goal})
+        report = self.run_analyzer([], "--intent-session", str(root), "codex", "first")
+        self.assertEqual(report["intent_context"]["current_goal"], "selected")
+        self.assertFalse(list(root.rglob("intent-state.json")))
+        missing = subprocess.run([sys.executable, str(ANALYZER), str(self.write_trace([])), "--json",
+                                  "--intent-session", str(root), "codex", "missing"], capture_output=True, text=True)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("session", missing.stderr)
+        self.assertNotIn("Traceback", missing.stderr)
+
     def test_sqlite_context_reads_authority_and_keeps_report_fields(self) -> None:
         ledger = analyze_io_trace.load_ledger()
         root = self.write_trace([]).parent / "ledger"

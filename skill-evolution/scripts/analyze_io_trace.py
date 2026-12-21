@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sqlite3
 import sys
 from collections import Counter, defaultdict
 from copy import deepcopy
@@ -288,12 +289,22 @@ def analyze_events(events: list[Event], window: int, min_count: int) -> dict[str
     }
 
 
-def load_intent_context(path: Path | None) -> dict[str, Any] | None:
+def load_intent_context(path: Path | None, *, session: tuple[str, str, str] | None = None) -> dict[str, Any] | None:
     """Read decision entries recorded by the response model, without inferring who decided.
 
     Only each entry's optional source claims who decided; Core code does not require it.
     active_decisions contains entries no later entry superseded, and decision_count counts them.
     """
+    if session is not None:
+        if path is not None:
+            raise ValueError("Choose one intent source")
+        root, platform, session_id = session
+        ledger = load_ledger()
+        state = ledger.read_session_state(root=Path(root).expanduser(), platform=platform, session_id=session_id)
+        if not state:
+            raise ValueError("No intent record found for the requested session")
+        snapshot = ledger.consumer_snapshot(state)
+        return {key: snapshot[key] for key in EMPTY_INTENT_CONTEXT}
     if path is None:
         return None
     path = path.expanduser()
@@ -419,11 +430,12 @@ def analyze_trace(
     window: int = DEFAULT_WINDOW,
     min_count: int = DEFAULT_MIN_COUNT,
     intent_ledger: Path | None = None,
+    intent_session: tuple[str, str, str] | None = None,
 ) -> dict[str, Any]:
     rows = load_jsonl(path, window)
     events = [event for index, row in enumerate(rows) if (event := normalize_event(row, index))]
     report = analyze_events(events, window, min_count)
-    context = load_intent_context(intent_ledger)
+    context = load_intent_context(intent_ledger, session=intent_session)
     conduct = conduct_feedback_instincts(context)
     if conduct:
         report["instincts"].extend(conduct)
@@ -454,15 +466,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("path", nargs="?", default=str(default_trace()), help="io-trace JSONL path")
     parser.add_argument("--window", type=int, default=DEFAULT_WINDOW, help="number of recent events to inspect")
     parser.add_argument("--min-count", type=int, default=DEFAULT_MIN_COUNT, help="minimum occurrences")
-    parser.add_argument("--intent-ledger", default="", help="session-intent-analyzer intent-state.json path")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--intent-session", nargs=3, metavar=("ROOT", "PLATFORM", "SESSION_ID"),
+                        help="read the session identified by the ledger receipt")
+    source.add_argument("--intent-ledger", help="portable intent JSON or legacy session path")
     parser.add_argument("--json", action="store_true", help="emit JSON")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     intent_ledger = Path(args.intent_ledger) if args.intent_ledger else None
-    report = analyze_trace(Path(args.path), window=args.window, min_count=args.min_count, intent_ledger=intent_ledger)
+    try:
+        report = analyze_trace(Path(args.path), window=args.window, min_count=args.min_count,
+                               intent_ledger=intent_ledger,
+                               intent_session=tuple(args.intent_session) if args.intent_session else None)
+    except (ImportError, OSError, sqlite3.Error, ValueError) as exc:
+        parser.error(str(exc))
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
     else:

@@ -128,15 +128,16 @@ Read-only consumers may use it for discovery. Writers use the exact session meta
 
 ## Session metadata from the hooks
 
+The session and observation receipts identify the ledger by `ledger_root`, `platform` and `session_id`. Pass these values to the ledger CLI as `--root`, `--platform` and `--session-id`. Version 1 receipts also contain a portable `state_path`. Both versions use the same lookup. A session-start receipt can precede the first recorded input.
+
 The session-start hook delivers the session metadata in its fixed form, which identifies the session and holds no input ID. The host repeats session start after resume, clear, compaction and fork, so one current copy stays in model input. The hook records the digest of that session metadata for the session in `session-checks.sqlite3` under the ledger root. While the recorded digest matches the current session metadata, the input hook records each input without repeating the session metadata. When the record holds another digest, the input hook delivers the current session metadata once and updates the record. Only the session-start hook creates this delivery record. When the session has no record, or the update fails, the input hook supplies the session metadata in its per-input form, described below, with that input.
 
 ```json
 {
-  "schema_version": "session-intent-session-receipt.v1",
+  "schema_version": "session-intent-session-receipt.v2",
   "ledger_root": "/absolute/ledger-root",
   "platform": "codex",
-  "session_id": "abc",
-  "state_path": "/absolute/ledger-root/codex/abc/intent-state.json"
+  "session_id": "abc"
 }
 ```
 
@@ -144,12 +145,11 @@ When the input hook supplies metadata in JSON, it puts the receipt in `hookSpeci
 
 ```json
 {
-  "schema_version": "session-intent-observation-receipt.v1",
+  "schema_version": "session-intent-observation-receipt.v2",
   "intake_status": "observed",
   "ledger_root": "/absolute/ledger-root",
   "platform": "codex",
   "session_id": "abc",
-  "state_path": "/absolute/ledger-root/codex/abc/intent-state.json",
   "input_event_id": "sha256:..."
 }
 ```
@@ -172,7 +172,7 @@ When a session has a recorded input, the caller of `record_turn` names the input
 
 If the update or the subsequent work selection depends on stored state, the response model includes the revision it used in the update request as `expected_revision` or `--expected-revision`. If neither depends on stored state, independent additions for the same input can proceed without a revision. If Core rejects a stale revision, the model reads the relevant changes and reconsiders the affected decisions. Core accepts a revision from the last model record through the latest ledger revision, inclusive. With no model record the lower bound is zero.
 
-After committing a `--delta-json` update that names an input, the CLI returns `answered_input_event_id` and `ledger_revision` alongside `dir`, `state` and `events`. The response model uses that pair for [route registration for this input](#apis-and-cli) without reading the ledger again for those values. With `--snapshot`, the CLI returns the snapshot of its own update with the same pair. A standalone `--snapshot` reads the current state. The Python function returns only the paths.
+After committing a `--delta-json` update that names an input, the CLI returns `answered_input_event_id` and `ledger_revision` alongside `ledger_root`, `platform` and `session_id`. The response model uses that pair for [route registration for this input](#apis-and-cli) without reading the ledger again for those values. With `--snapshot`, the CLI returns the snapshot of its own update with the same pair. A standalone `--snapshot` reads the current state. The Python `record_turn` API retains the portable path mapping for existing callers. Only an explicit `--export-to` operation writes a portable copy and returns its `dir`, `state` and `events` paths.
 
 The model never guesses a revision. If the write reply is lost, the model checks whether Core recorded the intended change before deciding what to do next.
 

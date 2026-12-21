@@ -22,7 +22,7 @@ try:
     record_turn = _LEDGER.record_turn
     stage_native_input = _LEDGER.stage_native_input
     resolve_session_id = _LEDGER.resolve_session_id
-    session_paths = _LEDGER.session_paths
+    session_coordinates = _LEDGER.session_coordinates
     _LEDGER_IMPORT_BROKEN = False
 except ledger_access.LedgerUnavailable:
     # The sibling ledger is absent (skill uninstalled, mid-reinstall, or relocated): degrade as "unavailable".
@@ -30,7 +30,7 @@ except ledger_access.LedgerUnavailable:
     record_turn = None
     stage_native_input = None
     resolve_session_id = None
-    session_paths = None
+    session_coordinates = None
     _LEDGER_IMPORT_BROKEN = False
 except Exception:
     # Present but broken at import (syntax error, a failing transitive dependency): degrade non-blockingly, flagged as broken so a real defect is not labelled "unavailable".
@@ -38,7 +38,7 @@ except Exception:
     record_turn = None
     stage_native_input = None
     resolve_session_id = None
-    session_paths = None
+    session_coordinates = None
     _LEDGER_IMPORT_BROKEN = True
 
 
@@ -178,22 +178,12 @@ def _receipt_block(receipt: dict[str, Any]) -> str:
     )
 
 
-def _session_coordinates(paths: dict[str, Path]) -> dict[str, str]:
-    state_path = Path(paths["state"]).resolve()
-    return {
-        "ledger_root": str(state_path.parents[2]),
-        "platform": state_path.parents[1].name,
-        "session_id": state_path.parent.name,
-        "state_path": str(state_path),
-    }
-
-
-def observation_receipt(paths: dict[str, Path], observation: dict[str, Any]) -> str:
+def observation_receipt(coordinates: dict[str, str], observation: dict[str, Any]) -> str:
     """Expose the identity of the input recorded by this hook invocation."""
     receipt = {
-        "schema_version": "session-intent-observation-receipt.v1",
+        "schema_version": "session-intent-observation-receipt.v2",
         "intake_status": "observed",
-        **_session_coordinates(paths),
+        **coordinates,
         "input_event_id": observation["input_event_id"],
     }
     capability = native_context_capability(receipt['session_id'], receipt['platform'])
@@ -202,23 +192,24 @@ def observation_receipt(paths: dict[str, Path], observation: dict[str, Any]) -> 
     return _receipt_block(receipt)
 
 
-def session_receipt(paths: dict[str, Path]) -> str:
+def session_receipt(coordinates: dict[str, str]) -> str:
     """Fixed coordinates of this session; the input identity stays in the ledger."""
-    receipt = {"schema_version": "session-intent-session-receipt.v1", **_session_coordinates(paths)}
+    receipt = {"schema_version": "session-intent-session-receipt.v2", **coordinates}
     capability = native_context_capability(receipt['session_id'], receipt['platform'])
     if capability is not None:
         receipt['context_selection'] = capability
     return _receipt_block(receipt)
 
 
-def input_receipt(root: Path, platform: str, session_id: str, paths: dict[str, Path],
+def input_receipt(root: Path, platform: str, session_id: str,
                   observation: dict[str, Any]) -> str:
     """Add nothing while the session holds the current receipt; send a changed one once.
 
     The record rules are in session-intent-analyzer/references/ledger-schema.md#session-metadata-from-the-hooks.
     """
     ledger_access.require_writable_root(root)
-    receipt = session_receipt(paths)
+    coordinates = session_coordinates(root, platform, session_id)
+    receipt = session_receipt(coordinates)
     try:
         from session_check_cache import delivered, record_delivery
         if delivered(root, platform, session_id, SESSION_RECEIPT_KEY, receipt):
@@ -227,7 +218,7 @@ def input_receipt(root: Path, platform: str, session_id: str, paths: dict[str, P
             return receipt
     except (ImportError, OSError, ValueError, TypeError):
         pass
-    return observation_receipt(paths, observation)
+    return observation_receipt(coordinates, observation)
 
 
 def session_start(args: argparse.Namespace, payload: dict[str, Any], ledger_root: Path) -> str:
@@ -235,7 +226,7 @@ def session_start(args: argparse.Namespace, payload: dict[str, Any], ledger_root
         ledger_access.require_writable_root(ledger_root)
         session_id = resolve_session_id(root=ledger_root, platform=args.platform, payload=payload,
                                         env=os.environ, for_write=True)
-        message = session_receipt(session_paths(ledger_root, args.platform, session_id))
+        message = session_receipt(session_coordinates(ledger_root, args.platform, session_id))
     except (TypeError, ValueError, OSError):
         return json.dumps({"continue": True})
     try:
@@ -287,7 +278,7 @@ def main(argv: list[str] | None = None) -> int:
     payload = read_payload()
     ledger_root = Path(args.root).expanduser()
     if args.context == "session_start":
-        if callable(resolve_session_id) and callable(session_paths):
+        if callable(resolve_session_id) and callable(session_coordinates):
             sys.stdout.write(session_start(args, payload, ledger_root) + "\n")
         else:
             sys.stdout.write(json.dumps({"continue": True}) + "\n")
@@ -338,11 +329,11 @@ def main(argv: list[str] | None = None) -> int:
                     pass
                 unrecorded_inputs = ledger_access.unrecorded_inputs(*owner)
                 if args.platform == 'claude':
-                    paths = stage_native_input(root=ledger_root, platform=args.platform, session_id=session_id,
+                    stage_native_input(root=ledger_root, platform=args.platform, session_id=session_id,
                         raw_input=prompt, prompt_id=payload.get('prompt_id'), observation=observation,
                         transcript_boundary=transcript_boundary, transport_observation_id=entry['transport_observation_id'])
                 else:
-                    paths = record_turn(
+                    record_turn(
                         root=ledger_root, platform=args.platform, session_id=session_id, raw_input=prompt,
                         intent_delta=None, recording_path="hook", observation=observation, link_key=link_key,
                         unrecorded_inputs=unrecorded_inputs,
@@ -354,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception:
                     # Cleanup cannot undo a committed input. A later hook can clear the remaining deliveries.
                     pass
-                message = input_receipt(*owner, paths, observation)
+                message = input_receipt(*owner, observation)
                 if args.platform == 'claude':
                     try:
                         import transcript_adapters

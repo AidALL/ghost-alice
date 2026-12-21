@@ -163,7 +163,14 @@ def build_input_observation(*, platform: str, session_id: str,
     return observation
 
 
+def session_coordinates(root: Path, platform: str, session_id: str) -> dict[str, str]:
+    """Identify the session for hooks and CLI callers, even before its first write."""
+    validate_identity(platform, session_id)
+    return {"ledger_root": str(root.expanduser().resolve()), "platform": platform, "session_id": session_id}
+
+
 def session_paths(root: Path, platform: str, session_id: str) -> dict[str, Path]:
+    """Return portable file locations. A ledger commit need not create these files."""
     session_dir = root.expanduser() / safe_component(platform) / safe_component(session_id)
     return {
         "dir": session_dir,
@@ -3413,7 +3420,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True))
         return 0
     try:
-        paths, state = _write_turn(
+        _, state = _write_turn(
             root=root,
             platform=args.platform,
             session_id=session_id,
@@ -3427,7 +3434,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.snapshot:
         result = consumer_snapshot(state)
     else:
-        result = {key: str(value) for key, value in paths.items()}
+        result = session_coordinates(root, args.platform, session_id)
         if delta is not None and args.expected_input_event_id is not None:
             result.update(answered_input_event_id=state["answered_input_event_id"],
                           ledger_revision=state["ledger_revision"])
