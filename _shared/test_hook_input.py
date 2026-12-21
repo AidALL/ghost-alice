@@ -158,7 +158,8 @@ class HookInputTest(unittest.TestCase):
         command = f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}"
         encoded = base64.urlsafe_b64encode(command.encode("utf-8")).decode("ascii")
         for raw in ('{\n  "prompt": "상태 확인", "extra": 1\n}\n', '{"prompt": "상태 확인"', '["상태 확인"]\n',
-                    '[' * 5000 + '0' + ']' * 5000, '{"number":' + '1' * 5000 + '}'):
+                      '{\r\n  "prompt": "상태 확인"\r\n}\r\n',
+                      '[' * 5000 + '0' + ']' * 5000, '{"number":' + '1' * 5000 + '}'):
             with self.subTest(raw_length=len(raw)), tempfile.TemporaryDirectory() as directory:
                 environment = dict(HOME=directory, PATH=os.environ.get('PATH', ''), GHOST_ALICE_PLATFORM="codex",
                                    GHOST_ALICE_SESSION_ID="raw-input", GHOST_ALICE_AGENT_VISIBILITY="strict")

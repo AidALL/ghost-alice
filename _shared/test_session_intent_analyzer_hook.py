@@ -172,6 +172,34 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
     def reconcile_native(self, coords):
         return ledger_api.reconcile_native_inputs(**coords)
 
+    def test_long_claude_project_path_keeps_the_original_input_binding(self):
+        import claude_context_adapter
+        import native_transcript
+        import source_reference
+        home = self.tmp_home.resolve()
+        session = str(uuid.uuid4())
+        folder = home / 'projects' / ('project-' + 'x' * (226 - len(str(home / 'projects'))))
+        path = folder / (session + '.jsonl')
+        self.assertGreater(len(str(path)), 260)
+        physical = pathlib.Path('\\\\?\\' + str(path)) if os.name == 'nt' else path
+        physical.parent.mkdir(parents=True)
+        self.addCleanup(physical.unlink, missing_ok=True)
+        physical.write_bytes(b'{"type":"summary"}\n')
+        coords = dict(root=self.ledger_root, platform='claude', session_id=session)
+        line = self.stage_native(coords, path, 'original prompt')
+        append_native(physical, self.human_native(session, 'original prompt'), line)
+        state = self.reconcile_native(coords)
+        self.assertEqual(state['pending_native_inputs'], [])
+        self.assertEqual(state['native_input_last_boundary']['path'], str(path))
+        self.assertGreater(state['native_input_last_boundary']['offset'], 0)
+        self.assertEqual(claude_context_adapter.native_path(home, session), str(path))
+        self.assertEqual(native_transcript.cursor_key(str(path)), str(path))
+        source = source_reference.reference_source(str(path), appendable=True)
+        self.assertEqual(source['locator'], str(path))
+        self.assertEqual(source_reference.source_bytes(source), physical.read_bytes())
+        self.assertEqual(ledger_api.read_input_text(**coords, input_event_id=state['latest_input_event_id'])['text'],
+                         'original prompt')
+
     def test_desktop_guidance_sibling_preserves_exact_submitted_prompt_binding(self):
         coords, transcript, before = self.native_fixture()
         prompt = 'latest correction'

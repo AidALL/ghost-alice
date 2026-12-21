@@ -866,6 +866,7 @@ class TestHookCommandAllowlist(unittest.TestCase):
             _make_node_executable(node)
             command = f'"{node.as_posix()}" "{Path(__file__).with_name("ghost-alice-hook.mjs").as_posix()}"'
             env = {
+                "HOME": temp_home,
                 "PATH": str(root),
                 "PATHEXT": ".EXE",
                 "GHOST_ALICE_PLATFORM": "claude",
@@ -1055,6 +1056,7 @@ class TestHookCommandAllowlist(unittest.TestCase):
             for env_name in ("GHOST_ALICE_NODE", "NODE_REPL_NODE_PATH"):
                 with self.subTest(env_name=env_name):
                     env = {
+                        "HOME": temp_home,
                         env_name: str(node),
                         "GHOST_ALICE_PLATFORM": "claude",
                         "PATH": "",
@@ -1282,7 +1284,7 @@ class TestHookCommandAllowlist(unittest.TestCase):
             )
 
             with (
-                mock.patch.dict(os.environ, {"PATH": ""}, clear=True),
+                mock.patch.dict(os.environ, {"HOME": temp_home, "PATH": ""}, clear=True),
                 mock.patch("shutil.which", return_value=None),
                 self.assertRaises(hook_profile_gate.HookCommandRejected),
             ):

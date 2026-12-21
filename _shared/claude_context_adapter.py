@@ -14,7 +14,7 @@ import install_destination
 import native_transcript
 from native_transcript import (_candidate_texts, _row_content, _text_blocks, correlate_prompt_index,
                                is_task_notification, is_user_role_prompt, matches_input_text, native_input_actor)
-from source_reference import json_digest, matches_input, reference_source_prefix, SourceReferenceError
+from source_reference import io_path, json_digest, matches_input, reference_source_prefix, SourceReferenceError
 from text_lines import committed_byte_lines
 
 platform = 'claude'
@@ -77,11 +77,13 @@ def native_path(home, session):
         or not isinstance(home, (str, Path)) or not str(home) or not Path(home).is_absolute()):
         raise NativeContextRejected('An absolute Claude home and exact session are required')
     projects = (Path(home) / 'projects').resolve()
+    physical_root = io_path(projects, walk=True)
     matches = []
-    for candidate in projects.rglob(session + '.jsonl'):
-        resolved = candidate.resolve()
-        if candidate.is_file() and resolved.is_relative_to(projects):
-            matches.append(str(resolved))
+    for candidate in native_transcript.transcript_candidates(projects, session + '.jsonl'):
+        physical = io_path(candidate, walk=True)
+        resolved = physical.resolve()
+        if physical.is_file() and resolved.is_relative_to(physical_root):
+            matches.append(str(projects / resolved.relative_to(physical_root)))
     return matches[0] if len(matches) == 1 else None
 
 
@@ -778,7 +780,7 @@ class TranscriptSnapshot:
             return None
         hasher, remaining = hashlib.sha256(), self.base
         try:
-            with Path(self.path).open('rb') as stream:
+            with io_path(self.path).open('rb') as stream:
                 while remaining:
                     chunk = stream.read(min(PREFIX_HASH_CHUNK_BYTES, remaining))
                     if not chunk:
