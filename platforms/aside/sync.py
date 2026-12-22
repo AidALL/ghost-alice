@@ -11,6 +11,32 @@ import sys
 import time
 
 
+_INVALID_TEXT = object()
+
+
+def _sqlite_text(raw):
+    # sqlite3 otherwise aborts iteration and includes part of the message in its exception.
+    try:
+        return raw.decode('utf-8')
+    except UnicodeDecodeError:
+        return _INVALID_TEXT
+
+
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('Ambiguous Aside JSON object')
+    return result
+
+
+def _decode(raw):
+    """Reject ambiguous fields and isolate malformed JSON to its source row."""
+    try:
+        return json.loads(raw, object_pairs_hook=_unique_object)
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
 def _project_sessions(db, project):
     """Match both project ownership and the session's own working directory."""
     rows = db.execute("""SELECT s.id,s.trigger,s.cwd,p.workspace_path FROM sessions s
@@ -19,25 +45,21 @@ def _project_sessions(db, project):
     for sid, raw, cwd, workspace in rows:
         if not all(isinstance(value, str) and Path(value) == project for value in (cwd, workspace)):
             continue
-        try:
-            trigger = json.loads(raw)
-        except (TypeError, ValueError):
-            continue
+        trigger = _decode(raw)
         if (isinstance(trigger, dict) and trigger.get('type') == 'user'
                 and trigger.get('source') == 'tasks-page' and isinstance(sid, str) and sid):
             yield sid
 
 
 def _completed(row):
+    if _INVALID_TEXT in row:
+        return None
     turn, raw_input, raw_reply, finished, aborted, resumes, steering = row
     if not finished or aborted is not None or resumes != 0:
         return None
-    try:
-        if json.loads(steering) != []:
-            return None
-        inputs, finals = json.loads(raw_input), json.loads(raw_reply)
-    except (TypeError, ValueError):
+    if _decode(steering) != []:
         return None
+    inputs, finals = _decode(raw_input), _decode(raw_reply)
     if (not isinstance(inputs, list) or not all(isinstance(item, dict)
             and item.get('role') in ('system-message', 'user') for item in inputs)
             or not isinstance(finals, list) or len(finals) != 1 or not isinstance(finals[0], dict)):
@@ -53,7 +75,9 @@ def _completed(row):
                 and isinstance(p.get('text'), str) and not p.get('truncated') for p in parts)):
         return None
     text = ''.join(p['text'] for p in parts)
-    if not all(isinstance(s, str) and s.strip() for s in (turn, prompt, response, text)):
+    # Python's JSON decoder accepts lone surrogates that SQLite cannot store as UTF-8.
+    if not all(isinstance(s, str) and s.strip() and not re.search(r'[\ud800-\udfff]', s)
+               for s in (turn, prompt, response, text)):
         return None
     return dict(turn_id=turn, trigger='tasks-page', prompt=prompt, response_id=response, text=text)
 
@@ -61,6 +85,7 @@ def _completed(row):
 def sync(database, project, session, core, root):
     """Close the host read snapshot before opening the ledger write transaction."""
     with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as db:
+        db.text_factory = _sqlite_text
         db.execute('PRAGMA query_only=ON')
         db.execute('BEGIN')
         ids = sorted(_project_sessions(db, project))
@@ -79,7 +104,8 @@ def sync(database, project, session, core, root):
             for pair in pairs:
                 if pair:
                     recorded += core.record_host_turn(root=root, platform='aside', session_id=session,
-                                                      transaction=transaction, **pair)
+                                                      source_profile=database.parent.name, transaction=transaction,
+                                                      **pair)
     return dict(session_id=session, recorded=recorded, unchanged=len(pairs) - skipped - recorded, skipped=skipped)
 
 
@@ -114,7 +140,8 @@ def main():
     except KeyboardInterrupt:
         return 0
     except (ValueError, OSError, sqlite3.Error, RecursionError) as exc:
-        print('Aside sync failed:', type(exc).__name__, str(exc), file=sys.stderr)
+        detail = str(exc) if type(exc) is ValueError else type(exc).__name__
+        print('Aside sync failed:', detail, file=sys.stderr)
         return 1
 
 

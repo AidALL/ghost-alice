@@ -29,6 +29,8 @@ python -B .agents/ghost-alice/aside_sync.py --profile 0 --session-id TASK_ID
 
 The reader opens the local Aside `state.db` in read-only mode. It checks the project folder and task working directory. It accepts unbranched user tasks from the Tasks page with one user message and one final text response per turn. It excludes private, temporary and detached tasks. Aborted, resumed, steered, incomplete or unsupported turns count toward `skipped`. Schema changes may require an adapter update. Replaying a turn keeps its original keys. A conflicting ID rolls back the batch.
 
+Invalid UTF-8 or duplicate JSON keys cause the reader to skip the affected turn. Core keeps the original task ID and stores the local profile number as `source_profile`. If a previous import of that task ID has a different or unknown profile, the reader stops before appending any turns. Use separate ledger folders for colliding task IDs.
+
 The user role describes how Aside received the prompt. It cannot distinguish a person from another app pasting text. The recorded pair has status `host-turn` and grants no human approval. To inspect it, run `.agents/skills/_shared/completion_assessment.py trace-replies` with `GHOST_ALICE_PLATFORM=aside`, the exact task ID in `GHOST_ALICE_SESSION_ID` and the absolute ledger folder in `GHOST_ALICE_SESSION_INTENT_ROOT`. Removing the project adapter keeps the ledger.
 
 ## Antigravity input recording

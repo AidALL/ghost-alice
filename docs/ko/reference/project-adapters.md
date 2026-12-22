@@ -29,6 +29,8 @@ python -B .agents/ghost-alice/aside_sync.py --profile 0 --session-id TASK_ID
 
 어댑터는 Aside의 로컬 `state.db`를 읽기 전용으로 열어 프로젝트 폴더와 작업 디렉터리를 대조합니다. 작업 페이지에서 시작한 분기 없는 사용자 작업 중 턴마다 사용자 메시지 하나와 최종 텍스트 답변 하나가 있는 경우를 지원합니다. 비공개·임시 작업과 프로젝트에서 분리한 작업은 제외합니다. 중단·재개·추가 지시·미완료 또는 지원하지 않는 형식의 턴은 `skipped`에 집계합니다. 앱의 저장 형식이 바뀌면 어댑터도 수정해야 할 수 있습니다. 재실행해도 기존 키를 유지하고 ID가 충돌하면 이번 저장 전체를 취소합니다.
 
+UTF-8이 손상됐거나 JSON 키가 중복된 턴은 건너뜁니다. Core는 원래 작업 ID를 유지하고 로컬 프로필 번호를 `source_profile`에 저장합니다. 같은 작업 ID로 가져온 기존 기록의 프로필이 다르거나 확인되지 않으면 새 턴을 추가하지 않고 중단합니다. 작업 ID가 겹치는 프로필은 서로 다른 원장 폴더를 사용하세요.
+
 사용자 역할은 Aside의 입력 경로를 뜻합니다. 다른 앱이 붙여 넣은 문구와 사람이 쓴 문구를 구별할 수 없습니다. 이 관계는 `host-turn`으로 표시하며 사람의 승인 권한을 부여하지 않습니다. 조회할 때는 `GHOST_ALICE_PLATFORM=aside`, `GHOST_ALICE_SESSION_ID`에 정확한 작업 ID, `GHOST_ALICE_SESSION_INTENT_ROOT`에 원장 폴더의 절대 경로를 설정한 뒤 `.agents/skills/_shared/completion_assessment.py trace-replies`를 실행하세요. 프로젝트 어댑터를 삭제해도 원장은 남습니다.
 
 ## Antigravity 입력 기록

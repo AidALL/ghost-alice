@@ -2983,13 +2983,20 @@ def record_reply_text(*, root, platform, session_id, observation_id, body_digest
     return key
 
 
-def record_host_turn(*, root, platform, session_id, turn_id, trigger, prompt, response_id, text, transaction):
+def record_host_turn(*, root, platform, session_id, source_profile, turn_id, trigger, prompt, response_id, text,
+                     transaction):
     """Store one completed host pair without inventing an intent or a model-declared answer target."""
     validate_identity(platform, session_id)
-    if not all(isinstance(s, str) and s.strip() for s in (turn_id, trigger, prompt, response_id, text)):
+    if not all(isinstance(s, str) and s.strip() for s in (source_profile, turn_id, trigger, prompt, response_id, text)):
         raise ValueError('Incomplete native turn')
     owner = dict(platform=platform, session_id=session_id)
     with _transaction(root, transaction) as db:
+        # Keep native task IDs addressable, but never merge separate profiles into one archive.
+        prior = db.execute("""SELECT json_extract(origin_json,'$.source_profile') FROM core_reply_origins
+            WHERE platform=? AND session_id=? AND json_extract(origin_json,'$.status')='host-turn'
+            LIMIT 1""", (platform, session_id)).fetchone()
+        if prior is not None and prior[0] != source_profile:
+            raise ValueError('Conflicting or unknown native task profile')
         saved = db.execute("""SELECT reply_event_id,origin_json,reply_key FROM core_reply_origins
             WHERE platform=? AND session_id=? AND (reply_event_id=? OR json_extract(origin_json,'$.turn_id')=?)""",
             (platform, session_id, response_id, turn_id)).fetchall()
@@ -3005,6 +3012,7 @@ def record_host_turn(*, root, platform, session_id, turn_id, trigger, prompt, re
         record_turn(root=root, **owner, transaction=db, raw_input=prompt, recording_path='host-turn',
                     observation=observation, link_key=turn_id)
         origin = dict(kind='direct', status='host-turn', trigger=trigger, turn_id=turn_id, requests=[],
+                      source_profile=source_profile,
                       reply_event_id=response_id, observed_input_id=observation['input_event_id'],
                       prompt_digest=observation['input_digest'])
         record_reply_text(root=root, **owner, transaction=db, observation_id=uuid.uuid4().hex,
