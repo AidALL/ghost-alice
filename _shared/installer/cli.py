@@ -755,7 +755,7 @@ def _dispatch(options: Options, *, install_context: Context | None = None) -> in
     return run_command(command, ctx)
 
 
-def confirm_host_shutdown(platforms, *, interactive: bool) -> bool:
+def confirm_host_shutdown(platforms, *, interactive: bool, check_source=None) -> bool:
     """Ask for normal desktop exit, then ask separately about the same surviving instances."""
     approved = set()
     forced = set()
@@ -783,6 +783,8 @@ def confirm_host_shutdown(platforms, *, interactive: bool) -> bool:
         blocked = {host: seen for host, seen in observed.items() if seen.state != 'absent'}
         if not blocked:
             return True
+        if check_source and interactive:
+            check_source()
         active = requestable(blocked)
         # A running desktop can replace its backends. Only ask about independent programs
         # after the desktops leave, including when a force request failed.
@@ -850,6 +852,8 @@ def confirm_host_shutdown(platforms, *, interactive: bool) -> bool:
                           if pid in apps}
         if force_desktops and any(pid not in apps for seen in current.values() for pid in seen.windows_owners):
             continue  # A new supervisor must receive a normal request first.
+        if check_source:
+            check_source()
         failures = hosts.request_writer_termination(pids, desktop_apps=apps, force_desktops=force_desktops,
                                                     windows_force=force, windows_owners=current_owners)
         (forced if force_desktops else approved).update(targets)
@@ -947,7 +951,14 @@ def dispatch(options: Options, *, provenance: dict | None = None, reinstall_from
             # The validated saved record and journal hosts cover the record that recovery will replace.
             pass
     log_file = report.log_init() if request is None and report.compact_output_enabled() else None
+    # A different installer can publish while this terminal is waiting for consent.
+    # Recheck before signalling an app. The check under the install lock still guards publication.
+    def check_source():
+        current, _ = source.recorded_core()
+        _require_registration(current, registered, execution_cause)
+
     if not confirm_host_shutdown(sorted(shutdown_hosts),
+                                 check_source=check_source if request is None else None,
                                  interactive=request is None and execution_cause != 'post-merge' and source.interactive()):
         if log_file is not None:
             _details_log()
