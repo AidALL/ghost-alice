@@ -112,7 +112,9 @@ class ProjectAdapters(unittest.TestCase):
             stream.write(b'{"step_index":5')
         self.assertEqual(invoke(), {})
         skills = self.project / ".agents/skills"
-        with mock.patch.object(sys, "path", [str(skills / "_shared"), *sys.path]):
+        # The installed ledger loads its sibling helpers by name. Restore the
+        # checkout's modules as well as its import path before the next test.
+        with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", [str(skills / "_shared"), *sys.path]):
             import ledger_access
             core = ledger_access.load_ledger(skills / "session-intent-analyzer/scripts/session_intent_ledger.py")
             coords = dict(root=ledger, platform="antigravity", session_id=sid)
