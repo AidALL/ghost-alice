@@ -486,6 +486,20 @@ def _initialize_database(connection: sqlite3.Connection) -> None:
     _declare_immutable_rows(connection, 'core_reply_links', 'immutable_reply_link', 'immutable reply link')
     connection.execute("""CREATE INDEX IF NOT EXISTS replies_for_input
         ON core_reply_links(platform,session_id,input_event_id,reply_key)""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS core_delegations (
+        platform TEXT NOT NULL, session_id TEXT NOT NULL, event_id TEXT NOT NULL,
+        turn_id TEXT NOT NULL, request_json TEXT NOT NULL, request_digest TEXT NOT NULL,
+        PRIMARY KEY(platform,session_id,event_id),
+        FOREIGN KEY(platform,session_id) REFERENCES sessions(platform,session_id))""")
+    _declare_immutable_rows(connection, 'core_delegations', 'immutable_delegation', 'immutable delegation')
+    connection.execute("""CREATE TABLE IF NOT EXISTS core_reply_origins (
+        platform TEXT NOT NULL, session_id TEXT NOT NULL, reply_key TEXT NOT NULL,
+        reply_event_id TEXT, event_id TEXT, origin_json TEXT NOT NULL,
+        confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1)),
+        PRIMARY KEY(platform,session_id,reply_key,confirmed), UNIQUE(platform,session_id,reply_event_id),
+        FOREIGN KEY(platform,session_id,reply_key) REFERENCES core_reply_texts(platform,session_id,reply_key),
+        FOREIGN KEY(platform,session_id,event_id) REFERENCES core_delegations(platform,session_id,event_id))""")
+    _declare_immutable_rows(connection, 'core_reply_origins', 'immutable_reply_origin', 'immutable reply origin')
     connection.execute("""CREATE TABLE IF NOT EXISTS core_input_summaries (
         platform TEXT NOT NULL, session_id TEXT NOT NULL, event_sequence INTEGER NOT NULL,
         summary TEXT NOT NULL,
@@ -2919,30 +2933,65 @@ def _reply_key(platform, session_id, observation_id, body_digest, event, sequenc
     return json_digest([platform, session_id, observation_id, body_digest, event, sequence, intent])
 
 
+def _ensure_archive_session(db, root, platform, session_id):
+    """Archiving unbound text needs only a session row. Never import or overwrite legacy state."""
+    if db.execute("SELECT 1 FROM sessions WHERE platform=? AND session_id=?", (platform, session_id)).fetchone():
+        return
+    paths = session_paths(root, platform, session_id)
+    if paths["state"].exists() or paths["events"].exists():
+        raise ValueError("Import the legacy session before recording its first reply")
+    _save_state(db, default_state(platform, session_id), write_current=False, write_registry=False)
+
+
+def record_delegation(*, root, platform, session_id, origin, reply_key=None):
+    """Save an observed request on its own or confirm one named Stop after the host flushes its final row."""
+    validate_identity(platform, session_id)
+    traces = _shared_module('reply_traces')
+    with _transaction(root) as db:
+        _ensure_archive_session(db, root, platform, session_id)
+        evidence = traces.capture(db, platform, session_id, origin, json_digest)
+        if evidence['status'] == 'event-id-conflict':
+            raise ValueError('Conflicting delegation event')
+        if reply_key is not None:
+            traces.confirm(db, platform, session_id, reply_key, evidence)
+        return dict(events=evidence['observed'], reply_key=reply_key)
+
+
 def record_reply_text(*, root, platform, session_id, observation_id, body_digest, text,
-                      input_event_id, registration_sequence, intent_at_delivery):
+                      input_event_id, registration_sequence, intent_at_delivery, origin=None, transaction=None):
     """Commit the Stop text and only the association established by that observation."""
     validate_identity(platform, session_id)
     key = _reply_key(platform, session_id, observation_id, body_digest, input_event_id, registration_sequence,
                      intent_at_delivery)
-    with _transaction(root) as db:
-        # A delegated Stop can precede intake. Create only the missing parent row,
-        # without claiming an input or silently importing a legacy session.
-        # Archiving an unbound answer does not require decoding existing state.
-        if not input_event_id and db.execute(
-                "SELECT 1 FROM sessions WHERE platform=? AND session_id=?", (platform, session_id)
-        ).fetchone() is None:
-            paths = session_paths(root, platform, session_id)
-            if paths["state"].exists() or paths["events"].exists():
-                raise ValueError("Import the legacy session before recording its first reply")
-            _save_state(db, default_state(platform, session_id), write_current=False, write_registry=False)
+    with _transaction(root, transaction) as db:
+        if not input_event_id:
+            _ensure_archive_session(db, root, platform, session_id)
+        if origin:
+            traces = _shared_module('reply_traces')
+            evidence = traces.capture(db, platform, session_id, origin, json_digest)
+            existing = traces.replay(db, platform, session_id, evidence, body_digest, input_event_id)
+            if existing:
+                return existing
         db.execute("INSERT INTO core_reply_texts VALUES (?,?,?,?,?,?)",
                    (platform, session_id, key, observation_id, body_digest, text))
         if input_event_id:
             db.execute("INSERT INTO core_reply_links VALUES (?,?,?,?,?,?)",
                        (platform, session_id, key, input_event_id, registration_sequence,
                         json.dumps(intent_at_delivery, ensure_ascii=False)))
+        if origin:
+            traces.attach(db, platform, session_id, key, evidence)
     return key
+
+
+def reply_traces(*, root, platform, session_id, reply_key=None, include_parent=False):
+    """Read archival evidence separately from the model's explicitly named answer targets."""
+    validate_identity(platform, session_id)
+    with _read_connection(root) as db:
+        if db is None or not _has_table(db, 'core_reply_texts'):
+            return []
+        return _shared_module('reply_traces').read(db, platform, session_id, reply_key, include_parent,
+            has_origins=_has_table(db, 'core_reply_origins'), read_reply=read_reply_text, read_inputs=_read_input_texts,
+            keyed_inputs=_keyed_inputs, digest=json_digest)
 
 
 def replies_for_input(*, root, platform, session_id, input_event_id):

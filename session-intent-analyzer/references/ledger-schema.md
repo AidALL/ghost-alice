@@ -333,6 +333,21 @@ For intake events and intent-state fields, callers store only compressed semanti
 
 The ledger stores original inputs in `core_input_texts` and each final text supplied at Stop in `core_reply_texts`. The writer adds a `core_reply_links` row only for an identified input. When Core establishes the work selection, the link retains its registration sequence and the model's interpretation at delivery (`current_goal`, `constraints`, `non_goals` and `latest_scope` when recorded). A later change to current state cannot rewrite this interpretation.
 
+### Reply traces
+
+Use the exact ledger root, platform and receiving session from the receipt in `GHOST_ALICE_SESSION_INTENT_ROOT`, `GHOST_ALICE_PLATFORM` and `GHOST_ALICE_SESSION_ID`. From the skills root, run the first command for one reply or the second for a JSON Lines export. Both return original text. Only `--include-parent` reads inputs from the reported sending session, which can expose other dialogue. The regular state export retains its previous scope.
+
+~~~sh
+python -B _shared/completion_assessment.py trace-replies --reply-key KEY
+python -B _shared/completion_assessment.py trace-replies --include-parent --jsonl
+~~~
+
+The Codex adapter requires an owning session header, a host turn triggered by thread creation or message delivery and a matching named tool result. It excludes inherited forks. The request retains the reported source session, host parent turn, receiver turn, trigger and stable event ID. A missing closing delimiter or host truncation flag marks a fragment as `truncated`. The final message must have a matching host turn, phase, stable ID and exact Stop text. Conflicting observations stay separate from the reply target. Core appends these facts to `core_delegations` and `core_reply_origins`. Existing keys and explicit links stay unchanged.
+
+`kind` distinguishes `direct`, `delegation`, `resume` and `unknown`. Only `input_event_id` names the model's confirmed target. The `host-turn` status identifies an observed pair from a host such as Aside. Neither a user role nor a delegation authenticates a human author. Unbound observations appear in `observed_requests`. The parent lists available inputs for the sending turn and marks multiple matches as ambiguous. A single turn match does not establish authorship or approval.
+
+If Stop never arrived, run `python -B _shared/completion_assessment.py capture-delegation --turn-id TURN` on an initialized Codex ledger. It reads only the selected turn's delegation into the archive and never supplies an answer from history. The trace shows `no-reply` until a reply is recorded. If the final host row appeared after a `final-pending` Stop, add `--reply-key KEY` to confirm that specific observation. Core appends a confirmation only for matching original evidence and exact delivered text. No other unlinked answer changes.
+
 The reviewer follows the installed verification-before-completion skill's `references/response-review.md` procedure. The review API stores the target, claim positions and source references in `core_completion_candidates` and the judgments in `core_completion_responses`. Both point to the original reply. Reading historical drafts or proof assessments cannot attach their verdicts to a delivered answer.
 
 Current `conduct_feedback` contains open corrections only. Setting a correction to `encoded` removes its prose from current state and records its ID in `retired_feedback_ids`. Semantic-change audit entries retain field names and before/after digests, not additional copies of current or prior values. Authority-bearing constraints, owned acceptance criteria and correction links retain their separate contracts.
