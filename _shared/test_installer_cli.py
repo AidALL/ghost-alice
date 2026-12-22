@@ -802,6 +802,29 @@ print('SELECTED=' + cli.prompt_platform(), flush=True)
         self.assertEqual(question.count('codex: still running (PID: 14)'), 1, question)
         self.assertEqual(question.count('[y/N]'), 1, question)
 
+    def test_changed_source_while_awaiting_consent_cancels_before_exit(self):
+        from installer import hosts, source
+        old = {'source': {'root': str(self.source), 'remote': 'first'}}
+        newer = {'source': {'root': str(self.home), 'remote': 'second'}}
+        seen = hosts.WriterObservation('running', pids=(43210,))
+        self.stub('installer.source.check_install_source')
+        self.stub('installer.hosts.confirm_project_trust', '')
+        self.stub('installer.source.check_source_health', True)
+        self.stub('installer.source.input_record', {'root': str(self.source)})
+        options = cli.Options(platform='claude', platform_explicit=True, addon_skip=True, args=['alpha'])
+        with mock.patch.dict(os.environ, {source.REQUEST_ENV: ''}), \
+                mock.patch.object(source, 'recorded_core', return_value=(old, {})) as read, \
+                mock.patch.object(source, 'interactive', return_value=True), \
+                mock.patch.object(hosts, 'observe_writers', return_value={'claude': seen}), \
+                mock.patch.object(hosts, 'request_writer_termination', side_effect=AssertionError('stale close')), \
+                mock.patch.object(source, 'prepare_source', side_effect=AssertionError('stale prepare')):
+            def accept(*args):
+                read.return_value = (newer, {})
+                return 'yes'
+            with mock.patch('builtins.input', side_effect=accept), self.assertRaises(ValueError) as error:
+                self.captured(cli.dispatch, options, execution_cause='update')
+            self.assertEqual(str(error.exception), report.message('update_origin_changed'))
+
     def test_shutdown_confirmation_precedes_candidate_changes_and_observes_exit(self):
         from installer import hosts, source
         absent = {'claude': hosts.WriterObservation('absent')}
