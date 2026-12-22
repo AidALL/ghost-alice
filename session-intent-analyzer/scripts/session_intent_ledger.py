@@ -2926,6 +2926,16 @@ def record_reply_text(*, root, platform, session_id, observation_id, body_digest
     key = _reply_key(platform, session_id, observation_id, body_digest, input_event_id, registration_sequence,
                      intent_at_delivery)
     with _transaction(root) as db:
+        # A delegated Stop can precede intake. Create only the missing parent row,
+        # without claiming an input or silently importing a legacy session.
+        # Archiving an unbound answer does not require decoding existing state.
+        if not input_event_id and db.execute(
+                "SELECT 1 FROM sessions WHERE platform=? AND session_id=?", (platform, session_id)
+        ).fetchone() is None:
+            paths = session_paths(root, platform, session_id)
+            if paths["state"].exists() or paths["events"].exists():
+                raise ValueError("Import the legacy session before recording its first reply")
+            _save_state(db, default_state(platform, session_id), write_current=False, write_registry=False)
         db.execute("INSERT INTO core_reply_texts VALUES (?,?,?,?,?,?)",
                    (platform, session_id, key, observation_id, body_digest, text))
         if input_event_id:

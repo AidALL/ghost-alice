@@ -92,6 +92,117 @@ class StopNoticeCase(unittest.TestCase):
         return payload["systemMessage"].splitlines()
 
 
+class StopBeforeInputTests(unittest.TestCase):
+    def setUp(self):
+        import ledger_access
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve() / 'ledger'
+        self.env = dict(HOME=tmp.name, USERPROFILE=tmp.name,
+                        GHOST_ALICE_GHOST_ROOT=str(self.root.parent / 'runtime'),
+                        GHOST_ALICE_SESSION_INTENT_ROOT=str(self.root))
+        self.owner = dict(platform='codex', session_id='receiver')
+        self.ledger = ledger_access.load_ledger()
+
+    def deliver(self, turn, text):
+        import stop_notice
+        payload = dict(session_id='receiver', turn_id=turn, last_assistant_message=text)
+        return stop_notice.build_stop_notice('codex', payload, self.env)
+
+    def counts(self):
+        with self.ledger._read_connection(self.root) as db:
+            self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+            return tuple(db.execute('SELECT count(*) FROM ' + table).fetchone()[0]
+                         for table in ('sessions', 'core_input_texts', 'core_reply_texts', 'core_reply_links'))
+
+    def test_stop_does_not_initialize_a_new_store(self):
+        message = self.deliver('first', 'No active store.')
+        self.assertNotIn('reply_key', message)
+        self.assertNotIn('reply_error', message)
+        self.assertFalse(self.ledger.storage_is_initialized(self.root))
+
+    def test_two_stops_before_intake_keep_both_replies_unbound(self):
+        with self.ledger.storage_transaction(self.root):
+            pass
+        text = '  같은 답변.\n'
+        keys = []
+        for index, turn in enumerate(('first', 'second'), 1):
+            message = self.deliver(turn, text)
+            self.assertNotIn('reply_error', message)
+            keys.append(message['reply_key'])
+            self.assertEqual(self.counts(), (1, 0, index, 0))
+        self.assertNotEqual(*keys)
+        self.assertEqual(self.ledger.read_session_events(root=self.root, **self.owner), [])
+        state = self.ledger.read_session_state(root=self.root, **self.owner)
+        self.assertEqual(state['ledger_revision'], 0)
+        self.assertFalse(state['latest_input_event_id'])
+        self.assertFalse(state['answered_input_event_id'])
+        with self.ledger._read_connection(self.root) as db:
+            for key in keys:
+                reply = self.ledger.read_reply_text(db, 'codex', 'receiver', key)
+                self.assertEqual(reply['text'], text)
+                self.assertFalse(reply['input_event_id'])
+
+    def test_later_direct_input_can_bind_only_its_own_reply(self):
+        with self.ledger.storage_transaction(self.root):
+            pass
+        first = self.deliver('delegated', 'Earlier answer.')
+        self.assertNotIn('reply_error', first)
+        coords = dict(root=self.root, **self.owner)
+        self.ledger.record_turn(**coords, raw_input='Direct question', recording_path='hook', link_key='direct')
+        state = self.ledger.read_session_state(**coords)
+        event = state['latest_input_event_id']
+        self.ledger.record_turn(**coords, intent_delta={'routing_summary': 'Answer the direct question'},
+                                expected_input_event_id=event, expected_revision=state['ledger_revision'])
+        direct = self.deliver('direct', 'Direct answer.')
+        self.assertEqual(self.counts(), (1, 1, 2, 1))
+        self.assertEqual(self.ledger.replies_for_input(**coords, input_event_id=event), [direct['reply_key']])
+        with self.ledger._read_connection(self.root) as db:
+            earlier = self.ledger.read_reply_text(db, 'codex', 'receiver', first['reply_key'])
+            self.assertEqual(earlier['text'], 'Earlier answer.')
+            self.assertFalse(earlier['input_event_id'])
+
+    def test_unreadable_session_state_cannot_block_an_unbound_reply(self):
+        with self.ledger.storage_transaction(self.root) as db:
+            state = self.ledger.default_state(**self.owner)
+            # The stored revision and the JSON revision disagree.
+            raw = json.dumps(state)
+            db.execute("INSERT INTO sessions VALUES (?,?,?,?,?)", ('codex', 'receiver', 1, '', raw))
+        message = self.deliver('unbound', 'Keep this answer.')
+        self.assertNotIn('reply_error', message)
+        self.assertEqual(message['context_status'], 'unavailable')
+        self.assertEqual(self.counts(), (1, 0, 1, 0))
+        with self.ledger._read_connection(self.root) as db:
+            self.assertEqual(db.execute('SELECT revision, state_json FROM sessions').fetchone(), (1, raw))
+            reply = self.ledger.read_reply_text(db, 'codex', 'receiver', message['reply_key'])
+            self.assertEqual(reply['text'], 'Keep this answer.')
+            self.assertFalse(reply['input_event_id'])
+
+    def test_failed_reply_insert_rolls_back_first_session(self):
+        with self.ledger.storage_transaction(self.root) as db:
+            db.execute("""CREATE TRIGGER fail_reply BEFORE INSERT ON core_reply_texts
+                          BEGIN SELECT RAISE(ABORT, 'test write failure'); END""")
+        failed = self.deliver('first', 'Failed delivery.')
+        self.assertEqual(failed['reply_error'], 'test write failure')
+        self.assertNotIn('reply_key', failed)
+        self.assertEqual(self.counts(), (0, 0, 0, 0))
+
+    def test_first_stop_cannot_shadow_unimported_session_files(self):
+        with self.ledger.storage_transaction(self.root):
+            pass
+        paths = self.ledger.session_paths(self.root, **self.owner)
+        paths['dir'].mkdir(parents=True)
+        for name in ('state', 'events'):
+            with self.subTest(name=name):
+                paths[name].write_text('{}', encoding='utf-8')
+                failed = self.deliver('first', 'Pending migration.')
+                self.assertIn('reply_error', failed)
+                self.assertNotIn('reply_key', failed)
+                self.assertEqual(self.counts(), (0, 0, 0, 0))
+                self.assertEqual(paths[name].read_text(encoding='utf-8'), '{}')
+                paths[name].unlink()
+
+
 class StopNoticeMessageTests(StopNoticeCase):
     def test_selection_read_error_does_not_discard_or_overstate_the_recorded_input(self):
         import ledger_access
