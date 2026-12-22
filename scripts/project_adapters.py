@@ -26,6 +26,7 @@ MANIFEST = f"{PRIVATE}/manifest.json"
 COMMON = f"{PRIVATE}/common-governance.md"
 OBSERVER = f"{PRIVATE}/observe.py"
 INTENT = f"{PRIVATE}/intent.py"
+ASIDE_SYNC = f"{PRIVATE}/aside_sync.py"
 HOOKS = ".agents/hooks.json"
 SAMPLES = f"{PRIVATE}/observations"
 BEGIN = b"<!-- Ghost-ALICE project adapters begin -->"
@@ -37,7 +38,7 @@ def digest(data: bytes) -> str:
 
 
 def payload() -> dict[str, Path]:
-    """Use Core's leaf names and ship only tracked runtime assets from this checkout."""
+    """Use Core's leaf names and ship tracked skills plus the named adapter runtime files."""
     targets = selection.iter_install_targets(list(selection.ALL_SKILLS))
     roots = {t.path.relative_to(ROOT).as_posix(): t.name for t in targets}
     roots["_shared"] = "_shared"
@@ -48,6 +49,9 @@ def payload() -> dict[str, Path]:
         COMMON: ROOT / "platforms/common-governance.md",
         OBSERVER: ROOT / "platforms/antigravity/observe.py",
         INTENT: ROOT / "platforms/antigravity/intent.py",
+        ASIDE_SYNC: ROOT / "platforms/aside/sync.py",
+        ".agents/skills/_shared/reply_traces.py": ROOT / "_shared/reply_traces.py",
+        ".agents/skills/_shared/codex_delegation.py": ROOT / "_shared/codex_delegation.py",
     }
     for name in output.decode("utf-8").split("\0"):
         if not name:
@@ -220,7 +224,8 @@ def run(project: Path, action: str, requested: set[str], observe: bool | None, i
 
     files = {}
     for name, source in sources.items():
-        keep = bool(hosts) and (name != OBSERVER or observing) and (name != INTENT or recording)
+        keep = (bool(hosts) and (name != OBSERVER or observing) and (name != INTENT or recording)
+                and (name != ASIDE_SYNC or "aside" in selected))
         if name not in old["files"] and (not keep or action == "uninstall"):
             continue
         before = read(name)
@@ -260,6 +265,8 @@ def run(project: Path, action: str, requested: set[str], observe: bool | None, i
         apply(project, changes, new_dirs)
         cleanup(project, owned - needed)
     print("Project adapters:", ", ".join(hosts) or "none")
+    if "aside" in hosts:
+        print("Aside completed turns: opt-in via", ASIDE_SYNC)
     if "antigravity" in hosts:
         print("Antigravity observation:", "configured" if observing else "off")
         print("Antigravity user input recording:", "configured" if recording else "off")

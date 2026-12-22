@@ -30,7 +30,7 @@ When the installer lists apps, type `y` and press Enter to request a normal exit
 
 [If installation stops](./docs/getting-started/installation.md#if-installation-stops) · [Installation guide](./docs/getting-started/installation.md)
 
-For Aside or Antigravity, see [project adapters](./docs/reference/project-adapters.md). The separate source command installs instructions and skills in one project. Antigravity can also observe events and record verified user inputs. Enable each option separately.
+For Aside or Antigravity, see [project adapters](./docs/reference/project-adapters.md). The source command installs instructions and skills in one project. Aside can sync completed text turns from a selected task. Antigravity can observe events and record verified user inputs. Enable each option separately.
 
 ## Published release 0.7.2
 

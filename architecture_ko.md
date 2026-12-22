@@ -184,7 +184,7 @@ Core는 모델이 지정한 입력에서 시작합니다. 입력 기록과 Stop 
 
 처리기는 Stop 호출마다 별도의 `observation_id`를 부여합니다. 기록 함수는 해당 호스트와 세션의 `core_reply_texts`에 전달받은 원문을 보관합니다. 같은 호스트 최종 이벤트가 동일한 근거와 함께 다시 도착하면 기존 키를 반환합니다. 식별 근거가 없으면 답변 문구가 같아도 별도 키를 부여할 수 있습니다. 확인된 입력을 `core_reply_links`에 연결하고 작업 선택도 확인했으면 당시 등록 순번을 함께 기록합니다. 저장에 실패해도 대조 결과와 턴 종료에는 영향이 없습니다.
 
-Codex 어댑터는 수신 대화 기록, 턴을 시작한 경로, 해당 도구의 결과와 최종 메시지를 Stop에 전달된 내용과 대조합니다. Core는 위임 원문을 `core_delegations`에, 호스트의 관측 근거를 `core_reply_origins`에 보존합니다. [조회 명령](session-intent-analyzer/references/ledger-schema.md#reply-traces)으로 발신 턴·요청·답변과 명시적 답변 대상을 구별해서 볼 수 있습니다. 위임에 사람의 승인 권한을 부여하지 않습니다.
+Codex 어댑터는 수신 대화 기록, 턴을 시작한 경로, 해당 도구의 결과와 최종 메시지를 Stop에 전달된 내용과 대조합니다. Core는 위임 원문을 `core_delegations`에, 호스트의 관측 근거를 `core_reply_origins`에 보존합니다. [조회 명령](session-intent-analyzer/references/ledger-schema.md#reply-traces)으로 발신 턴·요청·답변과 명시적 답변 대상을 구별해서 볼 수 있습니다. 위임에 사람의 승인 권한을 부여하지 않습니다. [Aside 어댑터](docs/ko/reference/project-adapters.md)는 선택한 작업에서 완료된 텍스트 요청과 답변을 기록할 수 있습니다.
 
 결과에는 확인한 입력(`input_event_id`), 작업 등록 순번(`registration_sequence`), 원문 지문(`body_digest`), 보관한 답변의 키(`reply_key`)를 담습니다. Stop은 기존 조회 코드와의 호환을 위해 `response_reference`와 `claims`를 `null`로 둡니다. [검토 모델](#근거와-네이티브-표시)은 `reply_key`로 해당 답변에 대한 판정을 확인합니다.
 

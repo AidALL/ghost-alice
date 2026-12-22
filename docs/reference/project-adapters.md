@@ -16,7 +16,20 @@ The installer adds a managed block for the selected hosts to the project’s `AG
 - In an [Aside Project](https://docs.aside.com/help/how-aside-works), open the project folder. In a new task, ask for the common contract path and the first heading in `task-router`. Compare the answer with the files. The instructions direct Aside to read `.agents/skills/<name>/SKILL.md` when discovery misses a skill. Coverage is limited to that project.
 - In [Antigravity](https://antigravity.google/docs/customization-discovery/), open the same folder as the workspace root and try a new conversation. Restricted Mode may block workspace hooks. The installer leaves trust settings unchanged.
 
-`doctor` compares the installed files with the source and lists any event samples on disk. Verify the app separately in a fresh conversation. Aside installs project instructions and skills only. Neither project adapter captures replies.
+`doctor` compares the installed files with the source and lists any event samples on disk. Verify the app separately in a fresh conversation.
+
+## Aside completed turns
+
+From the installed project folder, list eligible tasks for the local profile number under `~/.aside/u/`. Replace `0` with that number and `TASK_ID` with the exact ID from the list. The second command copies the selected task’s completed text requests and replies into the configured Core ledger. Add `--watch` to check every five seconds until Ctrl+C. Installation alone starts no recording.
+
+~~~sh
+python -B .agents/ghost-alice/aside_sync.py --profile 0 --list
+python -B .agents/ghost-alice/aside_sync.py --profile 0 --session-id TASK_ID
+~~~
+
+The reader opens the local Aside `state.db` in read-only mode. It checks the project folder and task working directory. It accepts unbranched user tasks from the Tasks page with one user message and one final text response per turn. It excludes private, temporary and detached tasks. Aborted, resumed, steered, incomplete or unsupported turns count toward `skipped`. Schema changes may require an adapter update. Replaying a turn keeps its original keys. A conflicting ID rolls back the batch.
+
+The user role describes how Aside received the prompt. It cannot distinguish a person from another app pasting text. The recorded pair has status `host-turn` and grants no human approval. To inspect it, run `.agents/skills/_shared/completion_assessment.py trace-replies` with `GHOST_ALICE_PLATFORM=aside`, the exact task ID in `GHOST_ALICE_SESSION_ID` and the absolute ledger folder in `GHOST_ALICE_SESSION_INTENT_ROOT`. Removing the project adapter keeps the ledger.
 
 ## Antigravity input recording
 

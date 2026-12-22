@@ -2983,6 +2983,36 @@ def record_reply_text(*, root, platform, session_id, observation_id, body_digest
     return key
 
 
+def record_host_turn(*, root, platform, session_id, turn_id, trigger, prompt, response_id, text, transaction):
+    """Store one completed host pair without inventing an intent or a model-declared answer target."""
+    validate_identity(platform, session_id)
+    if not all(isinstance(s, str) and s.strip() for s in (turn_id, trigger, prompt, response_id, text)):
+        raise ValueError('Incomplete native turn')
+    owner = dict(platform=platform, session_id=session_id)
+    with _transaction(root, transaction) as db:
+        saved = db.execute("""SELECT reply_event_id,origin_json,reply_key FROM core_reply_origins
+            WHERE platform=? AND session_id=? AND (reply_event_id=? OR json_extract(origin_json,'$.turn_id')=?)""",
+            (platform, session_id, response_id, turn_id)).fetchall()
+        if saved:
+            final, raw, address = saved[0]
+            old = json.loads(raw)
+            if (len(saved) == 1 and final == response_id and old.get('turn_id') == turn_id
+                    and old.get('trigger') == trigger and old.get('prompt_digest') == text_digest(prompt)
+                    and read_reply_text(db, platform, session_id, address)['text'] == text):
+                return False
+            raise ValueError('Conflicting native turn or response ID')
+        observation = build_input_observation(**owner, raw_input=prompt)
+        record_turn(root=root, **owner, transaction=db, raw_input=prompt, recording_path='host-turn',
+                    observation=observation, link_key=turn_id)
+        origin = dict(kind='direct', status='host-turn', trigger=trigger, turn_id=turn_id, requests=[],
+                      reply_event_id=response_id, observed_input_id=observation['input_event_id'],
+                      prompt_digest=observation['input_digest'])
+        record_reply_text(root=root, **owner, transaction=db, observation_id=uuid.uuid4().hex,
+                          body_digest=text_digest(text), text=text, input_event_id=None,
+                          registration_sequence=None, intent_at_delivery=None, origin=origin)
+        return True
+
+
 def reply_traces(*, root, platform, session_id, reply_key=None, include_parent=False):
     """Read archival evidence separately from the model's explicitly named answer targets."""
     validate_identity(platform, session_id)

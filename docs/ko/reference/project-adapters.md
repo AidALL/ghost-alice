@@ -16,7 +16,20 @@ python -B scripts/project_adapters.py doctor aside antigravity --project "path/t
 - [Aside 프로젝트](https://docs.aside.com/help/how-aside-works)에서 프로젝트 폴더를 열고 새 작업에 공통 계약의 경로와 `task-router`의 첫 제목을 물어 원본과 대조하세요. 자동으로 나타나지 않는 스킬은 지침에 따라 `.agents/skills/<name>/SKILL.md`에서 직접 읽습니다. 적용 범위는 해당 프로젝트입니다.
 - [Antigravity](https://antigravity.google/docs/customization-discovery/)에서는 같은 폴더를 작업공간 루트로 열고 새 대화에서 확인하세요. 제한 모드에서는 프로젝트 훅이 차단될 수 있습니다. 설치기는 신뢰 설정을 바꾸지 않습니다.
 
-`doctor`는 설치 파일과 소스를 비교하고 관찰 파일이 있으면 이벤트 이름을 표시합니다. 새 대화에서 앱의 실제 동작을 별도로 확인하세요. Aside에는 프로젝트 지침과 스킬만 설치합니다. 두 프로젝트 어댑터 모두 답변을 수집하지 않습니다.
+`doctor`는 설치 파일과 소스를 비교하고 관찰 파일이 있으면 이벤트 이름을 표시합니다. 새 대화에서 앱의 실제 동작을 별도로 확인하세요.
+
+## Aside에서 완료된 턴 가져오기
+
+어댑터를 설치한 프로젝트 폴더에서 실행하세요. `0`은 `~/.aside/u/` 아래의 로컬 프로필 번호로, `TASK_ID`는 첫 명령이 표시한 작업 ID로 바꾸세요. 두 번째 명령은 선택한 작업에서 완료된 텍스트 요청과 답변을 설정된 Core 원장에 저장합니다. `--watch`를 추가하면 Ctrl+C를 누를 때까지 5초마다 확인합니다. 설치만 하면 기록은 시작되지 않습니다.
+
+~~~sh
+python -B .agents/ghost-alice/aside_sync.py --profile 0 --list
+python -B .agents/ghost-alice/aside_sync.py --profile 0 --session-id TASK_ID
+~~~
+
+어댑터는 Aside의 로컬 `state.db`를 읽기 전용으로 열어 프로젝트 폴더와 작업 디렉터리를 대조합니다. 작업 페이지에서 시작한 분기 없는 사용자 작업 중 턴마다 사용자 메시지 하나와 최종 텍스트 답변 하나가 있는 경우를 지원합니다. 비공개·임시 작업과 프로젝트에서 분리한 작업은 제외합니다. 중단·재개·추가 지시·미완료 또는 지원하지 않는 형식의 턴은 `skipped`에 집계합니다. 앱의 저장 형식이 바뀌면 어댑터도 수정해야 할 수 있습니다. 재실행해도 기존 키를 유지하고 ID가 충돌하면 이번 저장 전체를 취소합니다.
+
+사용자 역할은 Aside의 입력 경로를 뜻합니다. 다른 앱이 붙여 넣은 문구와 사람이 쓴 문구를 구별할 수 없습니다. 이 관계는 `host-turn`으로 표시하며 사람의 승인 권한을 부여하지 않습니다. 조회할 때는 `GHOST_ALICE_PLATFORM=aside`, `GHOST_ALICE_SESSION_ID`에 정확한 작업 ID, `GHOST_ALICE_SESSION_INTENT_ROOT`에 원장 폴더의 절대 경로를 설정한 뒤 `.agents/skills/_shared/completion_assessment.py trace-replies`를 실행하세요. 프로젝트 어댑터를 삭제해도 원장은 남습니다.
 
 ## Antigravity 입력 기록
 
