@@ -30,7 +30,7 @@ if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/gho
 
 [설치가 멈췄을 때](./docs/ko/getting-started/installation.md#설치가-멈췄을-때) · [운영체제별 설치 안내](./docs/ko/getting-started/installation.md)
 
-Aside와 Antigravity는 [프로젝트 어댑터 안내](./docs/ko/reference/project-adapters.md)를 참고하세요. 소스에서 별도 명령을 실행하면 지정한 프로젝트에 지침과 스킬을 설치합니다. Aside에서는 선택한 작업의 완료된 텍스트 요청과 응답을 동기화할 수 있습니다. Antigravity에서는 이벤트 관찰과 검증된 사용자 입력 기록을 각각 켤 수 있습니다.
+Aside와 Antigravity는 [프로젝트 어댑터 안내](./docs/ko/reference/project-adapters.md)를 참고하세요. 소스에서 별도 명령을 실행하면 지정한 프로젝트에 지침과 스킬을 설치합니다. Aside에서는 선택한 작업이나 프로젝트의 새 작업에서 입력과 응답을 동기화할 수 있습니다. Antigravity에서는 이벤트 관찰과 검증된 사용자 입력·최종 답변 기록을 각각 켤 수 있습니다.
 
 ## 공개 릴리스 0.7.2
 

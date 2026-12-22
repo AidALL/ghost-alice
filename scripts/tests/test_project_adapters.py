@@ -46,11 +46,10 @@ class ProjectAdapters(unittest.TestCase):
         self.run_cli("install", "antigravity", "--intent")
         self.run_cli("doctor", "antigravity", "aside")
         handlers = json.loads(self.hooks.read_bytes())["ghost-alice"]
-        for name in ("SessionStart", "PreInvocation"):
+        for name in ("SessionStart", "PreInvocation", "Stop"):
             self.assertTrue(any("intent.py" in h["command"] for h in handlers[name]))
-        self.assertNotIn("intent.py", str(handlers["Stop"]))
         self.run_cli("install", "antigravity", "--no-observe")
-        self.assertEqual(set(json.loads(self.hooks.read_bytes())["ghost-alice"]), {"SessionStart", "PreInvocation"})
+        self.assertEqual(set(json.loads(self.hooks.read_bytes())["ghost-alice"]), {"SessionStart", "PreInvocation", "Stop"})
         self.assertFalse((self.private / "observe.py").exists())
         self.run_cli("install", "antigravity", "--no-intent", "--observe")
         self.assertEqual(self.hooks.read_bytes(), passive)

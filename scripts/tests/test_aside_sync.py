@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -55,13 +56,14 @@ class AsideSync(unittest.TestCase):
         self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
         return result.stdout if ok else result.stderr
 
-    def turn(self, turn, reply, *, session='test-id', question=QUESTION, parts=(ANSWER,)):
+    def turn(self, turn, reply, *, session='test-id', question=QUESTION, parts=(ANSWER,), commit=True):
         prompt = [dict(role='system-message', content='never store this'), dict(role='user', content=question)]
         final = [dict(role='assistant', responseId=reply, stopReason='stop',
                       content=[dict(type='text', text=text) for text in parts])]
         self.db.execute("""INSERT INTO session_turns VALUES(NULL,?,?,?,?,42,NULL,0,'[]')""",
                         (session, turn, json.dumps(prompt), json.dumps(final)))
-        self.db.commit()
+        if commit:
+            self.db.commit()
 
     def sync(self, profile='0', session='test-id', **options):
         return self.cli(self.script, '--profile', profile, '--session-id', session, **options)
@@ -69,6 +71,176 @@ class AsideSync(unittest.TestCase):
     def traces(self, session='test-id'):
         self.env.update(GHOST_ALICE_PLATFORM='aside', GHOST_ALICE_SESSION_ID=session)
         return json.loads(self.cli(self.project / '.agents/skills/_shared/completion_assessment.py', 'trace-replies'))
+
+    def open_turn(self, session, turn='pending'):
+        prompt = [dict(role='system-message', content='never store this'), dict(role='user', content=QUESTION)]
+        self.db.execute("""INSERT INTO session_turns VALUES(NULL,?,?,?,NULL,NULL,NULL,0,'[]')""",
+                        (session, turn, json.dumps(prompt)))
+        self.db.commit()
+
+    def receipt(self, session='test-id', **options):
+        return self.cli(self.script, '--profile', '0', '--session-id', session, '--receipt', **options)
+
+    def finish_turn(self):
+        self.db.execute("""UPDATE session_turns SET finished_at=50,final_assistant_message=
+            (SELECT json_set(final_assistant_message,'$[0].responseId','final') FROM session_turns WHERE id=1)
+            WHERE turn_id='pending'""")
+        self.db.commit()
+
+    def register_route(self, receipt):
+        skills = self.project / '.agents/skills'
+        owner = dict(platform=receipt['platform'], session_id=receipt['session_id'])
+        args = ('--root', receipt['ledger_root'], '--platform', owner['platform'], '--session-id', owner['session_id'],
+                '--expected-input-event-id', receipt['input_event_id'])
+        ledger = skills / 'session-intent-analyzer/scripts/session_intent_ledger.py'
+        snapshot = json.loads(self.cli(ledger, *args, '--snapshot'))
+        unit = dict(work_unit_id='answer', contract_revision=1)
+        delta = dict(current_goal='Answer the pending question',
+                     acceptance_criteria=[dict(unit, id='AC1', source='user-said', summary='Answer this question')])
+        updated = json.loads(self.cli(ledger, *args, '--expected-revision', str(snapshot['ledger_revision']),
+                                      '--delta-json', json.dumps(delta)))
+        candidate = dict(schema_version='response-route.v2',
+                         declared_remaining_work=dict(schema_version='declared-remaining-work.v1',
+                                                      control='active', items=[]),
+                         routing_surface=dict(response_mode='normal', boundary_contract='required',
+                                              reason='Use the exact open input'),
+                         work_units=[dict(unit, kind='execution', selectable=True, owner=owner)],
+                         selected_work_unit_ids=['answer'], selected_criteria=[dict(unit, criterion_id='AC1')])
+        return json.loads(self.cli(skills / '_shared/response_route.py', *args, '--boundary-ref', 'boundary-1',
+                                   '--expected-revision', str(updated['ledger_revision']),
+                                   '--candidate-json', json.dumps(candidate)))
+
+    def test_local_selection_requires_exact_open_input_and_is_atomic(self):
+        self.open_turn('test-id')
+        with subprocess.Popen([sys.executable, '-B', str(self.script), '--profile', '0', '--session-id',
+                               'test-id', '--watch', '--watch-seconds', '6', '--exchange'],
+                              cwd=self.home, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, encoding='utf-8') as proc:
+            line = proc.stdout.readline()
+            self.assertIn('exchange', line)
+            folder = self.project / json.loads(line)['exchange']
+            for _ in range(80):
+                if (folder / 'receipt.json').exists():
+                    break
+                time.sleep(0.05)
+            receipt = json.loads((folder / 'receipt.json').read_bytes())
+            self.assertEqual(receipt['session_id'], 'test-id')
+            self.assertNotIn('text', receipt)
+            choice = dict(input_event_id='wrong', current_goal='Confirm the receipt',
+                          work_unit_id='live', criterion='Read the receipt',
+                          boundary_ref='test-1', reason='Check this particular input')
+            proposal = folder / 'selection.json'
+            proposal.write_text(json.dumps(choice), encoding='utf8')
+            time.sleep(0.8)
+            self.assertFalse((folder / 'result.json').exists())
+            choice.update(input_event_id=receipt['input_event_id'])
+            proposal.write_text(json.dumps(choice), encoding='utf8')
+            for _ in range(60):
+                if (folder / 'result.json').exists():
+                    break
+                time.sleep(0.05)
+            result = json.loads((folder / 'result.json').read_bytes())
+            self.assertEqual(result['status'], 'ready')
+            self.finish_turn()
+            self.assertEqual(proc.wait(timeout=10), 0, proc.stdout.read())
+        trace = self.traces()[-1]
+        self.assertEqual(trace['status'], 'explicit')
+        self.assertEqual(trace['input_event_id'], receipt['input_event_id'])
+        self.assertEqual(trace['registration_sequence'], result['registration_sequence'])
+
+    def test_receipt_stages_only_the_exact_open_input_then_preserves_its_identity(self):
+        self.open_turn('test-id')
+        before = self.path.read_bytes()
+        receipt = json.loads(self.receipt())
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(receipt, json.loads(self.receipt()))
+        self.assertEqual((receipt['platform'], receipt['session_id'], receipt['turn_id']),
+                         ('aside', 'test-id', 'pending'))
+        self.assertEqual(Path(receipt['ledger_root']), self.ledger)
+        self.assertNotIn(QUESTION, str(receipt))
+        self.assertEqual(self.traces(), [])
+        with closing(sqlite3.connect(self.ledger / 'ghost-state.sqlite3')) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM core_input_texts').fetchone()[0], 1)
+        route = self.register_route(receipt)
+        self.finish_turn()
+        self.assertIn('open', self.receipt(ok=False))
+        self.assertEqual(json.loads(self.sync())['recorded'], 3)
+        earlier, second, trace = self.traces()
+        self.assertIsNone(earlier['registration_sequence'])
+        self.assertIsNone(second['registration_sequence'])
+        self.assertEqual(trace['turn_id'], 'pending')
+        self.assertEqual(trace['input_event_id'], receipt['input_event_id'])
+        self.assertEqual(trace['registration_sequence'], route['registration_sequence'])
+        self.assertEqual(trace['intent_at_delivery']['current_goal'], 'Answer the pending question')
+        self.assertEqual(trace['request']['input_event_id'], receipt['input_event_id'])
+        self.assertEqual((trace['request']['text'], trace['text']), (QUESTION, ANSWER))
+
+    def test_receipt_does_not_guess_or_stage_ambiguous_and_invalid_open_turns(self):
+        self.assertIn('open', self.receipt(ok=False))
+        self.open_turn('test-id')
+        self.open_turn('test-id', 'second')
+        self.assertIn('open', self.receipt(ok=False))
+        self.db.execute("DELETE FROM session_turns WHERE turn_id='second'")
+        self.db.commit()
+        for column, value in (('aborted_at', 42), ('turn_id', None), ('turn_id', 'turn-1'),
+                              ('resume_attempts', 1), ('steering_messages', '[{}]'),
+                              ('user_message', 'invalid'), ('user_message', '[{"role":"user","content":""}]'),
+                              ('final_assistant_message', '[{}]')):
+            with self.subTest(column=column, value=value):
+                original, = self.db.execute(f"SELECT {column} FROM session_turns WHERE id=3").fetchone()
+                self.db.execute(f"UPDATE session_turns SET {column}=? WHERE id=3", (value,))
+                self.db.commit()
+                self.assertIn('open', self.receipt(ok=False))
+                self.db.execute(f"UPDATE session_turns SET {column}=? WHERE id=3", (original,))
+                self.db.commit()
+        self.assertIn('No unique supported task', self.receipt(session='elsewhere', ok=False))
+        self.assertFalse(self.ledger.exists())
+
+    def test_project_watch_excludes_baseline_and_automatically_pairs_only_new_eligible_tasks(self):
+        self.db.execute('PRAGMA journal_mode=WAL')
+        self.db.execute("INSERT INTO projects VALUES('other',?)", (str(self.home / 'other'),))
+        self.db.execute("UPDATE sessions SET incognito=1 WHERE id='test-id'")
+        self.db.commit()
+        args = [sys.executable, '-B', str(self.script), '--profile', '0', '--watch-project', '--watch-seconds', '4']
+        with subprocess.Popen(args, cwd=self.home, env=self.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, encoding='utf-8') as process:
+            ready = process.stdout.readline()
+            self.assertTrue(ready, process.stderr.read() if not ready else '')
+            self.assertEqual(json.loads(ready)['watching'], 'project')
+            self.db.execute("UPDATE sessions SET incognito=0 WHERE id='test-id'")
+            self.turn('old-new', 'old-reply', commit=False)
+            for session, project, private in [('private', 'project', 1), ('different', 'other', 0),
+                                              ('new', 'project', 0), ('foreign-cwd', 'project', 0),
+                                              ('conflict', 'project', 0)]:
+                self.db.execute("""INSERT INTO sessions SELECT ?,?,cwd,trigger,NULL,NULL,0,?,0
+                                FROM sessions WHERE id='test-id'""", (session, project, private))
+                if session == 'foreign-cwd':
+                    self.db.execute("UPDATE sessions SET cwd='elsewhere' WHERE id='foreign-cwd'")
+                self.turn('done', 'done-reply', session=session, commit=False)
+            self.turn('colliding', 'done-reply', session='conflict', commit=False)
+            self.open_turn('new')
+            event = json.loads(process.stdout.readline())
+            self.assertEqual((event['session_id'], event['recorded']), ('new', 1))
+            with closing(sqlite3.connect(self.ledger / 'ghost-state.sqlite3')) as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM core_input_texts').fetchone()[0], 2)
+            receipt = json.loads(self.receipt(session='new'))
+            self.finish_turn()
+            output, errors = process.communicate(timeout=8)
+            self.assertEqual(process.returncode, 0, errors)
+            self.assertIn('Conflicting native turn', errors)
+            self.assertNotIn('never store this', ready + output + errors)
+        rows = self.traces('new')
+        self.assertEqual([t['turn_id'] for t in rows], ['done', 'pending'])
+        self.assertEqual(rows[1]['request']['input_event_id'], receipt['input_event_id'])
+        for session in ('test-id', 'different', 'private', 'foreign-cwd', 'conflict'):
+            self.assertEqual(self.traces(session), [])
+
+    def test_receipt_and_watch_options_require_explicit_bounded_selection(self):
+        for args in (('--list', '--receipt'), ('--watch-project', '--receipt'), ('--session-id', 'test-id', '--watch',
+                     '--receipt'), ('--list', '--watch-seconds', '1'), ('--watch-project', '--watch'),
+                     ('--watch-project', '--watch-seconds', '0'), ('--watch-project', '--watch-seconds', 'nan')):
+            self.cli(self.script, '--profile', '0', *args, ok=False)
+        self.assertFalse(self.ledger.exists())
 
     def test_same_contents_different_turns_are_preserved_and_replays_are_inert(self):
         before = self.path.read_bytes()
@@ -178,7 +350,8 @@ class AsideSync(unittest.TestCase):
                        json.dumps([dict(final, stopReason='length')]), json.dumps([dict(final, responseId='')]),
                        json.dumps([dict(final, content=[part, dict(type='tool')])]),
                        json.dumps([dict(final, content=[dict(part, truncated=True)])])]
-        cases = [('finished_at', None), ('aborted_at', 1), ('resume_attempts', 1),
+        cases = [('finished_at', None), ('finished_at', 'invalid'), ('finished_at', -1),
+                 ('aborted_at', 1), ('resume_attempts', 1),
                  ('steering_messages', '[{}]'), ('steering_messages', 'null')]
         cases.extend(('user_message', value) for value in bad_inputs)
         cases.extend(('final_assistant_message', value) for value in bad_replies)

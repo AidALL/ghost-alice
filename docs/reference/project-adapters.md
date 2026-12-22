@@ -18,22 +18,32 @@ The installer adds a managed block for the selected hosts to the project’s `AG
 
 `doctor` compares the installed files with the source and lists any event samples on disk. Verify the app separately in a fresh conversation.
 
-## Aside completed turns
+## Aside inputs and replies
 
-From the installed project folder, list eligible tasks for the local profile number under `~/.aside/u/`. Replace `0` with that number and `TASK_ID` with the exact ID from the list. The second command copies the selected task’s completed text requests and replies into the configured Core ledger. Add `--watch` to check every five seconds until Ctrl+C. Installation alone starts no recording.
+From the installed project folder, list eligible tasks for the local profile number under `~/.aside/u/`. Replace `0` with that number and `TASK_ID` with the exact ID from the list. The second command copies the selected task’s completed text requests and replies into the configured Core ledger. Add `--watch` to follow one task until Ctrl+C. Installation alone starts no recording.
 
 ~~~sh
 python -B .agents/ghost-alice/aside_sync.py --profile 0 --list
 python -B .agents/ghost-alice/aside_sync.py --profile 0 --session-id TASK_ID
 ~~~
 
+The first command below follows new eligible project tasks for ten minutes. It checks the local database every half second and excludes tasks present at startup. Reusing a deleted database row number can cause a new task to be missed. The second command returns a receipt only for one unambiguous open input of the named task. The watcher records that input before the final text arrives when the host exposes it. An aborted input can remain without a reply.
+
+~~~sh
+python -B .agents/ghost-alice/aside_sync.py --profile 0 --watch-project --watch-seconds 600
+python -B .agents/ghost-alice/aside_sync.py --profile 0 --session-id TASK_ID --receipt
+python -B .agents/ghost-alice/aside_sync.py --profile 0 --session-id TASK_ID --watch --watch-seconds 180 --exchange
+~~~
+
+The third command is an optional file exchange for a trusted project where the model has file tools. Give the selected task its exact ID and the fresh directory printed by the process. The model reads `receipt.json`, checks the ID and supplies six strings in `selection.json` as specified in the project instructions. This selects one normal execution unit with one user criterion, a boundary contract, and no remaining items. Core checks the input ID and revision and registers the interpretation and route together. The model checks `result.json` for the same ID and `ready`. A project writer could supply that selection. Use only with trusted writers and keep the directory private. Files remain in the project. The exchange ends on turn closure or timeout.
+
 The reader opens the local Aside `state.db` in read-only mode. It checks the project folder and task working directory. It accepts unbranched user tasks from the Tasks page with one user message and one final text response per turn. It excludes private, temporary and detached tasks. Aborted, resumed, steered, incomplete or unsupported turns count toward `skipped`. Schema changes may require an adapter update. Replaying a turn keeps its original keys. A conflicting ID rolls back the batch.
 
 Invalid UTF-8 or duplicate JSON keys cause the reader to skip the affected turn. Core keeps the original task ID and stores the local profile number as `source_profile`. If a previous import of that task ID has a different or unknown profile, the reader stops before appending any turns. Use separate ledger folders for colliding task IDs.
 
-The user role describes how Aside received the prompt. It cannot distinguish a person from another app pasting text. The recorded pair has status `host-turn` and grants no human approval. To inspect it, run `.agents/skills/_shared/completion_assessment.py trace-replies` with `GHOST_ALICE_PLATFORM=aside`, the exact task ID in `GHOST_ALICE_SESSION_ID` and the absolute ledger folder in `GHOST_ALICE_SESSION_INTENT_ROOT`. Removing the project adapter keeps the ledger.
+The user role describes how Aside received the prompt. It cannot distinguish a person from another app pasting text. An observed pair has status `host-turn`. A matching model declaration yields `explicit`. Neither grants human approval. To inspect it, run `.agents/skills/_shared/completion_assessment.py trace-replies` with `GHOST_ALICE_PLATFORM=aside`, the exact task ID in `GHOST_ALICE_SESSION_ID` and the absolute ledger folder in `GHOST_ALICE_SESSION_INTENT_ROOT`. Removing the project adapter keeps the ledger.
 
-## Antigravity input recording
+## Antigravity inputs and replies
 
 Recording starts off. The first command enables it and the second disables it. Omit the flag to retain the existing setting. This option is independent of event observation.
 
@@ -43,6 +53,8 @@ python -B scripts/project_adapters.py install antigravity --no-intent --project 
 ~~~
 
 The [Antigravity hooks](https://antigravity.google/docs/hooks/) send the session ID and workspace to the project adapter. At session start, the adapter asks Core for the session receipt. Before a model call, it compares the prompt with the last completed explicit user step in the conversation's local transcript. Core stores the exact matching prompt in its configured intent ledger. Repeated calls for a single step create one input. Sending the same text in another step creates another input. Missing, truncated or mismatched evidence leaves the input unwritten. Check the receipt and the latest input in the ledger before recording an interpretation. Disabling or removing the adapter preserves the ledger.
+
+At a normal idle Stop the adapter records the terminal model text. A later explicit input can recover an earlier terminal response from the transcript. This recovery cannot prove the earlier Stop reason. Intermediate tool calls, incomplete records and mismatched prompts supply no reply evidence.
 
 For each invocation the adapter reads only the file named by `transcriptPath` in the current conversation’s log directory. Both `transcript.jsonl` and `transcript_full.jsonl` are supported. If the named file is incomplete, the adapter never substitutes the other file. The full transcript can preserve long requests that the shorter log truncates.
 

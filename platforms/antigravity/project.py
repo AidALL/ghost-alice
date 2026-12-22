@@ -30,7 +30,7 @@ def configuration(observer: Path | None, intent: Path | None = None) -> dict | N
         for event in SUPPORTED_EVENTS:
             entries[event] = [{"matcher": "*", "hooks": [sample]}] if event.endswith("ToolUse") else [sample]
     if intent:
-        for event in ("SessionStart", "PreInvocation"):
+        for event in ("SessionStart", "PreInvocation", "Stop"):
             entries.setdefault(event, []).append(handler(intent))
     return entries or None
 

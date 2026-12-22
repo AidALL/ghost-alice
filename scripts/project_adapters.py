@@ -51,6 +51,7 @@ def payload() -> dict[str, Path]:
         INTENT: ROOT / "platforms/antigravity/intent.py",
         ASIDE_SYNC: ROOT / "platforms/aside/sync.py",
         ".agents/skills/_shared/reply_traces.py": ROOT / "_shared/reply_traces.py",
+        ".agents/skills/_shared/claude_reply.py": ROOT / "_shared/claude_reply.py",
         ".agents/skills/_shared/codex_delegation.py": ROOT / "_shared/codex_delegation.py",
     }
     for name in output.decode("utf-8").split("\0"):
@@ -266,10 +267,10 @@ def run(project: Path, action: str, requested: set[str], observe: bool | None, i
         cleanup(project, owned - needed)
     print("Project adapters:", ", ".join(hosts) or "none")
     if "aside" in hosts:
-        print("Aside completed turns: opt-in via", ASIDE_SYNC)
+        print("Aside input and reply recording: opt-in via", ASIDE_SYNC)
     if "antigravity" in hosts:
         print("Antigravity observation:", "configured" if observing else "off")
-        print("Antigravity user input recording:", "configured" if recording else "off")
+        print("Antigravity input and reply recording:", "configured" if recording else "off")
     if action == "doctor":
         if observing:
             print("Local samples:", ", ".join(samples) or "none")

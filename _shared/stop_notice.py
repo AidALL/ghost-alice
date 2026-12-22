@@ -70,6 +70,15 @@ def build_stop_notice(platform: str, hook_payload: Mapping[str, Any], env: Mappi
                 if platform == 'codex':
                     from codex_delegation import observe
                     origin = observe(source, hook_payload, session, turn, text)
+                elif platform == 'claude':
+                    import claude_reply
+                    evidence = claude_reply.origin(hook_payload, session, text, source=source)
+                    if evidence:
+                        address = ledger.record_direct_stop(root=root, **owner, text=text, evidence=evidence,
+                                                           observation_id=message['observation_id'])
+                        if address:
+                            message['reply_key'] = address
+                            return message
                 message['reply_key'] = ledger.record_reply_text(root=root, **owner,
                     observation_id=message['observation_id'], body_digest=message['body_digest'],
                     text=text, input_event_id=message['input_event_id'],

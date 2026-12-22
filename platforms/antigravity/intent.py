@@ -12,11 +12,33 @@ PLATFORM = "antigravity"
 APPS = ("antigravity", "antigravity-ide", "antigravity-cli")
 
 
-def current_step(path: Path, prompt: str) -> int | None:
-    """An invocation is not an input. Match only the most recent complete explicit step."""
+def _user_text(row: dict, expected: str | None = None) -> str | None:
+    """Preserve the exact user text, excluding the host's metadata."""
+    content = row.get("content")
+    if (row.get("source") != "USER_EXPLICIT" or row.get("status") != "DONE"
+            or row.get("truncated_fields") or not isinstance(content, str) or not content.strip()):
+        return None
+    if not content.startswith("<USER_REQUEST>"):
+        return content
+    if expected is None:
+        # Recover an earlier prompt only when its boundary is unambiguous.
+        if content.count("\n</USER_REQUEST>") != 1:
+            return None
+        expected = content.removeprefix("<USER_REQUEST>\n").partition("\n</USER_REQUEST>")[0]
+    wrapper = "<USER_REQUEST>\n" + expected + "\n</USER_REQUEST>"
+    if content == wrapper or content.startswith(wrapper + "\n<ADDITIONAL_METADATA>"):
+        return expected
+    return None
+
+
+def _transcript(path: Path, prompt: str, stopped: bool) -> tuple[int, list[tuple[int, str, int, str]]] | None:
+    """A new user step or Stop closes a turn. Only its terminal row can supply a reply."""
     from source_reference import io_path
 
     latest = None
+    candidate = None
+    completed = []
+    previous = -1
     with io_path(path).open("rb") as stream:
         for line in stream:
             if not line.endswith(b"\n"):
@@ -24,21 +46,25 @@ def current_step(path: Path, prompt: str) -> int | None:
             row = json.loads(line)
             if not isinstance(row, dict):
                 return None
+            step = row.get("step_index")
+            if type(step) is not int or step <= previous:
+                return None
+            previous = step
             if row.get("type") == "USER_INPUT":
+                if latest and candidate and _user_text(row) and (text := _user_text(latest)):
+                    completed.append((latest["step_index"], text, *candidate))
                 latest = row
-    if (not latest or latest.get("source") != "USER_EXPLICIT" or latest.get("status") != "DONE"
-            or latest.get("truncated_fields")):
+            candidate = None
+            body = row.get("content")
+            if (row.get("type") == "PLANNER_RESPONSE" and row.get("source") == "MODEL"
+                    and row.get("status") == "DONE" and not row.get("truncated_fields")
+                    and not row.get("tool_calls") and isinstance(body, str) and body.strip()):
+                candidate = (step, body)
+    if not latest or _user_text(latest, prompt) != prompt:
         return None
-    step, content = latest.get("step_index"), latest.get("content")
-    if type(step) is not int or step < 0 or not isinstance(content, str):
-        return None
-    # Compare the complete envelope without stripping user whitespace or copying host metadata.
-    wrapper = "<USER_REQUEST>\n" + prompt + "\n</USER_REQUEST>"
-    if content == prompt and not content.startswith("<USER_REQUEST>"):
-        return step
-    if content == wrapper or content.startswith(wrapper + "\n<ADDITIONAL_METADATA>"):
-        return step
-    return None
+    if stopped and candidate:
+        completed.append((latest["step_index"], prompt, *candidate))
+    return latest["step_index"], completed
 
 
 def receive(payload: dict, project: Path) -> str:
@@ -49,7 +75,12 @@ def receive(payload: dict, project: Path) -> str:
     event = payload.get("hookEventName")
     sid = payload.get("conversationId")
     workspaces = payload.get("workspacePaths")
-    if (event not in ("SessionStart", "PreInvocation") or not isinstance(sid, str)
+    stopped = event == "Stop"
+    if stopped and (payload.get("rootConversationId") != sid
+                    or payload.get("terminationReason") not in (None, "NO_TOOL_CALL")
+                    or payload.get("fullyIdle", True) is not True):
+        return ""
+    if (event not in ("SessionStart", "PreInvocation", "Stop") or not isinstance(sid, str)
             or payload.get("rootConversationId", sid) != sid or str(UUID(sid)) != sid
             or not isinstance(workspaces, list)
             or not any(isinstance(p, str) and Path(p).is_absolute() and Path(p).resolve() == project
@@ -76,20 +107,30 @@ def receive(payload: dict, project: Path) -> str:
                 for name in ("transcript.jsonl", "transcript_full.jsonl"))
             or transcript.resolve() != transcript):
         return ""
-    step = current_step(transcript, prompt)
-    if step is None:
+    result = _transcript(transcript, prompt, stopped)
+    if result is None:
+        return ""
+    step, completed = result
+    if stopped and not completed:
         return ""
     coords = dict(root=root, platform=PLATFORM, session_id=sid)
     prefix = "antigravity:user:"
     with ledger.storage_transaction(root) as connection:
-        # Serialize the identity check and intake. Replays, retries and stale steps are inert.
-        events = ledger.read_session_events(**coords, transaction=connection)
-        for item in reversed(events):
-            if item["event"] == "input-observed":
-                key = item.get("link_key", "")
-                if not key.startswith(prefix) or int(key[len(prefix):]) >= step:
-                    return ""
-                break
+        if not stopped:
+            # Serialize the identity check and intake. Repeated invocations are inert.
+            events = ledger.read_session_events(**coords, transaction=connection)
+            for item in reversed(events):
+                if item["event"] == "input-observed":
+                    key = item.get("link_key", "")
+                    if not key.startswith(prefix) or int(key[len(prefix):]) >= step:
+                        return ""
+                    break
+        for user_step, text, reply_step, body in completed:
+            ledger.record_host_reply(**coords, transaction=connection, link_key=prefix + str(user_step),
+                                     prompt=text, turn_id=str(user_step),
+                                     response_id="antigravity:reply:" + str(reply_step), text=body)
+        if stopped:
+            return ""
         observation = ledger.build_input_observation(platform=PLATFORM, session_id=sid, raw_input=prompt)
         ledger.record_turn(**coords, transaction=connection, raw_input=prompt, recording_path="hook",
                            observation=observation, link_key=prefix + str(step))
