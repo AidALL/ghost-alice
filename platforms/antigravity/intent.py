@@ -70,8 +70,11 @@ def receive(payload: dict, project: Path) -> str:
         return ""
     transcript = Path(path)
     home = install_destination.home_directory().resolve() / ".gemini"
-    suffix = Path("brain") / sid / ".system_generated/logs/transcript.jsonl"
-    if not any(transcript == home / app / suffix for app in APPS) or transcript.resolve() != transcript:
+    logs = Path("brain") / sid / ".system_generated/logs"
+    # Follow only the file named by the host. Never substitute its sibling.
+    if (not any(transcript == home / app / logs / name for app in APPS
+                for name in ("transcript.jsonl", "transcript_full.jsonl"))
+            or transcript.resolve() != transcript):
         return ""
     step = current_step(transcript, prompt)
     if step is None:

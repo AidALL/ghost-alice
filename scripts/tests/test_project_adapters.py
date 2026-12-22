@@ -129,6 +129,68 @@ class ProjectAdapters(unittest.TestCase):
         self.assertFalse(self.hooks.exists())
         self.assertTrue(ledger.is_dir())
 
+    def test_antigravity_full_transcript_is_the_named_source_not_a_fallback(self):
+        self.run_cli("install", "antigravity", "--intent")
+        home = self.project.parent
+        ledger = home / "ledger"
+        sid = str(uuid.uuid4())
+        logs = home / ".gemini/antigravity/brain" / sid / ".system_generated/logs"
+        logs.mkdir(parents=True)
+        full = logs / "transcript_full.jsonl"
+        short = logs / "transcript.jsonl"
+        prompt = "같은 요청\n" + "여러 줄과 🧪  " * 310
+        row = dict(step_index=0, type="USER_INPUT", source="USER_EXPLICIT", status="DONE",
+                   content=f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nprivate")
+        short.write_bytes(json.dumps(dict(row, content=prompt[:100], truncated_fields=["content"])).encode() + b"\n")
+        full.write_bytes(json.dumps(row).encode() + b"\n")
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
+                   GHOST_ALICE_SESSION_INTENT_ROOT=str(ledger), GHOST_ALICE_GHOST_ROOT=str(home / "ghost"))
+
+        def invoke(path, **changes):
+            payload = dict(hookEventName="PreInvocation", workspacePaths=[str(self.project)], conversationId=sid,
+                           rootConversationId=sid, transcriptPath=str(path), lastUserInput=prompt, invocationNum=0)
+            payload.update(changes)
+            result = subprocess.run([sys.executable, "-I", "-B", str(self.private / "intent.py")],
+                                    env=env, cwd=home, input=json.dumps(payload).encode(), capture_output=True,
+                                    check=True)
+            self.assertEqual(result.stderr, b"")
+            response = json.loads(result.stdout)
+            self.assertNotIn(json.dumps(prompt)[1:-1], json.dumps(response))
+            self.assertNotIn(json.dumps("여러 줄과 🧪")[1:-1], json.dumps(response))
+            return response
+
+        wrong = logs / "transcript_full_copy.jsonl"
+        wrong.write_bytes(full.read_bytes())
+        for path in (short, wrong):
+            self.assertEqual(invoke(path), {})
+        other = str(uuid.uuid4())
+        self.assertEqual(invoke(full, conversationId=other, rootConversationId=other), {})
+        for changes in (dict(lastUserInput=prompt.strip()), dict(workspacePaths=[]),
+                        dict(conversationId=str(uuid.uuid4())), dict(rootConversationId=str(uuid.uuid4()))):
+            self.assertEqual(invoke(full, **changes), {})
+        # Never repair a truncated selected source with a complete sibling, in either direction.
+        valid, truncated = full.read_bytes(), short.read_bytes()
+        short.write_bytes(valid)
+        full.write_bytes(truncated)
+        self.assertEqual(invoke(full), {})
+        self.assertFalse(ledger.exists())
+        full.write_bytes(valid)
+        first = invoke(full)
+        self.assertIn("injectSteps", first)
+        self.assertEqual(invoke(short), {})
+        self.assertEqual(invoke(full, invocationNum=1), {})
+        with full.open("ab") as stream:
+            stream.write(json.dumps(dict(row, step_index=3)).encode() + b"\n")
+        self.assertIn("injectSteps", invoke(full))
+        self.assertEqual(invoke(full), {})
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect((ledger / "ghost-state.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
+            saved = db.execute("SELECT input_event_id,input_text FROM core_input_texts WHERE session_id=?",
+                               (sid,)).fetchall()
+        self.assertEqual(len({event for event, _ in saved}), 2)
+        self.assertEqual([body for _, body in saved], [prompt, prompt])
+
     def test_aside_project(self):
         agents_md = self.project / "AGENTS.md"
         original = "# Existing rules\n\n- Keep this line.\n- 기존 지침 유지\n".encode("utf-8")

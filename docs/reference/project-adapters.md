@@ -42,6 +42,8 @@ python -B scripts/project_adapters.py install antigravity --no-intent --project 
 
 The [Antigravity hooks](https://antigravity.google/docs/hooks/) send the session ID and workspace to the project adapter. At session start, the adapter asks Core for the session receipt. Before a model call, it compares the prompt with the last completed explicit user step in the conversation's local transcript. Core stores the exact matching prompt in its configured intent ledger. Repeated calls for a single step create one input. Sending the same text in another step creates another input. Missing, truncated or mismatched evidence leaves the input unwritten. Check the receipt and the latest input in the ledger before recording an interpretation. Disabling or removing the adapter preserves the ledger.
 
+For each invocation the adapter reads only the file named by `transcriptPath` in the current conversation’s log directory. Both `transcript.jsonl` and `transcript_full.jsonl` are supported. If the named file is incomplete, the adapter never substitutes the other file. The full transcript can preserve long requests that the shorter log truncates.
+
 ## Optional Antigravity observation
 
 Observation starts off. The first command enables it and the second disables it. Omit the flag to keep the existing setting.
