@@ -24,7 +24,9 @@ class ProjectAdapters(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.project = Path(temp.name) / "샘플 project"
+        # Windows runners can expose TEMP through an 8.3 alias. The hook
+        # accepts only transcript paths under the resolved profile directory.
+        self.project = Path(temp.name).resolve() / "샘플 project"
         self.project.mkdir()
         self.agents = self.project / "AGENTS.md"
         self.hooks = self.project / ".agents/hooks.json"
