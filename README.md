@@ -32,13 +32,15 @@ When the installer lists apps, type `y` and press Enter to request a normal exit
 
 For Aside or Antigravity, see [project adapters](./docs/reference/project-adapters.md). The source command installs instructions and skills in one project. Aside can follow a selected task or new tasks in the project. Antigravity can observe events and record verified user inputs and final responses. Enable each option separately.
 
-## Published release 0.7.2
+## Published release 0.8.0
 
-[Release v0.7.2](https://github.com/AidALL/ghost-alice/releases/tag/v0.7.2) · [Website](https://aidall.github.io/ghost-alice/) · [Release architecture](https://github.com/AidALL/ghost-alice/blob/v0.7.2/architecture.md)
+[Release v0.8.0](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.0) · [Website](https://aidall.github.io/ghost-alice/) · [Release architecture](https://github.com/AidALL/ghost-alice/blob/v0.8.0/architecture.md)
 
 To install or update Core from `main`, copy the command for your system from [Quick Start](#quick-start) and run it as shown. See [Update](./docs/getting-started/installation.md#update) to update a local checkout separately.
 
 Core keeps session records in SQLite. Once installed, its management command can update the Core skills selected for each host from any directory.
+
+When Codex receives a request from another conversation, Core links the reply to the original request and its source when it can verify them. It retains the reply even if the input record is missing.
 
 ## How Ghost-ALICE handles a request
 

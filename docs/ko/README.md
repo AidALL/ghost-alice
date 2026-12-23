@@ -10,6 +10,8 @@
 
 [애드온 설치](./getting-started/installation.md#애드온-설치) · [앱 하나만 선택하기](./getting-started/installation.md#플랫폼-하나만-설치)
 
+[Aside·Antigravity 프로젝트별 설정](./reference/project-adapters.md)에서 프로젝트에 어댑터를 추가하고 대화 기록을 켜는 방법을 확인하세요.
+
 ## 시작 안내
 
 [답변을 한 번 제출한 뒤 누가 검토하나요?](./reference/reply-review.md)에서 호스트의 표시, Core의 기록, 검토 모델의 판정을 구분합니다.

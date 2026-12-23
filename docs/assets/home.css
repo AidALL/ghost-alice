@@ -118,6 +118,7 @@ nav { gap: clamp(14px, 2.6vw, 36px); }
 }
 #support-label { font-weight: 650; }
 #support-label a { display: block; font-weight: 500; }
+.project-support { margin: 10px 0 0; font-size: 0.9rem; line-height: 1.5; }
 .support table { border-collapse: collapse; border-left: 1px solid var(--line); text-align: left; }
 .support :is(th, td) { padding: 0 0 0 clamp(15px, 2vw, 30px); font-weight: 550; }
 .support th[scope="row"] { color: var(--muted); font-weight: 400; }

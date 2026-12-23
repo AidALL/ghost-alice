@@ -54,12 +54,13 @@
           <a class="jump" href="#get-started">Install or update <span aria-hidden="true">↓</span></a>
           <a class="jump" href="./roadmap.html">Roadmap <span aria-hidden="true">→</span></a>
           <div class="support">
-            <div id="support-label">Published release <a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.7.2">Core 0.7.2</a></div>
+            <div id="support-label">Published release <a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.8.0">Core 0.8.0</a></div>
             <table aria-labelledby="support-label">
               <tr><th scope="row">Generative backend</th><th scope="col">Claude</th><th scope="col">GPT</th></tr>
               <tr><th scope="row">Host app</th><td>Claude Code</td><td>Codex</td></tr>
             </table>
           </div>
+          <p class="project-support"><a href="./docs/reference/project-adapters.html">Set up Aside and Antigravity per project <span aria-hidden="true">→</span></a></p>
         </div>
         <fieldset class="examples">
           <legend>Example task</legend>
@@ -117,9 +118,10 @@
     <section class="wrap block" id="how-it-works" aria-labelledby="how-heading">
       <h2 id="how-heading">How it works</h2>
       <div class="explanation">
-        <p>On first installation, the installer looks for the settings folder of each supported app and adds instructions, skills and hooks to the apps it finds. The AI follows the instructions. Hooks record the activity the app reports, and Core keeps the session records in a local database.</p>
+        <p>On first installation, the installer looks for the settings folders for Claude Code and Codex and adds instructions, skills and hooks to the apps it finds. The AI follows the instructions. Hooks record the activity the app reports, and Core keeps the session records in a local database.</p>
         <p>The app controls tool permissions and displays the answer. A Ghost-ALICE Stop notice cannot change the answer or start another task.</p>
         <p><strong>Reply delivery</strong> · The AI submits the answer once. The app displays it. Core stores the answer the app sends at Stop and links the input and work selection it can confirm. When needed, an authorized reviewer retrieves the answer by key.</p>
+        <p>When another conversation sends a request to Codex, Core links the original text and source to the reply when it can verify them. It keeps the reply even if it cannot find the request.</p>
         <a href="./docs/reference/reply-review.html">Reply delivery and review</a> · <a href="./architecture.html">Core architecture</a> · <a href="https://github.com/AidALL/ghost-alice/blob/main/boundary-contract/SKILL.md">Task boundaries</a> · <a href="https://github.com/AidALL/ghost-alice/wiki/Design-Principles#structure-boundaries">Limits</a>
       </div>
     </section>

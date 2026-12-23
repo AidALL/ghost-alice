@@ -10,6 +10,8 @@
 
 [Install addons](./getting-started/installation.md#install-addons) · [Choose just one app](./getting-started/installation.md#install-one-platform)
 
+[Set up Aside and Antigravity per project](./reference/project-adapters.md) to add an adapter and choose which conversations to record.
+
 ## Start Here
 
 [Who reviews the submitted reply?](./reference/reply-review.md) explains what the host displays, what Core records and what the reviewer judges.
