@@ -1393,6 +1393,13 @@ def main():
     reply = commands.add_parser('read-reply')
     reply.add_argument('--reply-key', required=True)
     reply.add_argument('--without-text', action='store_true')
+    traces = commands.add_parser('trace-replies', help='Read archived request and reply evidence')
+    traces.add_argument('--reply-key')
+    traces.add_argument('--include-parent', action='store_true', help='Include inputs observed on the sending turn')
+    traces.add_argument('--jsonl', action='store_true', help='Export one trace per line')
+    capture = commands.add_parser('capture-delegation', help='Archive one identified native delegation')
+    capture.add_argument('--turn-id', required=True)
+    capture.add_argument('--reply-key', help='Check a pending Stop against a late native final message')
     response_prepare = commands.add_parser('prepare-response')
     response_prepare.add_argument('--reply-key', required=True)
     response_prepare.add_argument('--source', action='append', default=[])
@@ -1412,6 +1419,17 @@ def main():
         if args.action == 'list-replies':
             core, root, owner = _coordinates(os.environ)
             result = core.replies_for_input(root=root, **owner, input_event_id=args.input_event_id)
+        elif args.action == 'capture-delegation':
+            from codex_delegation import capture_named
+            core, root, owner = _coordinates(os.environ)
+            result = capture_named(os.environ, core, root, **owner, turn=args.turn_id, key=args.reply_key)
+        elif args.action == 'trace-replies':
+            core, root, owner = _coordinates(os.environ)
+            result = core.reply_traces(root=root, **owner, reply_key=args.reply_key, include_parent=args.include_parent)
+            if args.jsonl:
+                for row in result:
+                    write_utf8(sys.stdout, json.dumps(row, ensure_ascii=False) + '\n')
+                return 0
         elif args.action == 'read-reply':
             result = read_reply(os.environ, args.reply_key, include_text=not args.without_text)
         elif args.action == 'read-claims':

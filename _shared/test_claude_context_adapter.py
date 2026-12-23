@@ -474,7 +474,7 @@ class ClaudeContextAdapterTests(unittest.TestCase):
         self.assertEqual(observations, [])
 
     def test_hook_transcript_path_accepts_either_spelling_of_an_absolute_path(self):
-        path = '/tmp/한글.jsonl'
+        path = str(Path(tempfile.gettempdir()).resolve() / '한글.jsonl')
         for key in ('transcript_path', 'transcriptPath'):
             with self.subTest(key=key):
                 self.assertEqual(adapter.hook_transcript_path({key: path}), path)

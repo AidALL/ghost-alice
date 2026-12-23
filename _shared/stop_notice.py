@@ -66,11 +66,24 @@ def build_stop_notice(platform: str, hook_payload: Mapping[str, Any], env: Mappi
         try:
             ledger, root, owner = ledger_access.coordinates(source)
             if ledger.storage_is_initialized(root):
+                origin = None
+                if platform == 'codex':
+                    from codex_delegation import observe
+                    origin = observe(source, hook_payload, session, turn, text)
+                elif platform == 'claude':
+                    import claude_reply
+                    evidence = claude_reply.origin(hook_payload, session, text, source=source)
+                    if evidence:
+                        address = ledger.record_direct_stop(root=root, **owner, text=text, evidence=evidence,
+                                                           observation_id=message['observation_id'])
+                        if address:
+                            message['reply_key'] = address
+                            return message
                 message['reply_key'] = ledger.record_reply_text(root=root, **owner,
                     observation_id=message['observation_id'], body_digest=message['body_digest'],
                     text=text, input_event_id=message['input_event_id'],
                     registration_sequence=message['registration_sequence'],
-                    intent_at_delivery=assessment['intent_at_delivery'])
+                    intent_at_delivery=assessment['intent_at_delivery'], origin=origin)
         except (ValueError, OSError, ImportError, sqlite3.Error) as exc:
             # Archive failure is independent of the answer check and the host's decision to stop.
             message['reply_error'] = str(exc)

@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 
 import install_destination
-from source_reference import matches_input, text_digest
+from source_reference import io_path, matches_input, text_digest
 from text_lines import committed_length
 
 # Host entrypoints whose SDK-started turns Core reads as non-human context.
@@ -103,6 +103,13 @@ def correlate_prompt_index(native, wire, input_record):
     raise ValueError('Wire messages do not identify the bound native input')
 
 
+def transcript_candidates(folder, pattern):
+    """Search even deeply nested transcripts, returning the host's path spelling."""
+    physical = io_path(folder, walk=True)
+    for match in physical.rglob(pattern):
+        yield folder / match.relative_to(physical)
+
+
 def codex_transcript_path(platform_dir, session_id, *, model_provider=None):
     """Find one native transcript and inspect only its owning header."""
     if (not isinstance(platform_dir, str) or not Path(platform_dir).is_absolute()
@@ -110,12 +117,12 @@ def codex_transcript_path(platform_dir, session_id, *, model_provider=None):
         return None
     matches = []
     for area in ('sessions', 'archived_sessions'):
-        matches.extend((Path(platform_dir) / area).rglob('*-' + glob.escape(session_id) + '.jsonl'))
+        matches.extend(transcript_candidates(Path(platform_dir) / area, '*-' + glob.escape(session_id) + '.jsonl'))
     if len(matches) != 1:
         return None
     path = matches[0]
     try:
-        with path.open('rb') as stream:
+        with io_path(path).open('rb') as stream:
             header = json.loads(stream.readline())
         if (codex_session_owner([header]) != session_id
                 or (model_provider is not None and header['payload'].get('model_provider') != model_provider)):
@@ -232,7 +239,7 @@ def read_appended(path, select, *, strict=False):
     and the file's first line.
     """
     key = cursor_key(path)
-    with Path(key).open('rb') as stream:
+    with io_path(key).open('rb') as stream:
         chosen, base = select(key), 0
         if chosen is not None and chosen[0]['offset'] != 0:
             entry, start = chosen
@@ -260,7 +267,7 @@ def capture_append_boundary(path_value):
         return None
     try:
         path = cursor_key(path_value)
-        with Path(path).open('rb') as stream:
+        with io_path(path).open('rb') as stream:
             end = os.fstat(stream.fileno()).st_size
             while end:
                 start = max(0, end - BOUNDARY_BLOCK_BYTES)

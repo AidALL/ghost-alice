@@ -83,13 +83,12 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
             home = pathlib.Path(temp) / 'native'
             log = home / 'sessions/rollout-capability-native.jsonl'
             log.parent.mkdir(parents=True)
-            paths = {'state': pathlib.Path(temp) / 'ledger/codex/capability-native/intent-state.json',
-                     'events': pathlib.Path(temp) / 'ledger/codex/capability-native/intent-events.jsonl'}
+            coordinates = analyzer.session_coordinates(pathlib.Path(temp) / 'ledger', 'codex', 'capability-native')
             with patch.dict(os.environ, {'GHOST_ALICE_CODEX_DIR': str(home)}):
                 for provider in ['ghost_alice_context', 'openai']:
                     log.write_text(json.dumps({'type':'session_meta', 'payload':{
                         'id':'capability-native', 'model_provider':provider}}) + '\n')
-                    receipt = receipt_from(analyzer.observation_receipt(paths, {'input_event_id':'event'}))
+                    receipt = receipt_from(analyzer.observation_receipt(coordinates, {'input_event_id':'event'}))
                     if provider == 'ghost_alice_context':
                         self.assertEqual(receipt['context_selection']['native_provider'], provider)
                         self.assertEqual(set(receipt['context_selection']), {'native_provider', 'procedure', 'native_dir'})
@@ -105,19 +104,18 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
             home = pathlib.Path(temp)/'claude'; home.mkdir()
             config = pathlib.Path(temp)/'gateway.json'
             config.write_text(json.dumps(dict(port=12345, scope='owned-scope', claude_dir=str(home))))
-            paths = {'state':pathlib.Path(temp)/'ledger/claude/exact/intent-state.json',
-                     'events':pathlib.Path(temp)/'ledger/claude/exact/intent-events.jsonl'}
+            coordinates = analyzer.session_coordinates(pathlib.Path(temp) / 'ledger', 'claude', 'exact')
             with patch.dict(os.environ, {'GHOST_ALICE_CONTEXT_CONFIG':str(config),
                 'ANTHROPIC_BASE_URL':'http://127.0.0.1:12345/anthropic',
                 'ANTHROPIC_CUSTOM_HEADERS':'X-Ghost-Context-Scope: owned-scope\nX-Ghost-Context-Session: exact'}):
                 observation = {'input_event_id': 'current'}
-                receipt = receipt_from(analyzer.observation_receipt(paths, observation))
+                receipt = receipt_from(analyzer.observation_receipt(coordinates, observation))
                 self.assertEqual(receipt['intake_status'], 'observed')
                 self.assertEqual(receipt['input_event_id'], 'current')
                 self.assertEqual(receipt['context_selection']['native_dir'], str(home))
                 self.assertEqual(receipt['context_selection']['native_provider'], 'anthropic-subscription-gateway')
                 with patch.dict(os.environ, {'ANTHROPIC_BASE_URL':'https://api.anthropic.com'}):
-                    receipt = receipt_from(analyzer.observation_receipt(paths, observation))
+                    receipt = receipt_from(analyzer.observation_receipt(coordinates, observation))
                     self.assertNotIn('context_selection', receipt)
 
     def test_healthy_intake_returns_current_identity_without_reinjecting_policy(self):
@@ -173,6 +171,34 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
 
     def reconcile_native(self, coords):
         return ledger_api.reconcile_native_inputs(**coords)
+
+    def test_long_claude_project_path_keeps_the_original_input_binding(self):
+        import claude_context_adapter
+        import native_transcript
+        import source_reference
+        home = self.tmp_home.resolve()
+        session = str(uuid.uuid4())
+        folder = home / 'projects' / ('project-' + 'x' * (226 - len(str(home / 'projects'))))
+        path = folder / (session + '.jsonl')
+        self.assertGreater(len(str(path)), 260)
+        physical = pathlib.Path('\\\\?\\' + str(path)) if os.name == 'nt' else path
+        physical.parent.mkdir(parents=True)
+        self.addCleanup(physical.unlink, missing_ok=True)
+        physical.write_bytes(b'{"type":"summary"}\n')
+        coords = dict(root=self.ledger_root, platform='claude', session_id=session)
+        line = self.stage_native(coords, path, 'original prompt')
+        append_native(physical, self.human_native(session, 'original prompt'), line)
+        state = self.reconcile_native(coords)
+        self.assertEqual(state['pending_native_inputs'], [])
+        self.assertEqual(state['native_input_last_boundary']['path'], str(path))
+        self.assertGreater(state['native_input_last_boundary']['offset'], 0)
+        self.assertEqual(claude_context_adapter.native_path(home, session), str(path))
+        self.assertEqual(native_transcript.cursor_key(str(path)), str(path))
+        source = source_reference.reference_source(str(path), appendable=True)
+        self.assertEqual(source['locator'], str(path))
+        self.assertEqual(source_reference.source_bytes(source), physical.read_bytes())
+        self.assertEqual(ledger_api.read_input_text(**coords, input_event_id=state['latest_input_event_id'])['text'],
+                         'original prompt')
 
     def test_desktop_guidance_sibling_preserves_exact_submitted_prompt_binding(self):
         coords, transcript, before = self.native_fixture()
@@ -398,13 +424,11 @@ class SessionIntentAnalyzerHookTests(unittest.TestCase):
                 self.assertEqual(start["hookSpecificOutput"]["hookEventName"], "SessionStart")
                 self.assertNotIn("ghostAliceInputIdLine", start)
                 receipt = receipt_from(start["hookSpecificOutput"]["additionalContext"])
-                session_dir = (self.ledger_root / platform / session).resolve()
                 self.assertEqual(receipt, {
-                    "schema_version": "session-intent-session-receipt.v1",
+                    "schema_version": "session-intent-session-receipt.v2",
                     "ledger_root": str(self.ledger_root.resolve()),
                     "platform": platform,
                     "session_id": session,
-                    "state_path": str(session_dir / "intent-state.json"),
                 })
                 for prompt in ("first objective", "second objective"):
                     body = json.loads(self.run_hook({"session_id": session, "prompt": prompt},
@@ -476,7 +500,7 @@ raise SystemExit(hook.main())
             connection.commit()
         first = json.loads(self.run_hook({"session_id": "older", "prompt": "first"}).stdout)
         self.assertEqual(receipt_from(first["hookSpecificOutput"]["additionalContext"])["schema_version"],
-                         "session-intent-session-receipt.v1")
+                         "session-intent-session-receipt.v2")
         second = json.loads(self.run_hook({"session_id": "older", "prompt": "second"}).stdout)
         self.assertNotIn("hookSpecificOutput", second)
 
@@ -517,7 +541,7 @@ raise SystemExit(hook.main())
         first = json.loads(self.run_hook({"session_id": session, "prompt": "first"}, env_update=changed).stdout)
         self.assertIn("hookSpecificOutput", first)
         receipt = receipt_from(first["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(receipt["schema_version"], "session-intent-session-receipt.v1")
+        self.assertEqual(receipt["schema_version"], "session-intent-session-receipt.v2")
         self.assertEqual(receipt["context_selection"]["native_dir"], str(native))
         second = json.loads(self.run_hook({"session_id": session, "prompt": "second"}, env_update=changed).stdout)
         self.assertNotIn("hookSpecificOutput", second)
@@ -615,7 +639,7 @@ raise SystemExit(hook.main())
             check=False,
         )
 
-    def test_success_receipt_binds_actual_paths_and_observed_input_without_prompt(self) -> None:
+    def test_success_receipt_binds_coordinates_and_observed_input_without_prompt(self) -> None:
         prompt = "private receipt test token=not-a-real-secret"
         result = self.run_hook({"session_id": "s-receipt", "prompt": prompt})
         self.assertEqual(result.returncode, 0, msg=result.stderr)
@@ -629,20 +653,18 @@ raise SystemExit(hook.main())
         })
         self.assertIn(RECEIPT_START, payload["systemMessage"])
         receipt = receipt_from(payload["systemMessage"])
-        state = self.ledger_root / "codex" / "s-receipt" / "intent-state.json"
         event = self.events("s-receipt")[0]
         self.assertEqual(receipt, {
-            "schema_version": "session-intent-observation-receipt.v1",
+            "schema_version": "session-intent-observation-receipt.v2",
             "intake_status": "observed",
             "ledger_root": str(self.ledger_root.resolve()),
             "platform": "codex",
             "session_id": "s-receipt",
-            "state_path": str(state.resolve()),
             "input_event_id": event["event_id"],
         })
         self.assertNotIn(prompt, result.stdout)
         self.assertNotIn("not-a-real-secret", result.stdout)
-        self.assertNotIn("Use state_path for downstream intent context", payload["systemMessage"])
+        self.assertNotIn("intent-state.json", payload["systemMessage"])
 
     def test_receipt_stays_with_completed_observation_when_other_session_moves_pointer(self) -> None:
         hook = _load_fresh("session_intent_analyzer_hook")
@@ -836,10 +858,9 @@ raise SystemExit(hook.main())
         self.assertEqual(result.returncode, 0, result.stderr)
         receipt = receipt_from(json.loads(result.stdout)["systemMessage"])
         self.assertEqual(receipt["session_id"], "payload")
-        state = pathlib.Path(receipt["state_path"])
         self.assertEqual(self.state("payload")["session_id"], "payload")
-        self.assertEqual(state.parent.name, receipt["session_id"])
-        self.assertEqual(state.parents[2], self.ledger_root.resolve())
+        self.assertEqual(receipt["platform"], "codex")
+        self.assertEqual(receipt["ledger_root"], str(self.ledger_root.resolve()))
         for session_id in ("native", "generic"):
             with self.subTest(session_id=session_id):
                 self.assertEqual(self.state(session_id), {})
@@ -870,12 +891,27 @@ raise SystemExit(hook.main())
                 env = os.environ.copy()
                 for name in ("CODEX_THREAD_ID", "GHOST_ALICE_SESSION_ID", "GHOST_ALICE_SESSION_INTENT_ROOT"):
                     env.pop(name, None)
-                result = subprocess.run([sys.executable, "-B", str(ledger), "--root", receipt["ledger_root"],
-                    "--platform", receipt["platform"], "--session-id", receipt["session_id"],
+                cli = [sys.executable, "-B", str(ledger), "--root", receipt["ledger_root"],
+                       "--platform", receipt["platform"], "--session-id", receipt["session_id"]]
+                result = subprocess.run([*cli,
                     "--expected-input-event-id", input_event_id,
-                    "--delta-json", '{"current_goal":"receipt-bound goal"}'],
+                    "--delta-json", '{"current_goal":"receipt-bound goal","routing_summary":"saved intent"}'],
                     env=env, cwd=self.tmp_home, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
+                write = json.loads(result.stdout)
+                self.assertFalse({"dir", "state", "events", "state_path"} & write.keys(), write)
+                for key in ("ledger_root", "platform", "session_id"):
+                    self.assertEqual(write[key], receipt[key])
+                self.assertEqual(write["answered_input_event_id"], input_event_id)
+                read = subprocess.run([*cli, "--read-intent"], env=env, cwd=self.tmp_home, capture_output=True, text=True)
+                self.assertEqual(read.returncode, 0, read.stderr)
+                reference = json.loads(read.stdout)
+                self.assertEqual(reference["summary"], "saved intent")
+                self.assertEqual(reference["answered_input_event_id"], input_event_id)
+                self.assertEqual(reference["ledger_revision"], write["ledger_revision"])
+                self.assertTrue((self.ledger_root / "ghost-state.sqlite3").is_file())
+                for name in ("intent-state.json", "intent-events.jsonl"):
+                    self.assertFalse((self.ledger_root / platform / "receipt-only" / name).exists())
                 self.assertEqual(self.state(receipt["session_id"], receipt["platform"])["current_goal"], "receipt-bound goal")
 
     def test_records_that_name_the_first_input_succeed_after_the_codex_hook_records_a_steer_input(self):

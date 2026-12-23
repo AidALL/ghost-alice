@@ -128,15 +128,16 @@ Read-only consumers may use it for discovery. Writers use the exact session meta
 
 ## Session metadata from the hooks
 
+The session and observation receipts identify the ledger by `ledger_root`, `platform` and `session_id`. Pass these values to the ledger CLI as `--root`, `--platform` and `--session-id`. Version 1 receipts also contain a portable `state_path`. Both versions use the same lookup. A session-start receipt can precede the first recorded input.
+
 The session-start hook delivers the session metadata in its fixed form, which identifies the session and holds no input ID. The host repeats session start after resume, clear, compaction and fork, so one current copy stays in model input. The hook records the digest of that session metadata for the session in `session-checks.sqlite3` under the ledger root. While the recorded digest matches the current session metadata, the input hook records each input without repeating the session metadata. When the record holds another digest, the input hook delivers the current session metadata once and updates the record. Only the session-start hook creates this delivery record. When the session has no record, or the update fails, the input hook supplies the session metadata in its per-input form, described below, with that input.
 
 ```json
 {
-  "schema_version": "session-intent-session-receipt.v1",
+  "schema_version": "session-intent-session-receipt.v2",
   "ledger_root": "/absolute/ledger-root",
   "platform": "codex",
-  "session_id": "abc",
-  "state_path": "/absolute/ledger-root/codex/abc/intent-state.json"
+  "session_id": "abc"
 }
 ```
 
@@ -144,12 +145,11 @@ When the input hook supplies metadata in JSON, it puts the receipt in `hookSpeci
 
 ```json
 {
-  "schema_version": "session-intent-observation-receipt.v1",
+  "schema_version": "session-intent-observation-receipt.v2",
   "intake_status": "observed",
   "ledger_root": "/absolute/ledger-root",
   "platform": "codex",
   "session_id": "abc",
-  "state_path": "/absolute/ledger-root/codex/abc/intent-state.json",
   "input_event_id": "sha256:..."
 }
 ```
@@ -172,7 +172,7 @@ When a session has a recorded input, the caller of `record_turn` names the input
 
 If the update or the subsequent work selection depends on stored state, the response model includes the revision it used in the update request as `expected_revision` or `--expected-revision`. If neither depends on stored state, independent additions for the same input can proceed without a revision. If Core rejects a stale revision, the model reads the relevant changes and reconsiders the affected decisions. Core accepts a revision from the last model record through the latest ledger revision, inclusive. With no model record the lower bound is zero.
 
-After committing a `--delta-json` update that names an input, the CLI returns `answered_input_event_id` and `ledger_revision` alongside `dir`, `state` and `events`. The response model uses that pair for [route registration for this input](#apis-and-cli) without reading the ledger again for those values. With `--snapshot`, the CLI returns the snapshot of its own update with the same pair. A standalone `--snapshot` reads the current state. The Python function returns only the paths.
+After committing a `--delta-json` update that names an input, the CLI returns `answered_input_event_id` and `ledger_revision` alongside `ledger_root`, `platform` and `session_id`. The response model uses that pair for [route registration for this input](#apis-and-cli) without reading the ledger again for those values. With `--snapshot`, the CLI returns the snapshot of its own update with the same pair. A standalone `--snapshot` reads the current state. The Python `record_turn` API retains the portable path mapping for existing callers. Only an explicit `--export-to` operation writes a portable copy and returns its `dir`, `state` and `events` paths.
 
 The model never guesses a revision. If the write reply is lost, the model checks whether Core recorded the intended change before deciding what to do next.
 
@@ -332,6 +332,21 @@ The CLI binds rows and registers the route in one transaction; either failure ro
 For intake events and intent-state fields, callers store only compressed semantic summaries and defined audit metadata. They must not copy raw user prompts, system/developer instructions, tool output, credentials/tokens/API keys/private keys or external fetch bodies into those records.
 
 The ledger stores original inputs in `core_input_texts` and each final text supplied at Stop in `core_reply_texts`. The writer adds a `core_reply_links` row only for an identified input. When Core establishes the work selection, the link retains its registration sequence and the model's interpretation at delivery (`current_goal`, `constraints`, `non_goals` and `latest_scope` when recorded). A later change to current state cannot rewrite this interpretation.
+
+### Reply traces
+
+Use the exact ledger root, platform and receiving session from the receipt in `GHOST_ALICE_SESSION_INTENT_ROOT`, `GHOST_ALICE_PLATFORM` and `GHOST_ALICE_SESSION_ID`. From the skills root, run the first command for one reply or the second for a JSON Lines export. Both return original text. Only `--include-parent` reads inputs from the reported sending session, which can expose other dialogue. The regular state export retains its previous scope.
+
+~~~sh
+python -B _shared/completion_assessment.py trace-replies --reply-key KEY
+python -B _shared/completion_assessment.py trace-replies --include-parent --jsonl
+~~~
+
+The Codex adapter requires an owning session header, a host turn triggered by thread creation or message delivery and a matching named tool result. It excludes inherited forks. The request retains the reported source session, host parent turn, receiver turn, trigger and stable event ID. A missing closing delimiter or host truncation flag marks a fragment as `truncated`. The final message must have a matching host turn, phase, stable ID and exact Stop text. Conflicting observations stay separate from the reply target. Core appends these facts to `core_delegations` and `core_reply_origins`. Existing keys and explicit links stay unchanged.
+
+`kind` distinguishes `direct`, `delegation`, `resume` and `unknown`. Only `input_event_id` names the model's confirmed target. The `host-turn` status identifies an observed pair from Claude, Antigravity or Aside. `observed_input_id` ties the native response to a unique input with the same link key and prompt digest. Matching an existing declared target retains `explicit` and its current registration sequence. Repeating the text in a new turn preserves both pairs. Neither a user role nor a delegation authenticates a human author. Unbound observations appear in `observed_requests`. The parent lists available inputs for the sending turn and marks multiple matches as ambiguous. A single turn match does not establish authorship or approval.
+
+If Stop never arrived, run `python -B _shared/completion_assessment.py capture-delegation --turn-id TURN` on an initialized Codex ledger. It reads only the selected turn's delegation into the archive and never supplies an answer from history. The trace shows `no-reply` until a reply is recorded. If the final host row appeared after a `final-pending` Stop, add `--reply-key KEY` to confirm that specific observation. Core appends a confirmation only for matching original evidence and exact delivered text. No other unlinked answer changes.
 
 The reviewer follows the installed verification-before-completion skill's `references/response-review.md` procedure. The review API stores the target, claim positions and source references in `core_completion_candidates` and the judgments in `core_completion_responses`. Both point to the original reply. Reading historical drafts or proof assessments cannot attach their verdicts to a delivered answer.
 

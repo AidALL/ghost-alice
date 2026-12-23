@@ -163,7 +163,14 @@ def build_input_observation(*, platform: str, session_id: str,
     return observation
 
 
+def session_coordinates(root: Path, platform: str, session_id: str) -> dict[str, str]:
+    """Identify the session for hooks and CLI callers, even before its first write."""
+    validate_identity(platform, session_id)
+    return {"ledger_root": str(root.expanduser().resolve()), "platform": platform, "session_id": session_id}
+
+
 def session_paths(root: Path, platform: str, session_id: str) -> dict[str, Path]:
+    """Return portable file locations. A ledger commit need not create these files."""
     session_dir = root.expanduser() / safe_component(platform) / safe_component(session_id)
     return {
         "dir": session_dir,
@@ -479,6 +486,20 @@ def _initialize_database(connection: sqlite3.Connection) -> None:
     _declare_immutable_rows(connection, 'core_reply_links', 'immutable_reply_link', 'immutable reply link')
     connection.execute("""CREATE INDEX IF NOT EXISTS replies_for_input
         ON core_reply_links(platform,session_id,input_event_id,reply_key)""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS core_delegations (
+        platform TEXT NOT NULL, session_id TEXT NOT NULL, event_id TEXT NOT NULL,
+        turn_id TEXT NOT NULL, request_json TEXT NOT NULL, request_digest TEXT NOT NULL,
+        PRIMARY KEY(platform,session_id,event_id),
+        FOREIGN KEY(platform,session_id) REFERENCES sessions(platform,session_id))""")
+    _declare_immutable_rows(connection, 'core_delegations', 'immutable_delegation', 'immutable delegation')
+    connection.execute("""CREATE TABLE IF NOT EXISTS core_reply_origins (
+        platform TEXT NOT NULL, session_id TEXT NOT NULL, reply_key TEXT NOT NULL,
+        reply_event_id TEXT, event_id TEXT, origin_json TEXT NOT NULL,
+        confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1)),
+        PRIMARY KEY(platform,session_id,reply_key,confirmed), UNIQUE(platform,session_id,reply_event_id),
+        FOREIGN KEY(platform,session_id,reply_key) REFERENCES core_reply_texts(platform,session_id,reply_key),
+        FOREIGN KEY(platform,session_id,event_id) REFERENCES core_delegations(platform,session_id,event_id))""")
+    _declare_immutable_rows(connection, 'core_reply_origins', 'immutable_reply_origin', 'immutable reply origin')
     connection.execute("""CREATE TABLE IF NOT EXISTS core_input_summaries (
         platform TEXT NOT NULL, session_id TEXT NOT NULL, event_sequence INTEGER NOT NULL,
         summary TEXT NOT NULL,
@@ -2912,20 +2933,210 @@ def _reply_key(platform, session_id, observation_id, body_digest, event, sequenc
     return json_digest([platform, session_id, observation_id, body_digest, event, sequence, intent])
 
 
+def _ensure_archive_session(db, root, platform, session_id):
+    """Archiving unbound text needs only a session row. Never import or overwrite legacy state."""
+    if db.execute("SELECT 1 FROM sessions WHERE platform=? AND session_id=?", (platform, session_id)).fetchone():
+        return
+    paths = session_paths(root, platform, session_id)
+    if paths["state"].exists() or paths["events"].exists():
+        raise ValueError("Import the legacy session before recording its first reply")
+    _save_state(db, default_state(platform, session_id), write_current=False, write_registry=False)
+
+
+def record_delegation(*, root, platform, session_id, origin, reply_key=None):
+    """Save an observed request on its own or confirm one named Stop after the host flushes its final row."""
+    validate_identity(platform, session_id)
+    traces = _shared_module('reply_traces')
+    with _transaction(root) as db:
+        _ensure_archive_session(db, root, platform, session_id)
+        evidence = traces.capture(db, platform, session_id, origin, json_digest)
+        if evidence['status'] == 'event-id-conflict':
+            raise ValueError('Conflicting delegation event')
+        if reply_key is not None:
+            traces.confirm(db, platform, session_id, reply_key, evidence)
+        return dict(events=evidence['observed'], reply_key=reply_key)
+
+
 def record_reply_text(*, root, platform, session_id, observation_id, body_digest, text,
-                      input_event_id, registration_sequence, intent_at_delivery):
+                      input_event_id, registration_sequence, intent_at_delivery, origin=None, transaction=None):
     """Commit the Stop text and only the association established by that observation."""
     validate_identity(platform, session_id)
     key = _reply_key(platform, session_id, observation_id, body_digest, input_event_id, registration_sequence,
                      intent_at_delivery)
-    with _transaction(root) as db:
+    with _transaction(root, transaction) as db:
+        if not input_event_id:
+            _ensure_archive_session(db, root, platform, session_id)
+        if origin:
+            traces = _shared_module('reply_traces')
+            evidence = traces.capture(db, platform, session_id, origin, json_digest)
+            existing = traces.replay(db, platform, session_id, evidence, body_digest, input_event_id)
+            if existing:
+                return existing
         db.execute("INSERT INTO core_reply_texts VALUES (?,?,?,?,?,?)",
                    (platform, session_id, key, observation_id, body_digest, text))
         if input_event_id:
             db.execute("INSERT INTO core_reply_links VALUES (?,?,?,?,?,?)",
                        (platform, session_id, key, input_event_id, registration_sequence,
                         json.dumps(intent_at_delivery, ensure_ascii=False)))
+        if origin:
+            traces.attach(db, platform, session_id, key, evidence)
     return key
+
+
+def _host_target(db, root, owner, event):
+    """Host evidence verifies a declared target. It cannot declare one."""
+    selection = read_response_selection(root=root, **owner, transaction=db, include_contract=False,
+                                        matches_input=lambda item: item.get('event_id') == event)
+    if selection.state.get('canonical_input_event_id') != event:
+        return None, None, None
+    route = selection.route
+    binding = _shared_module('completion_route').select_completion_route(
+        dict(**owner, input_event_id=event, response_route=route))
+    if binding['route_binding'] != 'current':
+        return event, None, None
+    intent = {k: selection.state[k] for k in REPLY_INTENT_FIELDS if k in selection.state}
+    return event, route['registration_sequence'], intent
+
+
+def _archive_host_reply(db, root, owner, event, origin, text, observation_id=None):
+    try:
+        target, sequence, intent = _host_target(db, root, owner, event)
+    except ValueError:
+        # A damaged route does not invalidate independent transcript evidence.
+        target, sequence, intent = None, None, None
+    return record_reply_text(root=root, **owner, transaction=db, observation_id=observation_id or uuid.uuid4().hex,
+                             body_digest=text_digest(text), text=text, input_event_id=target,
+                             registration_sequence=sequence, intent_at_delivery=intent, origin=origin)
+
+
+def _link_host_reply(db, root, owner, *, link_key, prompt, turn_id, response_id, text, observation_id=None):
+    """Return (address, inserted). A second final cannot replace an observed pair."""
+    if not all(isinstance(s, str) and s.strip() for s in (link_key, prompt, turn_id, response_id, text)):
+        return None, False
+    previous = db.execute("""SELECT o.reply_key, o.origin_json, t.body_digest FROM core_reply_origins o
+        JOIN core_reply_texts t USING(platform,session_id,reply_key)
+        WHERE o.platform=? AND o.session_id=? AND o.reply_event_id=?""",
+        (owner['platform'], owner['session_id'], response_id)).fetchone()
+    if previous:
+        address, raw, digest = previous
+        prior = json.loads(raw)
+        if (prior.get('turn_id') == turn_id and prior.get('link_key') == link_key
+                and prior.get('prompt_digest') == text_digest(prompt) and digest == text_digest(text)):
+            return address, False
+        return None, False
+    rows = _keyed_inputs(db, **owner).get(link_key, ())
+    if len(rows) != 1 or rows[0][2] != text_digest(prompt):
+        return None, False
+    event = rows[0][0]
+    if db.execute("""SELECT 1 FROM core_reply_origins WHERE platform=? AND session_id=?
+            AND json_extract(origin_json,'$.observed_input_id')=? LIMIT 1""",
+            (owner['platform'], owner['session_id'], event)).fetchone():
+        return None, False
+    origin = dict(kind='direct', status='host-turn', trigger='native-transcript', turn_id=turn_id, requests=[],
+                  link_key=link_key, reply_event_id=response_id, observed_input_id=event,
+                  prompt_digest=text_digest(prompt))
+    return _archive_host_reply(db, root, owner, event, origin, text, observation_id), True
+
+
+def record_direct_stop(*, root, platform, session_id, observation_id, evidence, text):
+    """Use a native parent chain for one Stop, preserving the original address on replay."""
+    validate_identity(platform, session_id)
+    owner = dict(platform=platform, session_id=session_id)
+    with _transaction(root) as db:
+        address, _ = _link_host_reply(db, root, owner, link_key=evidence['link_key'], prompt=evidence['prompt'],
+            turn_id=evidence['turn_id'], response_id=evidence['reply_event_id'], text=text, observation_id=observation_id)
+        return address
+
+
+def record_host_reply(*, root, platform, session_id, transaction, **pair):
+    """Bind an adapter's terminal reply to one previously observed native input."""
+    validate_identity(platform, session_id)
+    with _transaction(root, transaction) as db:
+        _, inserted = _link_host_reply(db, root, dict(platform=platform, session_id=session_id), **pair)
+        return inserted
+
+
+def record_host_input(*, root, platform, session_id, source_profile, turn_id, trigger, prompt, transaction):
+    """Stage an open native task without re-activating an older input on polling."""
+    validate_identity(platform, session_id)
+    if not all(isinstance(s, str) and s.strip() for s in (source_profile, turn_id, trigger, prompt)):
+        raise ValueError('Incomplete native input')
+    owner = dict(platform=platform, session_id=session_id)
+    with _transaction(root, transaction) as db:
+        prior = db.execute("""SELECT json_extract(origin_json,'$.source_profile') FROM core_reply_origins
+            WHERE platform=? AND session_id=? AND json_extract(origin_json,'$.status')='host-turn'
+            LIMIT 1""", (platform, session_id)).fetchone()
+        if prior is not None and prior[0] != source_profile:
+            raise ValueError('Conflicting or unknown native task profile')
+        prefix = 'host-profile:'
+        key = prefix + json.dumps([source_profile, turn_id, trigger])
+        keys = _keyed_inputs(db, **owner)
+        for previous in keys:
+            if previous.startswith(prefix):
+                profile, turn, _ = json.loads(previous[len(prefix):])
+                if profile != source_profile:
+                    raise ValueError('Conflicting native task profile')
+                if turn == turn_id and key != previous:
+                    raise ValueError('Conflicting native task trigger')
+        if key in keys:
+            rows = keys[key]
+            if len(rows) != 1 or rows[0][2] != text_digest(prompt):
+                raise ValueError('Conflicting native input')
+            event = rows[0][0]
+        else:
+            if turn_id in keys:
+                raise ValueError('Native turn already archived with a legacy key')
+            observation = build_input_observation(**owner, raw_input=prompt)
+            record_turn(root=root, **owner, transaction=db, raw_input=prompt, recording_path='host-turn',
+                        observation=observation, link_key=key)
+            event = observation['input_event_id']
+        return dict(**owner, ledger_root=str(root), input_event_id=event, turn_id=turn_id)
+
+
+def record_host_turn(*, root, platform, session_id, source_profile, turn_id, trigger, prompt, response_id, text,
+                     transaction):
+    """Store one completed host pair without inventing an intent or a model-declared answer target."""
+    validate_identity(platform, session_id)
+    if not all(isinstance(s, str) and s.strip() for s in (source_profile, turn_id, trigger, prompt, response_id, text)):
+        raise ValueError('Incomplete native turn')
+    owner = dict(platform=platform, session_id=session_id)
+    with _transaction(root, transaction) as db:
+        # Keep native task IDs addressable, but never merge separate profiles into one archive.
+        prior = db.execute("""SELECT json_extract(origin_json,'$.source_profile') FROM core_reply_origins
+            WHERE platform=? AND session_id=? AND json_extract(origin_json,'$.status')='host-turn'
+            LIMIT 1""", (platform, session_id)).fetchone()
+        if prior is not None and prior[0] != source_profile:
+            raise ValueError('Conflicting or unknown native task profile')
+        saved = db.execute("""SELECT reply_event_id,origin_json,reply_key FROM core_reply_origins
+            WHERE platform=? AND session_id=? AND (reply_event_id=? OR json_extract(origin_json,'$.turn_id')=?)""",
+            (platform, session_id, response_id, turn_id)).fetchall()
+        if saved:
+            final, raw, address = saved[0]
+            old = json.loads(raw)
+            if (len(saved) == 1 and final == response_id and old.get('turn_id') == turn_id
+                    and old.get('trigger') == trigger and old.get('prompt_digest') == text_digest(prompt)
+                    and read_reply_text(db, platform, session_id, address)['text'] == text):
+                return False
+            raise ValueError('Conflicting native turn or response ID')
+        receipt = record_host_input(root=root, **owner, source_profile=source_profile, turn_id=turn_id,
+                                    trigger=trigger, prompt=prompt, transaction=db)
+        event = receipt['input_event_id']
+        origin = dict(kind='direct', status='host-turn', trigger=trigger, turn_id=turn_id, requests=[],
+                      source_profile=source_profile,
+                      reply_event_id=response_id, observed_input_id=event, prompt_digest=text_digest(prompt))
+        _archive_host_reply(db, root, owner, event, origin, text)
+        return True
+
+
+def reply_traces(*, root, platform, session_id, reply_key=None, include_parent=False):
+    """Read archival evidence separately from the model's explicitly named answer targets."""
+    validate_identity(platform, session_id)
+    with _read_connection(root) as db:
+        if db is None or not _has_table(db, 'core_reply_texts'):
+            return []
+        return _shared_module('reply_traces').read(db, platform, session_id, reply_key, include_parent,
+            has_origins=_has_table(db, 'core_reply_origins'), read_reply=read_reply_text, read_inputs=_read_input_texts,
+            keyed_inputs=_keyed_inputs, digest=json_digest)
 
 
 def replies_for_input(*, root, platform, session_id, input_event_id):
@@ -3413,7 +3624,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True))
         return 0
     try:
-        paths, state = _write_turn(
+        _, state = _write_turn(
             root=root,
             platform=args.platform,
             session_id=session_id,
@@ -3427,7 +3638,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.snapshot:
         result = consumer_snapshot(state)
     else:
-        result = {key: str(value) for key, value in paths.items()}
+        result = session_coordinates(root, args.platform, session_id)
         if delta is not None and args.expected_input_event_id is not None:
             result.update(answered_input_event_id=state["answered_input_event_id"],
                           ledger_revision=state["ledger_revision"])

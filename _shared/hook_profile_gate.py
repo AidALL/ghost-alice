@@ -280,6 +280,13 @@ def _decode_payload(payload: str) -> str:
         raise HookCommandRejected("hook payload decode failed") from exc
 
 
+def _child_text(stream: bytes | str) -> str:
+    """Apply subprocess text decoding and universal newlines on output only."""
+    if isinstance(stream, str):
+        return stream
+    return stream.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _read_stdin() -> str:
     try:
         return read_stdin_utf8()
@@ -679,7 +686,8 @@ def _run(hook_id: str, payload: str, *, platform: str | None = None, binding=Non
         except Exception as error:  # noqa: BLE001 - Ghost-ALICE's own step fails without stopping the hook (P5)
             native_intake_failure = _record_native_intake_failure(env, hook_payload, error)
     child_env = dict(env)
-    # subprocess.run encodes the pipe as UTF-8 below; Python children must decode the same bytes independently of the Windows console code page.
+    # A text-mode Windows pipe would expand LF to CRLF and even change existing CRLF.
+    # Python children must decode the original UTF-8 independently of the console code page.
     child_env["PYTHONIOENCODING"] = "utf-8"
     # Node's ledger reader must use the same selected Python as this runner,
     # including installed interpreters outside the child's PATH.
@@ -693,15 +701,13 @@ def _run(hook_id: str, payload: str, *, platform: str | None = None, binding=Non
     try:
         result = subprocess.run(
             argv,
-            input=stdin_text if stdin_text else None,
+            input=stdin_text.encode("utf-8", errors="replace") if stdin_text else None,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             env=child_env,
             check=False,
         )
-        stdout, stderr, child_exit_code = result.stdout, result.stderr, result.returncode
+        stdout, stderr = map(_child_text, (result.stdout, result.stderr))
+        child_exit_code = result.returncode
     except OSError as error:
         launch_failure = dict(error=type(error).__name__, errno=error.errno, detail=str(error))
         stdout, stderr, child_exit_code = '', f'{hook_id}: runner could not start the hook: {type(error).__name__}: {error}\n', None

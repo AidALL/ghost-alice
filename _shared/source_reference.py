@@ -5,6 +5,7 @@ import base64
 from contextlib import closing
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 
@@ -48,9 +49,25 @@ def matches_input(text, binding):
         return False
 
 
+def io_path(path, *, walk=False):
+    """Use extended Windows names only for filesystem access, never as stored locators."""
+    path = Path(path)
+    if os.name != 'nt' or not path.is_absolute():
+        return path
+    name = str(path)
+    if name.startswith(('\\\\?\\', '\\\\.\\')) or '..' in path.parts:
+        return path
+    # Recursive searches can reach a long child even from a short directory.
+    if not walk and len(name.encode('utf-16-le', 'surrogatepass')) < 248 * 2:
+        return path
+    if name.startswith('\\\\'):
+        return Path('\\\\?\\UNC\\' + name[2:])
+    return Path('\\\\?\\' + name)
+
+
 def _scan(path, length=None):
     digest, count = hashlib.sha256(), 0
-    with Path(path).open('rb') as stream:
+    with io_path(path).open('rb') as stream:
         while length is None or count < length:
             block = stream.read(65536 if length is None else min(65536, length-count))
             if not block:
@@ -167,7 +184,7 @@ def verify_source(reference, *, storage_root=None):
 def source_bytes(reference, *, storage_root=None):
     """Authenticate the entire recorded prefix, requiring EOF for fixed sources."""
     validate_source_reference(reference)
-    with _file_source_path(reference, storage_root).open('rb') as stream:
+    with io_path(_file_source_path(reference, storage_root)).open('rb') as stream:
         raw = stream.read(reference['byte_length'])
         more = bool(stream.read(1))
     if (len(raw) != reference['byte_length'] or (more and not reference['appendable'])
