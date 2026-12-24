@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -2567,7 +2568,11 @@ class InstallOrderTests(CliCase):
         ctx = make_context(self.home, "claude", args=["alpha"])
         ctx.skills_dir.mkdir(parents=True)
         for name in ("_shared", "task-router"):
-            (ctx.skills_dir / name).symlink_to(self.source / name)
+            if os.name == "nt":
+                subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(ctx.skills_dir / name),
+                                str(self.source / name)], capture_output=True, check=True)
+            else:
+                (ctx.skills_dir / name).symlink_to(self.source / name, target_is_directory=True)
         shutil.copytree(self.source / "alpha", ctx.skills_dir / "alpha")
 
         def source_disappears(*args):

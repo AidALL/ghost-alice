@@ -17,16 +17,16 @@ Copy the command for your system, paste it and press Enter. You can start in any
 ### Windows · PowerShell
 
 ```text
-if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { & "$HOME/ghost-alice/install.cmd" } }
+if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOME/.ghost-alice/bin/ghost-alice.cmd" update } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { & "$HOME/ghost-alice/install.cmd" } }
 ```
 
 ### Linux · macOS · WSL — Terminal
 
 ```bash
-if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
+if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
 ```
 
-The installer downloads the latest files from `main` and installs Ghost-ALICE for Claude Code and Codex if it finds them. On later runs, it updates the Core skills you selected for each app, skipping discontinued skills.
+The standard installer gets `main` and sets up every detected app for your user account. Claude Code, Codex, Antigravity and Aside share the same Core. This also covers projects you create later. Open each app once so it creates its settings folder.
 
 When the installer lists apps, type `y` and press Enter to request a normal exit if you agree. If any apps stay open, the installer asks separately before forcing them to quit. Unsaved work may be lost. Reopen the apps after installation.
 
@@ -59,8 +59,10 @@ If you previously selected specific apps or skills, see [Update](#update). If in
 
 ## Install from a repository folder or release archive
 
-- macOS, Linux, WSL, or Git Bash: `bash install.sh ...`
-- From a checkout in Windows Command Prompt or PowerShell: `.\install.cmd ...`. The `cmd` examples below use Command Prompt.
+- On Windows, double-click `install.cmd` or run `.\install.cmd` in PowerShell.
+- On macOS, Linux, WSL or Git Bash, run `bash install.sh`.
+
+The installer detects apps automatically. [Aside and Antigravity](../reference/project-adapters.md) record eligible new conversations across projects. The local Aside reader starts at installation and sign-in.
 
 On Windows, `install.cmd` keeps the native wrapper path, Python 3.11+ installer contract, UTF-8 console setup, and `-NoProfile -ExecutionPolicy Bypass`. This handles PowerShell execution policy blocks and does not change the user or machine execution policy.
 

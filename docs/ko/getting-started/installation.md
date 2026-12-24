@@ -17,16 +17,16 @@ Ghost-ALICE는 앱이 전달한 사용자 입력 원문과 답변 본문을 이 
 ### Windows · PowerShell
 
 ```text
-if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { & "$HOME/ghost-alice/install.cmd" } }
+if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOME/.ghost-alice/bin/ghost-alice.cmd" update } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { & "$HOME/ghost-alice/install.cmd" } }
 ```
 
 ### Linux · macOS · WSL — 터미널
 
 ```bash
-if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
+if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
 ```
 
-인스톨러는 `main`에서 최신 파일을 받아 Claude Code와 Codex 중 설치된 앱에 Ghost-ALICE를 설치합니다. 이미 설치했다면 각 앱에서 선택한 Core 스킬 중 지금도 제공하는 스킬을 갱신합니다.
+기본 설치 한 번으로 Claude Code, Codex, Antigravity, Aside 중 설정 폴더가 있는 모든 앱에 `main`의 최신 Core를 설치합니다. 나중에 만든 프로젝트에도 바로 적용됩니다. 처음 쓰는 앱이라면 설치 전에 한 번 열어 설정 폴더를 만들어 주세요.
 
 앱 종료 질문이 나오면 목록을 확인하고 정상 종료에 동의할 때만 `y`와 Enter를 누르세요. 앱이 계속 실행 중이면 인스톨러가 강제 종료할지 따로 묻습니다. 저장하지 않은 작업은 사라질 수 있습니다. 설치가 끝나면 앱을 다시 여세요.
 
@@ -59,8 +59,10 @@ Git이 `already exists`라고 표시하면 홈 폴더에 `ghost-alice` 폴더가
 
 ## 저장소 폴더나 릴리스 압축 파일에서 설치하기
 
-- macOS, Linux, WSL, Git Bash: `bash install.sh ...`
-- Windows 명령 프롬프트 또는 PowerShell에서 체크아웃의 인스톨러 실행: `.\install.cmd ...`. 아래 `cmd` 예시는 명령 프롬프트용입니다.
+- Windows에서는 `install.cmd`를 두 번 클릭하거나 PowerShell에서 `.\install.cmd`를 실행하세요.
+- macOS, Linux, WSL, Git Bash에서는 `bash install.sh`를 실행하세요.
+
+플랫폼이나 프로젝트를 지정할 필요가 없습니다. [Aside와 Antigravity 전역 연동](../reference/project-adapters.md)에는 새 작업 기록이 포함됩니다. Aside의 로컬 기록기는 설치 직후와 로그인 때 실행됩니다.
 
 Windows에서는 `install.cmd`가 기본 래퍼를 통해 인스톨러를 실행합니다. Python 3.11 이상을 요구하고 콘솔을 UTF-8로 설정하며 `-NoProfile -ExecutionPolicy Bypass`를 사용합니다. PowerShell 실행 정책으로 인한 차단을 처리하되 사용자나 컴퓨터의 실행 정책은 변경하지 않습니다.
 

@@ -15,22 +15,22 @@ Ghost-ALICE는 앱이 전달한 사용자 입력 원문과 답변 본문을 이 
 ### Windows · PowerShell
 
 ```text
-if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { & "$HOME/ghost-alice/install.cmd" } }
+if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOME/.ghost-alice/bin/ghost-alice.cmd" update } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { & "$HOME/ghost-alice/install.cmd" } }
 ```
 
 ### Linux · macOS · WSL — 터미널
 
 ```bash
-if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
+if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
 ```
 
-인스톨러는 `main`에서 최신 파일을 받아 Claude Code와 Codex 중 설치된 앱에 Ghost-ALICE를 설치합니다. 이미 설치했다면 각 앱에서 선택한 Core 스킬 중 지금도 제공하는 스킬을 갱신합니다.
+기본 설치 한 번으로 Claude Code, Codex, Antigravity, Aside 중 설정 폴더가 있는 모든 앱에 `main`의 최신 Core를 설치합니다. 나중에 만든 프로젝트에도 바로 적용됩니다. 처음 쓰는 앱이라면 설치 전에 한 번 열어 설정 폴더를 만들어 주세요.
 
 앱 종료 질문이 나오면 목록을 확인하고 정상 종료에 동의할 때만 `y`와 Enter를 누르세요. 앱이 계속 실행 중이면 인스톨러가 강제 종료할지 따로 묻습니다. 저장하지 않은 작업은 사라질 수 있습니다. 설치가 끝나면 앱을 다시 여세요.
 
 [설치가 멈췄을 때](./docs/ko/getting-started/installation.md#설치가-멈췄을-때) · [운영체제별 설치 안내](./docs/ko/getting-started/installation.md)
 
-Aside와 Antigravity는 [프로젝트 어댑터 안내](./docs/ko/reference/project-adapters.md)를 참고하세요. 소스에서 별도 명령을 실행하면 지정한 프로젝트에 지침과 스킬을 설치합니다. Aside에서는 선택한 작업이나 프로젝트의 새 작업에서 입력과 응답을 동기화할 수 있습니다. Antigravity에서는 이벤트 관찰과 검증된 사용자 입력·최종 답변 기록을 각각 켤 수 있습니다.
+[Aside와 Antigravity](./docs/ko/reference/project-adapters.md)는 프로젝트별 설정이 필요 없습니다. Aside의 로컬 기록기는 설치 직후와 로그인 때 실행되어 새 작업을 기록합니다. Antigravity는 사용자 전역 훅을 씁니다.
 
 ## 공개 릴리스 0.8.0
 

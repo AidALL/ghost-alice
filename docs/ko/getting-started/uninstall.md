@@ -17,6 +17,8 @@
 
 ## 제거 범위 선택
 
+전체 제거에는 `~/.ghost-alice/adapters/manifest.json`에 기록된 Aside와 Antigravity의 전역 설정도 포함됩니다. 설치한 Aside 기록기를 중지하고 로그인 항목을 제거합니다. 로컬 대화 기록과 따로 설치한 프로젝트 어댑터는 남습니다.
+
 | 목표 | 실행 명령 | 참고 |
 | --- | --- | --- |
 | Ghost-ALICE 관리 대상 전체 제거 | `bash install.sh --uninstall` | 기록된 대상 전체를 제거합니다 |

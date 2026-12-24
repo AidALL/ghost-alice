@@ -79,7 +79,7 @@
           </div>
           <div>
             <h3>Supported apps</h3>
-            <p>You can use Ghost-ALICE’s shared instructions and skills in Claude Code and Codex.</p>
+            <p>You can use Ghost-ALICE’s shared instructions and skills in Claude Code, Codex, Antigravity and Aside.</p>
           </div>
         </div>
       </section>
@@ -108,7 +108,7 @@
           </li>
           <li>
             <h3>App support and diagnostics</h3>
-            <p>You can now <a href="./docs/reference/project-adapters.html">set up Aside and Antigravity per project</a>. We plan to support more apps and make it easier to check which skills and hooks work in each one.</p>
+            <p>One install now covers <a href="./docs/reference/project-adapters.html">Aside and Antigravity across projects</a>. We plan to support more apps and make it easier to check which skills and hooks work in each one.</p>
           </li>
         </ol>
       </section>
@@ -154,11 +154,11 @@
         </div>
         <div class="platform">
           <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
-          <details><summary>Show command</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
+          <details><summary>Show command</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
         </div>
         <div class="platform">
           <h3><span>Linux · macOS · WSL <small>Terminal</small></span></h3>
-          <details><summary>Show command</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
+          <details><summary>Show command</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
         </div>
         <div class="notes">
           <p>Git is required. Check which apps will close and enter <code>y</code> only if you agree. Reopen the apps after installation.</p>

@@ -15,22 +15,22 @@ Install [Git](https://git-scm.com/downloads) first. Windows also requires [Power
 ### Windows · PowerShell
 
 ```text
-if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { & "$HOME/ghost-alice/install.cmd" } }
+if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOME/.ghost-alice/bin/ghost-alice.cmd" update } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { & "$HOME/ghost-alice/install.cmd" } }
 ```
 
 ### Linux · macOS · WSL — Terminal
 
 ```bash
-if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
+if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
 ```
 
-The installer downloads the latest files from `main` and installs Ghost-ALICE for Claude Code and Codex if it finds them. On later runs, it updates the Core skills you selected for each app, skipping discontinued skills.
+The standard installer gets `main` and sets up every detected app for your user account. Claude Code, Codex, Antigravity and Aside share the same Core. This also covers projects you create later. Open each app once so it creates its settings folder.
 
 When the installer lists apps, type `y` and press Enter to request a normal exit if you agree. If any apps stay open, the installer asks separately before forcing them to quit. Unsaved work may be lost. Reopen the apps after installation.
 
 [If installation stops](./docs/getting-started/installation.md#if-installation-stops) · [Installation guide](./docs/getting-started/installation.md)
 
-For Aside or Antigravity, see [project adapters](./docs/reference/project-adapters.md). The source command installs instructions and skills in one project. Aside can follow a selected task or new tasks in the project. Antigravity can observe events and record verified user inputs and final responses. Enable each option separately.
+[Aside and Antigravity](./docs/reference/project-adapters.md) need no project setup. Aside starts a local reader at installation and sign-in. It follows new eligible tasks across projects. Antigravity uses user hooks.
 
 ## Published release 0.8.0
 

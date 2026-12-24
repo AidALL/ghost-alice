@@ -60,7 +60,7 @@
               <tr><th scope="row">Host app</th><td>Claude Code</td><td>Codex</td></tr>
             </table>
           </div>
-          <p class="project-support"><a href="./docs/reference/project-adapters.html">Set up Aside and Antigravity per project <span aria-hidden="true">→</span></a></p>
+          <p class="project-support"><a href="./docs/reference/project-adapters.html">How Aside and Antigravity work across projects <span aria-hidden="true">→</span></a></p>
         </div>
         <fieldset class="examples">
           <legend>Example task</legend>
@@ -95,11 +95,11 @@
         </div>
         <div class="platform">
           <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
-          <details><summary>Show command</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
+          <details><summary>Show command</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
         </div>
         <div class="platform">
           <h3><span>Linux · macOS · WSL <small>Terminal</small></span></h3>
-          <details><summary>Show command</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
+          <details><summary>Show command</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
         </div>
         <div class="notes">
           <p>Check the <a href="./docs/getting-started/installation.html#close-programs-before-installation">list of apps</a> and enter <code>y</code> to request a normal exit if you agree. The installer asks separately before forcing remaining apps to quit. Unsaved work may be lost. Reopen the apps after installation. <a href="https://git-scm.com/downloads">Git required</a> · <a href="https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows">Windows requires PowerShell 7.6+</a></p>
@@ -118,7 +118,7 @@
     <section class="wrap block" id="how-it-works" aria-labelledby="how-heading">
       <h2 id="how-heading">How it works</h2>
       <div class="explanation">
-        <p>On first installation, the installer looks for the settings folders for Claude Code and Codex and adds instructions, skills and hooks to the apps it finds. The AI follows the instructions. Hooks record the activity the app reports, and Core keeps the session records in a local database.</p>
+        <p>One install covers Claude Code, Codex, Antigravity and Aside wherever their user settings exist. Antigravity uses user hooks. A local Aside reader starts at installation and sign-in to record new eligible tasks across projects.</p>
         <p>The app controls tool permissions and displays the answer. A Ghost-ALICE Stop notice cannot change the answer or start another task.</p>
         <p><strong>Reply delivery</strong> · The AI submits the answer once. The app displays it. Core stores the answer the app sends at Stop and links the input and work selection it can confirm. When needed, an authorized reviewer retrieves the answer by key.</p>
         <p>When another conversation sends a request to Codex, Core links the original text and source to the reply when it can verify them. It keeps the reply even if it cannot find the request.</p>

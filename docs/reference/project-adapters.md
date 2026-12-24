@@ -1,6 +1,23 @@
-# Aside and Antigravity project adapters
+# Aside and Antigravity for all projects
 
 [한국어](../ko/reference/project-adapters.md) · [Installation guide](../getting-started/installation.md)
+
+Run the standard installer once. On Windows, open `install.cmd`. On macOS or Linux, run `bash install.sh`. It detects existing user profiles and installs the shared contract and Core skills in `~/.ghost-alice/adapters/`. New and existing projects need no setup. The installer leaves project folders and application binaries alone.
+
+## What runs automatically
+
+- **Aside** gets a managed block in each numeric profile’s `~/.aside/u/N/AGENTS.md` and a skill under `skills/ghost-alice/`. A local reader starts now and at sign-in. It reads `state.db` in read-only mode and saves eligible new task inputs and final text replies in the local Core ledger. Tasks already present when the reader starts are excluded. This includes ordinary new tasks across projects and standalone tasks. Private, temporary, detached, branched and automated tasks are excluded.
+- **Antigravity** gets a rule, a skill and three user hooks under `~/.gemini/config/`. The hooks verify conversation identity and transcript evidence. A project hook and a user hook reporting the same turn share a record. The installer leaves other hooks and trust settings alone.
+
+## After an app update
+
+The Aside reader closes the database after each poll and retries a lock or replacement. An app update can still reset user settings or change the database schema. Run the standard installer again to restore missing files. It preserves other instructions and refuses to overwrite edited managed content. The installer’s `--doctor` checks files and schema. An incompatible schema needs a reader update. File checks alone cannot establish that an app loaded its instructions.
+
+Full removal stops the managed reader and removes its sign-in item, user hooks and managed files. It retains the ledger and any earlier project installations.
+
+## Optional setup for a single project
+
+The following sections describe the separate project installer and its recording options. You can skip them after a standard install.
 
 Use Git and Python 3.11 or later. Run these commands in the Ghost-ALICE Git checkout that contains this script. Replace `path/to/project` with the existing project folder you open in the app. To select just one app, include only its name.
 

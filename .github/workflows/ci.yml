@@ -27,8 +27,12 @@ jobs:
         run: git fetch --no-tags --depth=1 origin (Get-Content scripts/tests/_fixtures/junction-installer-commit.txt) tag v0.6.0
       - name: Check the Windows launcher when an update replaces its own file
         run: python -m unittest -v scripts.tests.test_thin_shells.ThinInstallCmdTests
-      - name: Check project adapters and input recording on Windows
-        run: python -B -m unittest -v scripts.tests.test_project_adapters
+      - name: Check user and project adapters and input recording on Windows
+        run: >-
+          python -B -m unittest
+          scripts.tests.test_global_adapters scripts.tests.test_ag_global scripts.tests.test_aside_profile
+          scripts.tests.test_project_adapters scripts.tests.test_aside_sync scripts.tests.test_ag_reply
+          _shared.test_aside_login
       - name: Check Windows process discovery, shutdown consent and process lifetime
         run: >-
           python -m unittest -v
