@@ -1,10 +1,11 @@
 """Compose gateway inventory, planning and transaction effects behind the public CLI.
 
 `install` registers or refreshes the gateway service: it reads the runtime target from the install
-record, writes the launch agent, `state.json` and the Codex provider blocks, starts the service, confirms
+record, writes the launch agent, launcher, `state.json` and the Codex provider blocks, starts the service, confirms
 readiness and writes the record's `service` section. After that commit, the state folder's `backups/` keeps
 the five newest registrations and the one the record names. It copies no module: the service runs from the
-runtime the installer publishes. `detach` unregisters the service the record names. Registration
+runtime the installer publishes. `launcher` gives an existing job its named executable without
+rewriting the provider configuration. `detach` unregisters the service the record names. Registration
 requires Python 3.14+ with compression.zstd; detachment runs on Python 3.11+. Both take the installer's
 lock when no installer holds it.
 """
@@ -122,6 +123,26 @@ def _keep_recent_backups(home, backups):
     state_retention.apply('gateway-config-backups', backups, protect=[recorded] if recorded else [])
 
 
+def install_launcher(*, apply_changes=False, runtime_root=None):
+    """Upgrade the recorded command. A Core publish only selects a gateway using its runtime."""
+    if sys.platform != 'darwin':
+        raise GatewayBlocked('The gateway launcher requires macOS')
+    home = Path.home()
+    io = _effects(home)
+    with platform.operation_lock(home, apply_changes=apply_changes):
+        service = _read_record(home).get('service')
+        if runtime_root is not None and (not service or Path(service['runtime_root']) != runtime_root):
+            return dict(status='not-applicable')
+        if not service:
+            raise GatewayBlocked('Register the gateway before updating its launcher')
+        observed = inventory.registration(service, io, include_config=False)
+        plan = planning.launcher_plan(observed, service, domain=platform.service_domain(sys.platform),
+                                      now=datetime.now(timezone.utc).isoformat())
+        if plan is None:
+            return dict(status='unchanged', service=LABEL)
+        return execute(plan, io, apply_changes=apply_changes)
+
+
 def detach(*, apply_changes=APPLY_UNSET, confirm=APPLY_UNSET, home=None, io=None, host_platform=None):
     """Unregister the service the install record names; `missing` when it names none."""
     apply_changes = resolve_apply_changes(apply_changes, confirm, default=False)
@@ -150,16 +171,19 @@ def _print_blocked(exc):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ['detach']:
-        parser = argparse.ArgumentParser(description='Unregister the gateway service the install record names')
-        parser.add_argument('--user-home', type=Path)
+    if argv[:1] in (['detach'], ['launcher']):
+        launcher = argv[0] == 'launcher'
+        parser = argparse.ArgumentParser(description='Name the existing gateway launch command' if launcher else
+                                         'Unregister the gateway service the install record names')
+        if not launcher:
+            parser.add_argument('--user-home', type=Path)
         parser.add_argument('--apply', '--confirm', dest='apply_changes', action='store_true')
         args = parser.parse_args(argv[1:])
         kwargs = dict(apply_changes=args.apply_changes)
-        if args.user_home is not None:
+        if not launcher and args.user_home is not None:
             kwargs['home'] = args.user_home
         try:
-            result = detach(**kwargs)
+            result = install_launcher(**kwargs) if launcher else detach(**kwargs)
         except (GatewayBlocked, GatewayServiceError, GatewayFailure) as exc:
             _print_failure(exc)
             return exc.exit_code

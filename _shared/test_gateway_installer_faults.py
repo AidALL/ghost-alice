@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import signal
 import socket
@@ -27,7 +28,7 @@ import content_digest  # noqa: E402
 import context_gateway_install as gateway  # noqa: E402
 import install_lock  # noqa: E402
 import installed_payload  # noqa: E402
-from context_gateway_model import GatewayBlocked  # noqa: E402
+from context_gateway_model import GatewayBlocked, digest  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPANION = 'session-intent-analyzer/scripts/session_intent_ledger.py'
@@ -195,6 +196,9 @@ class GatewayInstallerSubprocessTests(unittest.TestCase):
 
     def snapshot_owned(self):
         paths = [self.codex / 'config.toml', self.agent, self.state / 'state.json', installed_payload.path(self.ghost)]
+        launcher = self.state / 'Ghost-ALICE Context Gateway'
+        if launcher.exists():
+            paths.append(launcher)
         return {p: (p.read_bytes(), stat.S_IMODE(p.stat().st_mode)) for p in paths}
 
     def runtime_files(self):
@@ -247,9 +251,33 @@ class GatewayInstallerSubprocessTests(unittest.TestCase):
         self.assertEqual((result.returncode, body['action']), (0, 'detached'))
         self.assertEqual((self.codex / 'config.toml').read_text(), 'model="native"\n')
         self.assertFalse(self.agent.exists())
+        self.assertFalse((self.state / 'Ghost-ALICE Context Gateway').exists())
         self.assertTrue((self.state / 'state.json').exists())
         self.assertIsNone(self.service())
         self.assertEqual(stat.S_IMODE((self.codex / 'config.toml').stat().st_mode), original[self.codex / 'config.toml'][1])
+
+    def test_launcher_upgrade_restarts_the_existing_listener_with_its_original_python(self):
+        self.seed()
+        # Recreate the on-disk registration of a direct Python job.
+        state_file = self.state / 'state.json'
+        state = json.loads(state_file.read_bytes())
+        del state['launcher_digest']
+        state_file.write_text(json.dumps(state))
+        plist = plistlib.loads(self.agent.read_bytes())
+        launcher = Path(plist['ProgramArguments'][0])
+        self.assertEqual(launcher, self.state / 'Ghost-ALICE Context Gateway')
+        launcher.unlink()
+        plist['ProgramArguments'][0] = sys.executable
+        self.agent.write_bytes(plistlib.dumps(plist))
+        self.write_record({'service': dict(self.service(), state_digest=digest(state_file.read_bytes()),
+                                           launch_agent_digest=digest(self.agent.read_bytes()))})
+        config = self.codex / 'config.toml'
+        original = config.read_bytes(), config.stat().st_ino
+        result, body = self.run_cli(arguments=['launcher', '--apply'])
+        self.assertEqual((result.returncode, body.get('status')), (0, 'installed'), result.stderr)
+        self.assertEqual((config.read_bytes(), config.stat().st_ino), original)
+        self.assertEqual(Path(plistlib.loads(self.agent.read_bytes())['ProgramArguments'][0]), launcher)
+        self.assertTrue(gateway.platform.ready(state))
 
     def selected_removal(self, names, *, remaining=True, fault=''):
         """Remove owned discovery copies while the gateway runs from its separate runtime."""

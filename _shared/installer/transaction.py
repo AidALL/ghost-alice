@@ -732,7 +732,7 @@ def _command_targets(ctx: "Context") -> list[dict]:
 
 def sync_runtime_shared(ctx: "Context") -> bool:
     """Publish `<checkout>/_shared` and the runtime companions under the runtime root, and the commands in `bin/`,
-    in one request; one publish, so a registered gateway stops and starts once."""
+    in one request. Migrate a registered direct-Python gateway only after that publish commits."""
     shared = _shared_target()
     if not shared.path.is_dir():
         return True
@@ -747,6 +747,11 @@ def sync_runtime_shared(ctx: "Context") -> bool:
         report.error(f"Staged copy replace failed: {runtime_root / '_shared'}")
         return False
     report.detail_ok("runtime _shared -> copied")
+    try:
+        gateway_participant.upgrade_launcher(runtime_root)
+    except (OSError, ValueError) as exc:
+        report.error(f"Runtime published, but the gateway launcher update failed: {exc}")
+        return False
     return True
 
 

@@ -2,7 +2,7 @@
 
 The judgment `affects` answers whether a publish or a removal touches the service's code: it compares
 the install locations the publisher names with the install record's `service.runtime_root` (a location
-equal to it, under it or above it) and with the three service files. It never resolves links, and the
+equal to it, under it or above it) and with the service files, including the named launcher. It never resolves links, and the
 data roots the service reads are not inputs. `GatewayParticipant` applies that judgment at the four
 points of a publish: it stops the service before the files change, starts it after, confirms readiness
 and records the restart. `removal` applies it to the roots a removal deletes and detaches the service
@@ -23,13 +23,15 @@ import plistlib
 import sys
 
 import context_gateway_install as gateway
+import context_gateway_inventory
 import context_gateway_platform as gateway_platform
 import installed_payload
 from context_gateway_model import GatewayBlocked, GatewayFailure, GatewayServiceError
-from context_gateway_plan import valid_state
+from context_gateway_plan import valid_state, validate_launcher
 from context_gateway_transaction import owned_service_state
 from installer import locations
 from installer.participant import PublishContext
+from macos_launcher import GATEWAY_NAME
 
 SERVICE_FILE_KEYS = ("launch_agent", "state_path", "config_path")
 
@@ -41,6 +43,15 @@ def _now() -> str:
 def _host(platform: str | None) -> str:
     """The operating system, read when the judgment runs."""
     return sys.platform if platform is None else platform
+
+
+def upgrade_launcher(runtime_root: Path) -> None:
+    """Migrate the matching macOS job under the install lock after a committed runtime publish."""
+    if sys.platform == 'darwin':
+        try:
+            gateway.install_launcher(apply_changes=True, runtime_root=runtime_root)
+        except (GatewayFailure, GatewayServiceError) as exc:
+            raise ValueError(f'{exc.code}: {exc}') from exc
 
 
 def _listener(path: Path) -> tuple[bytes, dict]:
@@ -84,8 +95,9 @@ def affects(service: dict, locations, *, remove_codex: bool = False) -> bool:
     if _touches(Path(service["runtime_root"]), locations):
         return True
     locations = [Path(location) for location in locations]
-    return any(file == location or location in file.parents
-               for file in (Path(service[key]) for key in SERVICE_FILE_KEYS) for location in locations)
+    files = [Path(service[key]) for key in SERVICE_FILE_KEYS]
+    files.append(Path(service["state_path"]).with_name(GATEWAY_NAME))
+    return any(file == location or location in file.parents for file in files for location in locations)
 
 
 def recovery_participants(ctx: PublishContext, states: dict | None, original_record: dict | None) -> list:
@@ -173,6 +185,8 @@ class GatewayParticipant:
             return
         if self.platform != "darwin":
             raise GatewayBlocked("The registered gateway service needs its macOS launchctl owner to stop and start it")
+        observed = context_gateway_inventory.registration(self.service, self.effects, include_config=False)
+        validate_launcher(observed, self.service)
         try:
             self.was_running = owned_service_state(self.effects, self.domain, self.agent) == "running"
         except Exception as exc:

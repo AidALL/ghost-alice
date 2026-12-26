@@ -1,4 +1,4 @@
-"""The gateway registration command: it writes the three service files from the install record's runtime
+"""The gateway registration command: it writes the service files from the install record's runtime
 target, starts the service, confirms readiness and writes the record's `service` section. It copies no
 module. A refresh keeps the listener's port and scope when the service files are as the record says, and
 stops before any change when they are not.
@@ -6,6 +6,7 @@ stops before any change when they are not.
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import plistlib
 import subprocess
@@ -72,7 +73,7 @@ class ContextGatewayInstallTests(unittest.TestCase):
     def snapshot(self):
         reg = self.reg
         paths = [reg.config, installed_payload.path(reg.ghost), *reg.runtime_root.rglob('*')]
-        paths.extend(p for p in (reg.state_path, reg.agent) if p.exists())
+        paths.extend(p for p in (reg.state_path, reg.agent, reg.state_dir / 'Ghost-ALICE Context Gateway') if p.exists())
         return {p: p.read_bytes() for p in paths if p.is_file()}
 
     def mocked_install(self, args, *, running=False, **kwargs):
@@ -86,6 +87,145 @@ class ContextGatewayInstallTests(unittest.TestCase):
 
     def service(self):
         return self.reg.service()
+
+    def test_named_gateway_launcher_refresh_and_detach(self):
+        args, _ = self.installation_fixture()  # Upgrade a Python-only LaunchAgent.
+        self.mocked_install(args, running=True)
+        argv = plistlib.loads(self.reg.agent.read_bytes())['ProgramArguments']
+        launcher = self.reg.state_dir / 'Ghost-ALICE Context Gateway'
+        self.assertEqual(argv, [str(launcher), '-B', str(self.reg.program), '--config', str(self.reg.state_path)])
+        if os.name == 'posix':
+            self.assertEqual(launcher.stat().st_mode & 0o777, 0o700)
+            with subprocess.Popen([str(launcher), '-c', 'import os; print(os.getpid())'],
+                                  stdout=subprocess.PIPE, text=True) as probe:
+                self.assertEqual(int(probe.communicate(timeout=10)[0]), probe.pid)
+        self.mocked_install(args, running=True)
+        io = gateway_testing.FakeEffects(self.reg.root, running=True, agent=self.reg.agent)
+        install.detach(io=io, host_platform='darwin', apply_changes=True)
+        self.assertFalse(launcher.exists())
+        self.assertFalse(self.reg.agent.exists())
+
+    def test_gateway_preserves_foreign_and_edited_launchers(self):
+        args, _ = self.installation_fixture()
+        launcher = self.reg.state_dir / 'Ghost-ALICE Context Gateway'
+        launcher.write_bytes(b'foreign')
+        with self.assertRaises(GatewayBlocked):
+            self.mocked_install(args, running=True)
+        self.assertEqual(launcher.read_bytes(), b'foreign')
+        launcher.unlink()
+        self.mocked_install(args)
+        launcher.write_bytes(b'edited')
+        io = gateway_testing.FakeEffects(self.reg.root, running=True, agent=self.reg.agent)
+        with self.assertRaises(GatewayBlocked):
+            install.detach(io=io, host_platform='darwin', apply_changes=True)
+        with self.assertRaises(GatewayBlocked):
+            self.mocked_install(args, running=True)
+        self.assertEqual(io.calls, [])
+        self.assertEqual(launcher.read_bytes(), b'edited')
+
+    def launcher_command(self, io_adapter, *args):
+        output = io.StringIO()
+        with patch.object(install.sys, 'platform', 'darwin'), patch.object(install, '_effects', return_value=io_adapter), \
+             contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            try:
+                code = install.main(['launcher', *args])
+            except SystemExit as error:
+                self.fail(f'launcher command rejected ({error.code}): {output.getvalue()}')
+        return code, json.loads(output.getvalue())
+
+    def runtime_sync(self, native, *, published=True, host='darwin', runtime_root=None):
+        from installer import transaction
+        with patch.object(sys, 'platform', host), patch.object(install, '_effects', return_value=native), \
+             patch.object(transaction.locations, 'home', return_value=self.reg.root), \
+             patch.object(transaction.locations, 'runtime_root', return_value=runtime_root or self.reg.runtime_root), \
+             patch.object(transaction, 'record_source', return_value={'commit': 'a' * 40}), \
+             patch.object(transaction, 'publish', return_value=transaction.ToolResult(0 if published else 1)):
+            return transaction.sync_runtime_shared(None)
+
+    def test_core_update_automatically_names_existing_gateway_once(self):
+        _, original = self.installation_fixture()
+        reg = self.reg
+        native = gateway_testing.FakeEffects(reg.root, running=True, agent=reg.agent)
+        self.assertTrue(self.runtime_sync(native))
+        argv = plistlib.loads(reg.agent.read_bytes())['ProgramArguments']
+        self.assertEqual(argv[0], str(reg.state_dir / 'Ghost-ALICE Context Gateway'))
+        self.assertEqual(argv[1:], plistlib.loads(original[reg.agent])['ProgramArguments'][1:])
+        self.assertEqual(reg.config.read_bytes(), original[reg.config])
+        self.assertTrue(native.running)
+        self.assertEqual(self.service()['launch_agent_digest'], digest(reg.agent.read_bytes()))
+        named = self.snapshot()
+        native.calls.clear()
+        self.assertTrue(self.runtime_sync(native))
+        self.assertEqual(self.snapshot(), named)
+        self.assertEqual(native.calls, [])
+
+    def test_core_update_skips_unregistered_or_unrelated_gateway(self):
+        for registered in (False, True):
+            _, original = self.installation_fixture(service=registered)
+            reg = self.reg
+            native = gateway_testing.FakeEffects(reg.root, agent=reg.agent)
+            if registered:
+                self.assertTrue(self.runtime_sync(native, runtime_root=reg.root / 'other-runtime'))
+                self.assertTrue(self.runtime_sync(native, host='linux'))
+                self.assertFalse(self.runtime_sync(native, published=False))
+            else:
+                self.assertTrue(self.runtime_sync(native))
+            self.assertEqual(self.snapshot(), original)
+            self.assertEqual(native.calls, [])
+
+    def test_core_update_leaves_stopped_gateway_stopped_and_guards_local_edits(self):
+        self.installation_fixture()
+        reg = self.reg
+        native = gateway_testing.FakeEffects(reg.root, agent=reg.agent)
+        self.assertTrue(self.runtime_sync(native))
+        launcher = reg.state_dir / 'Ghost-ALICE Context Gateway'
+        self.assertTrue(launcher.is_file())
+        self.assertFalse(native.running)
+        launcher.write_bytes(b'local changes')
+        before = self.snapshot()
+        self.assertFalse(self.runtime_sync(native))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_launcher_command_preserves_unmarked_config_and_existing_interpreter(self):
+        args, _ = self.installation_fixture()
+        reg = self.reg
+        config = reg.config.read_bytes().replace((install.TABLE_BEGIN + '\n').encode(), b'')
+        reg.config.write_bytes(config)
+        installed_payload.update(reg.ghost, {'service': dict(self.service(), config_block_digest=None)})
+        with self.assertRaisesRegex(ValueError, 'provider blocks changed'):
+            self.mocked_install(args)
+        before = self.snapshot()
+        native = gateway_testing.FakeEffects(reg.root, running=True, agent=reg.agent)
+        code, plan = self.launcher_command(native)
+        self.assertEqual((code, plan['status']), (0, 'dry-run'))
+        self.assertEqual(self.snapshot(), before)
+        self.assertNotIn(str(reg.config), [change['path'] for change in plan['changes']])
+        with patch.object(sys, 'executable', '/another/python'):
+            code, result = self.launcher_command(native, '--apply')
+        self.assertEqual((code, result['status']), (0, 'installed'))
+        self.assertTrue(native.running)
+        self.assertEqual(reg.config.read_bytes(), config)
+        self.assertIsNone(self.service()['config_block_digest'])
+        argv = plistlib.loads(reg.agent.read_bytes())['ProgramArguments']
+        self.assertEqual(Path(argv[0]).name, 'Ghost-ALICE Context Gateway')
+        self.assertNotIn(b'/another/python', Path(argv[0]).read_bytes())
+        self.assertEqual(argv[1:], plistlib.loads(before[reg.agent])['ProgramArguments'][1:])
+        self.assertEqual(self.launcher_command(native, '--apply')[1]['status'], 'unchanged')
+        self.assertEqual(sum(action[0] == 'start' for action in native.calls), 1)
+
+    def test_launcher_does_not_activate_a_stopped_gateway(self):
+        self.installation_fixture()
+        native = gateway_testing.FakeEffects(self.reg.root)
+        self.assertEqual(self.launcher_command(native, '--apply')[0], 0)
+        self.assertFalse(native.running)
+        self.assertTrue((self.reg.state_dir / 'Ghost-ALICE Context Gateway').is_file())
+
+    def test_launcher_failure_restores_the_python_registration(self):
+        _, before = self.installation_fixture()
+        native = gateway_testing.FakeEffects(self.reg.root, running=True, agent=self.reg.agent, ready=[False, True])
+        self.assertEqual(self.launcher_command(native, '--apply')[0], 4)
+        self.assertTrue(native.running)
+        self.assertEqual(self.snapshot(), before)
 
     # Registration reads the record and copies nothing.
 

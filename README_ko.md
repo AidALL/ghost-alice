@@ -32,9 +32,9 @@ if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/gho
 
 [Aside와 Antigravity](./docs/ko/reference/project-adapters.md)는 프로젝트별 설정이 필요 없습니다. Aside의 로컬 기록기는 설치 직후와 로그인 때 실행되어 새 작업을 기록합니다. Antigravity는 사용자 전역 훅을 씁니다.
 
-## 공개 릴리스 0.8.1
+## 공개 릴리스 0.8.2
 
-[v0.8.1 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.1) · [웹사이트](https://aidall.github.io/ghost-alice/index_ko.html) · [릴리스 아키텍처](https://github.com/AidALL/ghost-alice/blob/v0.8.1/architecture_ko.md)
+[v0.8.2 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.2) · [웹사이트](https://aidall.github.io/ghost-alice/index_ko.html) · [릴리스 아키텍처](https://github.com/AidALL/ghost-alice/blob/v0.8.2/architecture_ko.md)
 
 `main` 최신판을 설치하거나 기존 설치본을 갱신하려면 [빠른 시작](#빠른-시작)에서 운영체제에 맞는 명령을 복사해 그대로 실행하세요. 로컬 저장소를 따로 갱신하려면 [업데이트 안내](./docs/ko/getting-started/installation.md#업데이트)를 참고하세요.
 

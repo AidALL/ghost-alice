@@ -42,8 +42,9 @@ class AsideLoginTests(unittest.TestCase):
         path, data = self.render("darwin")
         label = "org.ghost-alice.aside.12"
         self.assertEqual(path, self.home / "Library/LaunchAgents" / f"{label}.plist")
+        launcher = self.home / "Ghost ALICE/current/Ghost-ALICE Aside 12"
         self.assertEqual(plistlib.loads(data), {
-            "Label": label, "ProgramArguments": self.argv, "RunAtLoad": True,
+            "Label": label, "ProgramArguments": [str(launcher), *self.argv[1:]], "RunAtLoad": True,
         })
 
     def test_freedesktop_entry_runs_python_directly(self):

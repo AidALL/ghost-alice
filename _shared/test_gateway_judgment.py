@@ -1,7 +1,7 @@
 """The gateway judgment: does a publish or a removal touch the service's code?
 
 The judgment compares the install locations a publisher names with the record's `service.runtime_root`
-and the three service files. It never resolves links, and the data roots the service reads (`~/.codex`,
+and the service files. It never resolves links, and the data roots the service reads (`~/.codex`,
 `~/.claude`, the ledger) are not inputs. A removal without a `service` section asks launchd whether a
 service with the gateway's label is loaded and holds only when that service's program is inside a
 removal root.
@@ -72,6 +72,8 @@ class JudgmentTests(unittest.TestCase):
         self.assertTrue(gateway_participant.affects(SERVICE, [RUNTIME_ROOT]))
 
     def test_a_service_file_among_the_locations_touches_the_service(self):
+        launcher = Path(SERVICE["state_path"]).with_name("Ghost-ALICE Context Gateway")
+        self.assertTrue(gateway_participant.affects(SERVICE, [launcher]))
         for key in ("launch_agent", "state_path", "config_path"):
             with self.subTest(key=key):
                 self.assertTrue(gateway_participant.affects(SERVICE, [Path(SERVICE[key])]))

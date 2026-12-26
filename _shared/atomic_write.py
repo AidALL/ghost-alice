@@ -3,7 +3,7 @@
 `write_bytes` writes a temporary file beside the file it replaces, flushes it to disk and renames it over that file;
 `write_json` writes a value with a two-space indent, unescaped text and a final newline. Both check the path with
 `install_destination.assert_mutation_path` before anything is created, create the parent folder, keep the mode of the
-file they replace and, when the path is a symlink, replace the file the link resolves to and leave the link in place.
+file they replace unless given an explicit mode and, when the path is a symlink, replace the file the link resolves to and leave the link in place.
 The path check follows the active install destination when one is set; otherwise it reads `GHOST_ALICE_OWNED_ROOT`
 from the caller's `env` when given and from the process environment otherwise. A new file keeps the owner-only mode of
 its temporary file. `sync_folder=True` also flushes the folder entry after the rename, so the new name survives a
@@ -54,7 +54,7 @@ def destination(path: Path | str, *, env: Mapping[str, str] | None = None) -> Pa
     return target
 
 
-def write_bytes(path: Path | str, data: bytes, *, sync_folder: bool = False,
+def write_bytes(path: Path | str, data: bytes, *, sync_folder: bool = False, mode: int | None = None,
                 env: Mapping[str, str] | None = None) -> None:
     target = destination(path, env=env)
     try:
@@ -75,8 +75,8 @@ def write_bytes(path: Path | str, data: bytes, *, sync_folder: bool = False,
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        if existing_mode is not None:
-            os.chmod(temp_path, existing_mode)
+        if mode is not None or existing_mode is not None:
+            os.chmod(temp_path, mode if mode is not None else existing_mode)
         os.replace(temp_path, target)
     except BaseException as primary_error:
         if descriptor >= 0:

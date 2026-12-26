@@ -6,6 +6,7 @@ from contextlib import suppress
 import hashlib
 import json
 from pathlib import Path
+import stat
 import subprocess
 import sys
 
@@ -151,14 +152,21 @@ def cleanup(project: Path, folders: set[str]) -> None:
             (project / name).rmdir()
 
 
-def apply(project: Path, changes: dict[Path, tuple[bytes | None, bytes | None]], new_dirs: set[str]) -> None:
+def apply(project: Path, changes: dict[Path, tuple[bytes | None, bytes | None]], new_dirs: set[str],
+          *, executables: set[Path] | frozenset[Path] = frozenset()) -> None:
     """Check again for concurrent edits, and undo completed writes if a later one fails."""
     written = []
+    original_modes = {}
     try:
         for path, (before, after) in changes.items():
             if read_local(path, project) != before:
                 raise ValueError(f"Concurrent edit at {path}")
-            write(path, after)
+            if path in executables and before is not None:
+                original_modes[path] = stat.S_IMODE(path.stat().st_mode)
+            if path in executables and after is not None:
+                atomic_write.write_bytes(path, after, mode=0o700)
+            else:
+                write(path, after)
             written.append(path)
     except BaseException as error:
         for path in reversed(written):
@@ -166,7 +174,10 @@ def apply(project: Path, changes: dict[Path, tuple[bytes | None, bytes | None]],
             try:
                 if read_local(path, project) != after:
                     raise ValueError("concurrent edit")
-                write(path, before)
+                if path in original_modes:
+                    atomic_write.write_bytes(path, before, mode=original_modes[path])
+                else:
+                    write(path, before)
             except (OSError, ValueError) as failure:
                 error.add_note(f"Could not restore {path}: {failure}")
         cleanup(project, new_dirs)

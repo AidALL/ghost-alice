@@ -2,8 +2,8 @@
 
 The install record's `service` section is the one record of the registered gateway: its code root
 (`runtime_root`, the folder of the runtime `_shared` the installer publishes), its program, and the
-three service files with their fingerprints. A registration refreshes those files when they are as the
-record says and stops before any change when they are not; a detach removes them the same way.
+service files with their fingerprints. The listener state binds the named executable by digest.
+Registration and detachment check the recorded files before changing the service.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import codex_config_toml as tomllib
 from context_gateway_model import (GatewayBlocked, LABEL, Mutation, Plan, Preparation, TABLE_BEGIN, TABLE_END,
     TOP_BEGIN, TOP_END, digest, encoded)
 from hook_definitions import PROVIDER
+from macos_launcher import GATEWAY_NAME, python_launcher
 
 
 def regular(item, *, codex=False):
@@ -77,15 +78,28 @@ def _markers(text):
     return any(marker in text for marker in (TOP_BEGIN, TOP_END, TABLE_BEGIN, TABLE_END))
 
 
+def _check_launcher(item, state):
+    """Only the digest in an already verified state file establishes ownership."""
+    regular(item)
+    if 'launcher_digest' not in state:
+        if item.exists:
+            raise GatewayBlocked('Preserve the unowned gateway launcher: ' + str(item.path))
+    elif item.raw is None or digest(item.raw) != state['launcher_digest']:
+        raise GatewayBlocked('Gateway launcher changed outside the installer: ' + str(item.path))
+
+
 def validate_install(request, inventory, service):
     """The registered listener's state for a refresh, or None for a first registration.
 
     `service` is the install record's section or None. The service files must be regular, the ledger
     present and the state directory outside the Core runtime. Without a section, no launch agent, state
-    entry or provider block may exist. With one, the three service files must be as the section records
+    entry or provider block may exist. With one, the service files must be as the section records
     them: a file changed outside the installer stops the command before any change.
     """
     config, agent, state_item = inventory.file(request.config), inventory.file(request.agent), inventory.file(request.state_path)
+    launcher = inventory.file(request.state_dir / GATEWAY_NAME)
+    if launcher.resolved == agent.resolved:
+        raise GatewayBlocked('The launch agent and gateway launcher must have distinct paths')
     regular(config, codex=True)
     for path in (request.agent, request.state_path, request.state_dir / 'usage.jsonl', request.state_dir / 'service.log',
                  request.state_dir / 'installed-files.json'):
@@ -98,6 +112,7 @@ def validate_install(request, inventory, service):
         raise GatewayBlocked('Install Core first: the runtime program is missing: ' + str(request.program))
     original = (config.raw or b'').decode()
     if service is None:
+        _check_launcher(launcher, {})
         if agent.exists:
             raise GatewayBlocked('An unowned launch agent must be preserved; the install record has no service entry for it')
         if inventory.state_entries:
@@ -115,6 +130,7 @@ def validate_install(request, inventory, service):
             or (service.get('config_block_digest') is not None and _block_digest(original) != service['config_block_digest'])):
         raise GatewayBlocked('Gateway service files changed outside the installer; the human user reviews them before the gateway command runs again')
     prior = valid_state(document(state_item))
+    _check_launcher(launcher, prior)
     if _markers(original):
         _owned_provider_removal(original, prior)
     render_provider(original, prior['port'], prior['scope'])
@@ -122,7 +138,7 @@ def validate_install(request, inventory, service):
 
 
 def install_plan(request, inventory, prior, service, *, port, scope, interpreter, stamp, now, domain):
-    """The three service files for the listener (`prior`'s port and scope when it is registered), the
+    """The service files for the listener (`prior`'s port and scope when it is registered), the
     service start and the record's `service` section; the runtime is not written."""
     config, state_dir, state_path = request.config, request.state_dir, request.state_path
     if prior:
@@ -133,14 +149,18 @@ def install_plan(request, inventory, prior, service, *, port, scope, interpreter
     if request.claude is not None:
         state['claude_dir'] = str(request.claude)
     service_log = state_dir / 'service.log'
-    plist = dict(Label=LABEL, ProgramArguments=[interpreter, '-B', str(request.program), '--config', str(state_path)],
+    launcher = inventory.file(state_dir / GATEWAY_NAME)
+    executable = python_launcher(interpreter)
+    state['launcher_digest'] = digest(executable)
+    plist = dict(Label=LABEL, ProgramArguments=[str(launcher.path), '-B', str(request.program), '--config', str(state_path)],
         RunAtLoad=True, StandardOutPath=str(service_log), StandardErrorPath=str(service_log),
         WorkingDirectory=str(state_dir))
     state_raw, agent_raw = encoded(state), plistlib.dumps(plist)
     rendered = render_provider((inventory.file(config).raw or b'').decode(), port, scope).encode()
     backup = state_dir / 'backups' / (stamp + '-config.toml')
     archive = state_dir / 'backups' / (stamp + '-artifacts')
-    staged = (Mutation(inventory.file(state_path), state_raw), Mutation(inventory.file(request.agent), agent_raw))
+    staged = (Mutation(launcher, executable, 0o700), Mutation(inventory.file(state_path), state_raw),
+              Mutation(inventory.file(request.agent), agent_raw))
     committed = (Mutation(inventory.file(config), rendered, inventory.file(config).mode or 0o600),)
     legacy = inventory.file(state_dir / 'installed-files.json')
     retired = (Mutation(legacy, None),) if legacy.exists else ()
@@ -167,26 +187,80 @@ def install_plan(request, inventory, prior, service, *, port, scope, interpreter
                 record_change=True, record_before=service, record_after=section)
 
 
-def detach_plan(request, inventory, service, *, domain):
-    """Stop the registered service, remove the provider blocks and the launch agent, delete the record's
-    `service` section; the state directory stays. The service files must be as the section records them."""
-    if request.platform != 'darwin':
-        raise GatewayBlocked('Gateway service detachment requires its macOS launchctl owner')
-    config, agent, state_path = (Path(service[k]) for k in ('config_path', 'launch_agent', 'state_path'))
-    original, agent_item, state_item = inventory.file(config), inventory.file(agent), inventory.file(state_path)
-    regular(original, codex=True)
+def _registered_listener(agent_item, state_item, service):
     regular(state_item)
     regular(agent_item)
     if (state_item.raw is None or agent_item.raw is None or digest(state_item.raw) != service['state_digest']
             or digest(agent_item.raw) != service['launch_agent_digest']):
         raise GatewayBlocked('Gateway service or state changed; preserve owned coordinates for the human user to review')
-    state = valid_state(document(state_item))
+    return valid_state(document(state_item))
+
+
+def validate_launcher(inventory, service):
+    """Check the registered command and its executable before any service stop."""
+    agent = inventory.file(service['launch_agent'])
+    state = inventory.file(service['state_path'])
+    prior = _registered_listener(agent, state, service)
+    launcher = inventory.file(state.path.with_name(GATEWAY_NAME))
+    _check_launcher(launcher, prior)
+    plist = document(agent, plist=True)
+    args = plist.get('ProgramArguments')
+    if (service['label'] != LABEL or plist.get('Label') != LABEL or 'Program' in plist
+            or not isinstance(args, list) or len(args) != 5 or not _absolute(args[0])
+            or args[1:] != ['-B', service['program'], '--config', str(state.path)]):
+        raise GatewayBlocked('Preserve the unrecognized gateway launch command')
+    if 'launcher_digest' in prior:
+        if args[0] != str(launcher.path):
+            raise GatewayBlocked('The gateway launch command does not match its recorded launcher')
+        if launcher.mode != 0o700:
+            raise GatewayBlocked('Preserve the gateway launcher with changed permissions: ' + str(launcher.path))
+    elif args[0] == str(launcher.path):
+        raise GatewayBlocked('The registered command already points to an unrecorded launcher')
+    return prior, plist
+
+
+def launcher_plan(inventory, service, *, domain, now):
+    """Upgrade only a recorded direct Python job. Provider settings stay outside this transaction."""
+    prior, plist = validate_launcher(inventory, service)
+    if 'launcher_digest' in prior:
+        return None
+    agent = inventory.file(service['launch_agent'])
+    state = inventory.file(service['state_path'])
+    launcher = inventory.file(state.path.with_name(GATEWAY_NAME))
+    args = plist['ProgramArguments']
+    executable = python_launcher(args[0])
+    args[0] = str(launcher.path)
+    candidate = dict(prior, launcher_digest=digest(executable))
+    state_raw, agent_raw = encoded(candidate), plistlib.dumps(plist)
+    staged = (Mutation(launcher, executable, 0o700), Mutation(state, state_raw, state.mode),
+              Mutation(agent, agent_raw, agent.mode))
+    section = dict(service, launch_agent_digest=digest(agent_raw), state_digest=digest(state_raw),
+                   restarted_at=now, listener_ready=True)
+    return Plan('launcher', domain, state.path.parent, agent.path, (launcher, state, agent), staged, (), (), (),
+                prior, candidate, dict(status='installed', service=LABEL, launcher=str(launcher.path)),
+                record_change=True, record_before=service, record_after=section)
+
+
+def detach_plan(request, inventory, service, *, domain):
+    """Stop the registered service and remove its owned launch files and provider blocks."""
+    if request.platform != 'darwin':
+        raise GatewayBlocked('Gateway service detachment requires its macOS launchctl owner')
+    config, agent, state_path = (Path(service[k]) for k in ('config_path', 'launch_agent', 'state_path'))
+    original, agent_item, state_item = inventory.file(config), inventory.file(agent), inventory.file(state_path)
+    regular(original, codex=True)
+    state = _registered_listener(agent_item, state_item, service)
     cleaned = _owned_provider_removal(original.raw.decode(), state).encode() if original.raw is not None else None
     item = dict(kind='context-gateway', action='would-detach', reason='owned-context-gateway',
                 config_path=str(config), launch_agent=str(agent))
     staged = (Mutation(original, cleaned, original.mode or 0o600),) if original.exists else ()
+    guards = (original, agent_item, state_item)
     committed = (Mutation(agent_item, None),)
-    return Plan('detach', domain, state_path.parent, agent, (original, agent_item, state_item), staged,
+    if 'launcher_digest' in state:
+        launcher = inventory.file(state_path.with_name(GATEWAY_NAME))
+        _check_launcher(launcher, state)
+        guards += (launcher,)
+        committed += (Mutation(launcher, None),)
+    return Plan('detach', domain, state_path.parent, agent, guards, staged,
                 committed, (), (), state, None, item, record_change=True, record_before=service, record_after=None)
 
 
