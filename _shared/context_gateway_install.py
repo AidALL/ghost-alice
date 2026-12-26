@@ -123,6 +123,14 @@ def _keep_recent_backups(home, backups):
     state_retention.apply('gateway-config-backups', backups, protect=[recorded] if recorded else [])
 
 
+def verify_registered_launcher(observed, service, io):
+    """Check the command against the recorded bytes without granting permission to replace a link."""
+    state = observed.file(service['state_path'])
+    linked = io.snapshot(state.resolved) if state.kind == 'symlink' else None
+    prior, _ = planning.validate_launcher(observed, service, linked_state=linked)
+    return prior
+
+
 def install_launcher(*, apply_changes=False, runtime_root=None):
     """Upgrade the recorded command. A Core publish only selects a gateway using its runtime."""
     if sys.platform != 'darwin':
@@ -136,6 +144,9 @@ def install_launcher(*, apply_changes=False, runtime_root=None):
         if not service:
             raise GatewayBlocked('Register the gateway before updating its launcher')
         observed = inventory.registration(service, io, include_config=False)
+        if runtime_root is not None and observed.file(service['state_path']).kind == 'symlink':
+            prior = verify_registered_launcher(observed, service, io)
+            return dict(status='unchanged' if 'launcher_digest' in prior else 'linked-state', service=LABEL)
         plan = planning.launcher_plan(observed, service, domain=platform.service_domain(sys.platform),
                                       now=datetime.now(timezone.utc).isoformat())
         if plan is None:

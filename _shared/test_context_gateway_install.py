@@ -23,6 +23,7 @@ import gateway_testing  # noqa: E402
 import installed_payload  # noqa: E402
 from context_gateway_model import GatewayBlocked, LABEL, digest  # noqa: E402
 from hook_definitions import PROVIDER  # noqa: E402
+from symlink_testing import fixture_symlink  # noqa: E402
 
 
 class ContextGatewayInstallTests(unittest.TestCase):
@@ -158,6 +159,26 @@ class ContextGatewayInstallTests(unittest.TestCase):
         self.assertTrue(self.runtime_sync(native))
         self.assertEqual(self.snapshot(), named)
         self.assertEqual(native.calls, [])
+
+    def test_core_update_verifies_linked_state_without_replacing_it(self):
+        for named in (False, True):
+            with self.subTest(named=named):
+                self.installation_fixture()
+                reg = self.reg
+                native = gateway_testing.FakeEffects(reg.root, agent=reg.agent)
+                if named:
+                    self.assertTrue(self.runtime_sync(native))
+                    native.calls.clear()
+                target = reg.state_path.rename(reg.root / 'listener.json')
+                fixture_symlink(reg.state_path, target)
+                before = self.snapshot()
+                self.assertTrue(self.runtime_sync(native))
+                self.assertTrue(reg.state_path.is_symlink())
+                self.assertEqual(self.snapshot(), before)
+                self.assertNotEqual(self.launcher_command(native, '--apply')[0], 0)
+                target.write_bytes(target.read_bytes() + b' ')
+                self.assertFalse(self.runtime_sync(native))
+                self.assertEqual(native.calls, [])
 
     def test_core_update_skips_unregistered_or_unrelated_gateway(self):
         for registered in (False, True):

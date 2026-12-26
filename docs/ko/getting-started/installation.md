@@ -278,7 +278,7 @@ Ghost-ALICE는 Claude Code 작업 공간 명령으로 `/visibility strict|dynami
 
 선택적인 macOS 네이티브 문맥 게이트웨이는 `compression.zstd`를 제공하는 Python 3.14 이상이 필요합니다. Core와 훅은 Python 3.11 이상에서 실행됩니다. 게이트웨이가 게시된 런타임 `_shared`를 사용할 수 있도록 먼저 Core를 설치해 주세요. 등록 명령 `bash install.sh gateway --codex-dir <dir> --ledger-root <dir> --state-dir <dir> --launch-agent <plist>`는 Python 지원 여부를 확인한 뒤 `Ghost-ALICE Context Gateway` 실행기, launch agent, `state.json`, Codex provider 블록을 작성하고 설치 기록에 서비스를 등록합니다. 모듈은 복사하지 않습니다.
 
-macOS에서 Core를 설치하거나 업데이트하면 해당 런타임에 등록된 게이트웨이의 Python 실행 항목이 `Ghost-ALICE Context Gateway`로 자동 전환됩니다. 기존 Python 경로, 포트, `scope`와 Codex 설정을 유지하며 중지된 게이트웨이를 시작하지 않습니다. 실행기만 별도로 확인하려면 `bash install.sh gateway launcher`로 변경 사항을 미리 보고 `bash install.sh gateway launcher --apply`로 적용할 수 있습니다. 두 macOS 실행기는 같은 프로세스에서 Python으로 전환하므로 활성 상태 보기에는 여전히 Python으로 표시될 수 있습니다.
+macOS에서 Core를 설치하거나 업데이트하면 해당 런타임에 등록된 게이트웨이의 Python 실행 항목이 `Ghost-ALICE Context Gateway`로 자동 전환됩니다. 기존 Python 경로, 포트, `scope`와 Codex 설정을 유지하며 중지된 게이트웨이를 시작하지 않습니다. `state.json`이 심볼릭 링크이면 Core는 링크 대상을 확인하고 링크를 보존하기 위해 기존 실행 명령을 유지합니다. 실행기만 별도로 확인하려면 `bash install.sh gateway launcher`로 변경 사항을 미리 보고 `bash install.sh gateway launcher --apply`로 적용할 수 있습니다. 두 macOS 실행기는 같은 프로세스에서 Python으로 전환하므로 활성 상태 보기에는 여전히 Python으로 표시될 수 있습니다.
 
 등록과 분리 과정에서 심볼릭 링크와 원본을 보존합니다. 인스톨러는 서비스를 변경하기 전에 Codex `config.toml`의 provider 블록, launch agent, 상태 파일, 실행기를 확인합니다. 대상 위치에 외부에서 수정한 파일이나 소유권을 확인할 수 없는 파일이 있으면 중단합니다. 첫 등록이 실패하고 후보 서비스의 중지가 확인되면 새로 만든 자료와 기록 항목을 삭제합니다. 중지를 확인할 수 없거나 자료가 동시에 변경되면 검토용으로 복구 자료를 보존합니다. `bash install.sh gateway detach --apply`는 서비스 등록을 해제하고 실행기를 제거하며 상태 디렉터리를 남깁니다. 설치 기록에 없는 게이트웨이가 launchd에서 실행 중이면 설치와 `--repair`는 그 서비스를 그대로 두고 등록 명령을 안내합니다. Core와 런타임의 갱신 방법은 [업데이트](#업데이트)를 참조하세요.
 

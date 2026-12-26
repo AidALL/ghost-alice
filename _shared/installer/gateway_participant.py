@@ -27,9 +27,9 @@ import context_gateway_inventory
 import context_gateway_platform as gateway_platform
 import installed_payload
 from context_gateway_model import GatewayBlocked, GatewayFailure, GatewayServiceError
-from context_gateway_plan import valid_state, validate_launcher
+from context_gateway_plan import valid_state
 from context_gateway_transaction import owned_service_state
-from installer import locations
+from installer import locations, report
 from installer.participant import PublishContext
 from macos_launcher import GATEWAY_NAME
 
@@ -49,7 +49,9 @@ def upgrade_launcher(runtime_root: Path) -> None:
     """Migrate the matching macOS job under the install lock after a committed runtime publish."""
     if sys.platform == 'darwin':
         try:
-            gateway.install_launcher(apply_changes=True, runtime_root=runtime_root)
+            result = gateway.install_launcher(apply_changes=True, runtime_root=runtime_root)
+            if result['status'] == 'linked-state':
+                report.warn("Gateway state is a symlink. Keeping the registered Python command to preserve the link.")
         except (GatewayFailure, GatewayServiceError) as exc:
             raise ValueError(f'{exc.code}: {exc}') from exc
 
@@ -186,10 +188,7 @@ class GatewayParticipant:
         if self.platform != "darwin":
             raise GatewayBlocked("The registered gateway service needs its macOS launchctl owner to stop and start it")
         observed = context_gateway_inventory.registration(self.service, self.effects, include_config=False)
-        # Ledger moves preserve state links. Keep the logical path in argv and verify the target bytes.
-        state = observed.file(self.service['state_path'])
-        linked = self.effects.snapshot(state.resolved) if state.kind == 'symlink' else None
-        validate_launcher(observed, self.service, linked_state=linked)
+        gateway.verify_registered_launcher(observed, self.service, self.effects)
         try:
             self.was_running = owned_service_state(self.effects, self.domain, self.agent) == "running"
         except Exception as exc:
