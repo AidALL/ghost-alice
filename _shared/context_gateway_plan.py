@@ -196,11 +196,13 @@ def _registered_listener(agent_item, state_item, service):
     return valid_state(document(state_item))
 
 
-def validate_launcher(inventory, service):
-    """Check the registered command and its executable before any service stop."""
+def validate_launcher(inventory, service, *, linked_state=None):
+    """Check the registered command. Only a read-only service check may supply a link target."""
     agent = inventory.file(service['launch_agent'])
     state = inventory.file(service['state_path'])
-    prior = _registered_listener(agent, state, service)
+    if linked_state is not None and (state.kind != 'symlink' or linked_state.path != state.resolved):
+        raise GatewayBlocked('The observed gateway state target does not match its link')
+    prior = _registered_listener(agent, linked_state if linked_state is not None else state, service)
     launcher = inventory.file(state.path.with_name(GATEWAY_NAME))
     _check_launcher(launcher, prior)
     plist = document(agent, plist=True)

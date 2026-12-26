@@ -186,7 +186,10 @@ class GatewayParticipant:
         if self.platform != "darwin":
             raise GatewayBlocked("The registered gateway service needs its macOS launchctl owner to stop and start it")
         observed = context_gateway_inventory.registration(self.service, self.effects, include_config=False)
-        validate_launcher(observed, self.service)
+        # Ledger moves preserve state links. Keep the logical path in argv and verify the target bytes.
+        state = observed.file(self.service['state_path'])
+        linked = self.effects.snapshot(state.resolved) if state.kind == 'symlink' else None
+        validate_launcher(observed, self.service, linked_state=linked)
         try:
             self.was_running = owned_service_state(self.effects, self.domain, self.agent) == "running"
         except Exception as exc:
