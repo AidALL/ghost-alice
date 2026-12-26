@@ -17,6 +17,8 @@ Ghost-ALICE uninstall is driven by the `install-state` manifest written by the i
 
 ## Choose The Removal Scope
 
+Full removal includes user-level Aside and Antigravity settings tracked in `~/.ghost-alice/adapters/manifest.json`. It stops the installed Aside reader and removes its sign-in item. Local conversation records and separately installed project adapters remain.
+
 | Goal | Command path | Notes |
 | --- | --- | --- |
 | Remove all managed Ghost-ALICE surfaces | `bash install.sh --uninstall` | Full uninstall across recorded targets |

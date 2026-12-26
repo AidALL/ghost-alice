@@ -34,7 +34,7 @@ from typing import Callable  # noqa: E402
 import install_transaction  # noqa: E402
 import installed_payload  # noqa: E402
 import retired_assets  # noqa: E402
-from installer import (addons, auto, config, diagnostics, hosts, lifecycle, locations, lock, prerequisites,  # noqa: E402
+from installer import (adapters, addons, auto, config, diagnostics, hosts, lifecycle, locations, lock, prerequisites,  # noqa: E402
                        preservation, report, runner, selection, source, terminal, transaction)
 from installer.runner import InstallerExit  # noqa: E402
 
@@ -127,6 +127,7 @@ class Command(HelpRow):
     checks_source: bool = False
     adopts_source: bool = False
     active_runs: bool = False
+    adapter_action: str | None = None
 
 
 COMMON, REMOVAL, ADVANCED = "Common commands", "Removal commands", "Advanced commands"
@@ -149,16 +150,16 @@ COMMAND_LINE: tuple[HelpRow, ...] = (
     HelpRow(COMMON, "--platform, -p PLAT", "Choose claude | codex"),
     HelpRow(COMMON, "--prompt-platform", "Ask which AI tool to install"),
     Command(COMMON, "--status, -s", "Show install status", names=("--status", "-s"),
-            run=lambda ctx: diagnostics.check_status(ctx)),
+            run=lambda ctx: diagnostics.check_status(ctx), adapter_action="status"),
     HelpRow(COMMON, "--visibility strict|dynamic|minimal", "Set user-facing governance message visibility profile"),
     HelpRow(COMMON, "--agent-visibility strict|dynamic|minimal", "Alias for --visibility"),
     Command(COMMON, "--doctor", "Run install diagnostics", names=("--doctor",),
-            run=lambda ctx: diagnostics.run_doctor(ctx)),
+            run=lambda ctx: diagnostics.run_doctor(ctx), adapter_action="doctor"),
     Command(COMMON, "update [--remote URL]", "Update installed Core skills from the remote main branch",
             names=('update',), run=lambda ctx: run_update(ctx), platform=False),
     Command(COMMON, "--repair", "Re-provision missing managed targets (never overwrites an occupied slot that is not a clean managed target)",
             names=("--repair",), run=lambda ctx: lifecycle.run_repair(ctx), lock="repair", checks_source=True,
-            active_runs=True),
+            active_runs=True, adapter_action="repair"),
     HelpRow(COMMON, "--verbose, -v", "Show per-target install details"),
     UNINSTALL,
     HelpRow(REMOVAL, "--platform PLAT --uninstall SKILL_NAMES", "Remove selected skills from one platform"),
@@ -692,14 +693,24 @@ def _checks_source(command: Command) -> bool:
 def run_command(command: Command, ctx: Context) -> int:
     """`run` under the command's install lock when it names one; the exit code of `run`.
     A command that `checks_source` compares the install source again once it holds the lock."""
-    if command.lock is None:
+    def run():
+        if (command.adapter_action and not ctx.options.platform_explicit and
+                not ctx.options.prompt_platform and adapters.managed()):
+            adapters.sync(command.adapter_action, start=command.adapter_action == "repair")
+            native = locations.detect_uninstall_platforms()
+            if not native:
+                return 0
+            if ctx.platform not in native:
+                return command.run(replace(ctx, platform=native[0], skills_dir=locations.skills_dir(native[0])))
         return command.run(ctx)
+    if command.lock is None:
+        return run()
     lock_handle = (lock.acquire(command.lock, ctx.platform, inherit=True) if source.install_request()
                    else lock.acquire(command.lock, ctx.platform))
     try:
         if _checks_source(command):
             source.recheck_install_source(ctx, can_adopt=command.adopts_source)
-        return command.run(ctx)
+        return run()
     finally:
         lock.release(lock_handle)
 
@@ -720,6 +731,14 @@ def _dispatch(options: Options, *, install_context: Context | None = None) -> in
         return 1
     if plain_full_uninstall_requested(options):
         detected = locations.detect_uninstall_platforms()
+        if adapters.managed() or locations.install_state_path("adapters").is_file():
+            handle = lock.acquire('uninstall', 'adapters')
+            try:
+                result = adapters.uninstall()
+            finally:
+                lock.release(handle)
+            if result or not detected:
+                return result
         if not detected:
             report.warn("No install targets detected. Need a platform home or ~/.ghost-alice/install-state/<platform>.json.")
             return 0
@@ -749,7 +768,8 @@ def _dispatch(options: Options, *, install_context: Context | None = None) -> in
         # source and now only starts that installer and returns its exit code.
         active = source.active_installer(command.names[0])
         if active is not None:
-            return _start_active(auto.child_command(ctx, ctx.platform, package=active))
+            target = ctx.platform if options.platform_explicit or options.prompt_platform or not adapters.managed() else None
+            return _start_active(auto.child_command(ctx, target, package=active))
     if command.platform and not options.addon_skip and ctx.addon_sources:
         addons.prepare_sources(ctx)
     return run_command(command, ctx)
@@ -910,8 +930,9 @@ def dispatch(options: Options, *, provenance: dict | None = None, reinstall_from
                                               core=(record, installed), platform=platform)
     platforms = list(selected) if selected is not None else (
         locations.detect_present_platforms() if auto_detect_requested(options) else [options.platform])
-    if not platforms:
-        report.warn('No AI platform home directories detected. At least one of ~/.claude, ~/.codex is required.')
+    desktop = auto_detect_requested(options) and not options.args and bool(adapters.discover() or adapters.managed())
+    if not platforms and not desktop:
+        report.warn('No AI platform home directories detected. Open Claude, Codex, Aside or Antigravity first.')
         return 0
     if not uses_recorded_selection:
         record, installed = source.recorded_core()
@@ -1037,7 +1058,9 @@ def dispatch(options: Options, *, provenance: dict | None = None, reinstall_from
         if request.get('held_addons'):
             ctx.held_addons = addons.held_ids(ctx, platforms)
         transaction.activate(ctx, chosen)
-        result = _dispatch(options, install_context=ctx)
+        result = _dispatch(options, install_context=ctx) if platforms else 0
+        if result == 0 and desktop:
+            adapters.install(ctx)
         if result == 0:
             for line in source.finalize_source(ctx, runner.REPO_ROOT.parent, platforms):
                 report.info(line)

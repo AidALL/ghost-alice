@@ -1,0 +1,95 @@
+"""Test the Aside login item as data, without registering or launching it."""
+from __future__ import annotations
+
+from pathlib import Path, PurePosixPath, PureWindowsPath
+import plistlib
+import shlex
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from installer.aside_login import entry  # noqa: E402
+
+
+class AsideLoginTests(unittest.TestCase):
+    def render(self, platform, *, profile="12", token="ab12-34", **changes):
+        windows = platform == "win32"
+        home = PureWindowsPath("C:/Users/한 글") if windows else PurePosixPath("/home/한 글")
+        python = home / "Python 3" / ("python.exe" if windows else "python3")
+        script = home / "Ghost ALICE" / "current" / "sync.py"
+        lifetime = home / "Aside 상태" / "lifetime"
+        self.home = home
+        self.argv = [str(python), "-I", "-B", str(script), "--profile", profile,
+                     "--watch-profile", "--lifetime-file", str(lifetime), "--lifetime-id", token]
+        paths = dict(home=home, script=script, lifetime=lifetime)
+        exe = changes.pop("python", python)
+        with patch.object(sys, "platform", platform), patch.object(sys, "executable", str(exe)):
+            return entry(**(paths | changes), profile=profile, token=token)
+
+    def test_windows_visible_startup_command(self):
+        path, data = self.render("win32")
+        startup = self.home / "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup"
+        self.assertEqual(path, startup / "Ghost-ALICE Aside 12.cmd")
+        text = data.decode("utf-8")
+        self.assertTrue(text.startswith("@chcp 65001 "))
+        self.assertIn("@title Ghost-ALICE Aside 12\r\n", text)
+        # Each path must remain one cmd.exe argument even in a non-ASCII home.
+        command = " ".join(f'"{arg}"' if " " in arg else arg for arg in self.argv)
+        self.assertEqual(text.splitlines()[-1], "@" + command)
+
+    def test_launch_agent_uses_an_argument_array(self):
+        path, data = self.render("darwin")
+        label = "org.ghost-alice.aside.12"
+        self.assertEqual(path, self.home / "Library/LaunchAgents" / f"{label}.plist")
+        self.assertEqual(plistlib.loads(data), {
+            "Label": label, "ProgramArguments": self.argv, "RunAtLoad": True,
+        })
+
+    def test_freedesktop_entry_runs_python_directly(self):
+        path, data = self.render("linux")
+        self.assertEqual(path, self.home / ".config/autostart/ghost-alice-aside-12.desktop")
+        header, *fields = data.decode("utf-8").splitlines()
+        self.assertEqual(header, "[Desktop Entry]")
+        desktop = dict(field.split("=", 1) for field in fields)
+        self.assertEqual(desktop["Type"], "Application")
+        self.assertEqual(desktop["Name"], "Ghost-ALICE Aside 12")
+        self.assertEqual(shlex.split(desktop["Exec"]), self.argv)
+
+    def test_profile_owns_one_stable_item_across_reinstalls(self):
+        for platform in ("win32", "darwin", "linux"):
+            with self.subTest(platform=platform):
+                path, first = self.render(platform, profile="0")
+                same_path, second = self.render(platform, profile="0", token="replacement")
+                self.assertTrue(path.is_relative_to(self.home))
+                self.assertEqual(same_path, path)
+                self.assertNotEqual(first, second)
+                self.assertNotEqual(path, self.render(platform, profile="1")[0])
+
+    def test_rejects_invalid_ids_paths_and_unsupported_platforms(self):
+        for platform in ("win32", "darwin", "linux"):
+            for changes in ({"profile": "../2"}, {"profile": "01"}, {"profile": "한"},
+                            {"profile": "١"}, {"token": ""}, {"token": "-other"},
+                            {"token": "a\nb"}, {"token": "x&exit"}, {"token": "a b"},
+                            *({key: Path("relative")} for key in ("home", "script", "lifetime", "python"))):
+                with self.subTest(platform=platform, changes=changes), self.assertRaises(ValueError):
+                    self.render(platform, **changes)
+        with self.assertRaises(ValueError):
+            self.render("unsupported")
+        with self.assertRaises(ValueError):
+            self.render("linux", python=PurePosixPath("/bin/demo=python"))
+        with self.assertRaises(ValueError):
+            self.render("darwin", home=PurePosixPath("/home/profile/../other"))
+
+    def test_rejects_unsafe_native_path_interpolation(self):
+        for platform, root, unsafe in (
+                ("win32", PureWindowsPath("C:/Users/test"), ['x"&exit', "%VAR%", "!VAR!", "x\r\ny"]),
+                ("linux", PurePosixPath("/home/test"), ['x"', "%f", "$HOME", "`", "\\", "x\ny"])):
+            for part in unsafe:
+                for field in ("script", "lifetime", "python"):
+                    with self.subTest(platform=platform, field=field, part=part), self.assertRaises(ValueError):
+                        self.render(platform, **{field: root / part / "file"})
+
+
+if __name__ == "__main__":
+    unittest.main()

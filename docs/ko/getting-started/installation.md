@@ -17,16 +17,16 @@ Ghost-ALICE는 앱이 전달한 사용자 입력 원문과 답변 본문을 이 
 ### Windows · PowerShell
 
 ```text
-if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { & "$HOME/ghost-alice/install.cmd" } }
+if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOME/.ghost-alice/bin/ghost-alice.cmd" update } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { & "$HOME/ghost-alice/install.cmd" } }
 ```
 
 ### Linux · macOS · WSL — 터미널
 
 ```bash
-if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
+if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
 ```
 
-인스톨러는 `main`에서 최신 파일을 받아 Claude Code와 Codex 중 설치된 앱에 Ghost-ALICE를 설치합니다. 이미 설치했다면 각 앱에서 선택한 Core 스킬 중 지금도 제공하는 스킬을 갱신합니다.
+기본 설치 한 번으로 Claude Code, Codex, Antigravity, Aside 중 설정 폴더가 있는 모든 앱에 `main`의 최신 Core를 설치합니다. 나중에 만든 프로젝트에도 바로 적용됩니다. 처음 쓰는 앱이라면 설치 전에 한 번 열어 설정 폴더를 만들어 주세요.
 
 앱 종료 질문이 나오면 목록을 확인하고 정상 종료에 동의할 때만 `y`와 Enter를 누르세요. 앱이 계속 실행 중이면 인스톨러가 강제 종료할지 따로 묻습니다. 저장하지 않은 작업은 사라질 수 있습니다. 설치가 끝나면 앱을 다시 여세요.
 
@@ -59,8 +59,10 @@ Git이 `already exists`라고 표시하면 홈 폴더에 `ghost-alice` 폴더가
 
 ## 저장소 폴더나 릴리스 압축 파일에서 설치하기
 
-- macOS, Linux, WSL, Git Bash: `bash install.sh ...`
-- Windows 명령 프롬프트 또는 PowerShell에서 체크아웃의 인스톨러 실행: `.\install.cmd ...`. 아래 `cmd` 예시는 명령 프롬프트용입니다.
+- Windows에서는 `install.cmd`를 두 번 클릭하거나 PowerShell에서 `.\install.cmd`를 실행하세요.
+- macOS, Linux, WSL, Git Bash에서는 `bash install.sh`를 실행하세요.
+
+플랫폼이나 프로젝트를 지정할 필요가 없습니다. [Aside와 Antigravity 전역 연동](../reference/project-adapters.md)에는 새 작업 기록이 포함됩니다. Aside의 로컬 기록기는 설치 직후와 로그인 때 실행됩니다.
 
 Windows에서는 `install.cmd`가 기본 래퍼를 통해 인스톨러를 실행합니다. Python 3.11 이상을 요구하고 콘솔을 UTF-8로 설정하며 `-NoProfile -ExecutionPolicy Bypass`를 사용합니다. PowerShell 실행 정책으로 인한 차단을 처리하되 사용자나 컴퓨터의 실행 정책은 변경하지 않습니다.
 
@@ -68,7 +70,7 @@ Windows 인스톨러에는 PowerShell 7.6 이상이 필요합니다. Windows Pow
 
 `bash install.sh`와 `.\install.cmd`는 원격 Git 브랜치 `refs/heads/main`에서 Core를 내려받고 감지한 에이전트 플랫폼에 설치할 인스톨러를 시작합니다. 인스톨러는 체크아웃의 `origin`을 사용하고, 원격 저장소 설정이 없으면 Ghost-ALICE GitHub 저장소를 사용합니다.
 
-v0.8.0을 설치하려면 [v0.8.0 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.0)에서 소스 압축 파일을 받아 풀거나 해당 Git 태그를 체크아웃해 주세요. 그 폴더에서 `bash install.sh --local-source`를, Windows에서는 `.\install.cmd --local-source`를 실행해 주세요. 개발 체크아웃이나 보관된 패키지에서도 같은 옵션으로 해당 폴더의 파일을 설치할 수 있습니다. 이후 `update`는 원격 `main`을 내려받습니다.
+v0.8.1을 설치하려면 [v0.8.1 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.1)에서 소스 압축 파일을 받아 풀거나 해당 Git 태그를 체크아웃해 주세요. 그 폴더에서 `bash install.sh --local-source`를, Windows에서는 `.\install.cmd --local-source`를 실행해 주세요. 개발 체크아웃이나 보관된 패키지에서도 같은 옵션으로 해당 폴더의 파일을 설치할 수 있습니다. 이후 `update`는 원격 `main`을 내려받습니다.
 
 설치가 성공하면 `~/.ghost-alice/bin/ghost-alice`(Windows: `%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd`)로 상태 확인·갱신·제거를 실행할 수 있습니다. 설치를 완료하지 못하면, 표시된 오류에 다른 명령이 안내되어 있을 때는 그 명령을 실행해 주세요. 안내된 명령이 없으면 표시된 원인을 해결한 뒤 같은 명령을 다시 실행해 주세요. 이 인스톨러가 배치한 Core 스킬과 런타임·관리 명령은 개발 clone의 실행 파일에 의존하지 않습니다. 인스톨러는 Python 3.11+·Git·Node.js가 없을 때 자동 설치를 시도하며, 첫 프로그램 설치 전에 패키지 관리자의 자동 동의 인자 의미를 안내합니다.
 
@@ -298,6 +300,8 @@ Claude Code와 Codex의 훅 설치에는 사용 가능한 Node.js 실행 환경�
 | --- | --- | --- |
 | Claude Code | 사본 | `~/.claude/skills/` |
 | Codex | 사본 | `~/.agents/skills/` |
+| Antigravity | 공유 사본 | `~/.ghost-alice/adapters/skills/` |
+| Aside | 공유 사본 | `~/.ghost-alice/adapters/skills/` |
 
 모든 지원 OS에서 Core와 `_shared`를 사본으로 배치합니다. 개발 파일 편집만으로 설치된 Core는 변경되지 않으며 update 또는 명시적 설치가 새 코드를 배치합니다. 애드온의 링크·사본 정책은 별도로 유지됩니다. 기존 Codex `untrusted`는 해당 프로젝트의 변경을 확인받지 않으면 유지합니다.
 

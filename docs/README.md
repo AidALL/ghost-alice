@@ -10,7 +10,7 @@
 
 [Install addons](./getting-started/installation.md#install-addons) · [Choose just one app](./getting-started/installation.md#install-one-platform)
 
-[Set up Aside and Antigravity per project](./reference/project-adapters.md) to add an adapter and choose which conversations to record.
+See [Aside and Antigravity](./reference/project-adapters.md) for recording coverage and checks after an app update.
 
 ## Start Here
 

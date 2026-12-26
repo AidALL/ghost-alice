@@ -79,7 +79,7 @@
           </div>
           <div>
             <h3>지원 앱</h3>
-            <p>Claude Code와 Codex에서 Ghost-ALICE의 공통 지침과 스킬을 사용할 수 있습니다.</p>
+            <p>Claude Code, Codex, Antigravity, Aside에서 Ghost-ALICE의 공통 지침과 스킬을 사용할 수 있습니다.</p>
           </div>
         </div>
       </section>
@@ -108,7 +108,7 @@
           </li>
           <li>
             <h3>앱 지원 확대와 설치 진단</h3>
-            <p><a href="./docs/ko/reference/project-adapters.html">Aside와 Antigravity</a>는 프로젝트별로 설정할 수 있습니다. 앞으로 지원 앱을 늘리고 각 앱에서 어떤 스킬과 훅이 작동하는지 확인하기 쉽게 만들겠습니다.</p>
+            <p><a href="./docs/ko/reference/project-adapters.html">Aside와 Antigravity</a>는 한 번 설치하면 새 프로젝트에도 적용됩니다. 앞으로 지원 앱을 늘리고 각 앱에서 어떤 스킬과 훅이 작동하는지 확인하기 쉽게 만들겠습니다.</p>
           </li>
         </ol>
       </section>
@@ -154,11 +154,11 @@
         </div>
         <div class="platform">
           <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
-          <details><summary>명령 보기</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
+          <details><summary>명령 보기</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
         </div>
         <div class="platform">
           <h3><span>Linux · macOS · WSL <small>터미널</small></span></h3>
-          <details><summary>명령 보기</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
+          <details><summary>명령 보기</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
         </div>
         <div class="notes">
           <p>Git이 필요합니다. 종료할 프로그램을 확인하고 동의할 때만 <code>y</code>를 입력하세요. 설치 후 앱을 다시 여세요.</p>

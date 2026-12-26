@@ -14,13 +14,13 @@ from public_text_rules import POWERSHELL_COMMAND_PATTERNS, REMOVED_COMMAND_PATTE
 # The published Windows command launches the native .cmd wrappers from PowerShell.
 WINDOWS_QUICK_START = (
     'if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { '
-    '& "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { '
+    '& "$HOME/.ghost-alice/bin/ghost-alice.cmd" update } else { '
     'git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; '
     'if ($?) { & "$HOME/ghost-alice/install.cmd" } }'
 )
 UNIX_QUICK_START = (
     'if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then '
-    '"$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; '
+    '"$HOME/.ghost-alice/bin/ghost-alice" update; '
     'else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" '
     '&& bash "$HOME/ghost-alice/install.sh"; fi'
 )

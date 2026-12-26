@@ -37,14 +37,19 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def payload() -> dict[str, Path]:
+def payload(*, packaged: bool = False) -> dict[str, Path]:
     """Use Core's leaf names and ship tracked skills plus the named adapter runtime files."""
-    targets = selection.iter_install_targets(list(selection.ALL_SKILLS))
+    targets = selection.iter_install_targets(list(selection.ALL_SKILLS), source_root=ROOT)
     roots = {t.path.relative_to(ROOT).as_posix(): t.name for t in targets}
     roots["_shared"] = "_shared"
-    output = subprocess.run(
-        ["git", "ls-files", "-z", "--", *roots], cwd=ROOT, check=True, stdout=subprocess.PIPE,
-    ).stdout
+    if packaged:
+        from installer.source import _version_source_files
+        names = _version_source_files(ROOT)
+    else:
+        output = subprocess.run(
+            ["git", "ls-files", "-z", "--", *roots], cwd=ROOT, check=True, stdout=subprocess.PIPE,
+        ).stdout
+        names = output.decode("utf-8").split("\0")
     files = {
         COMMON: ROOT / "platforms/common-governance.md",
         OBSERVER: ROOT / "platforms/antigravity/observe.py",
@@ -54,7 +59,7 @@ def payload() -> dict[str, Path]:
         ".agents/skills/_shared/claude_reply.py": ROOT / "_shared/claude_reply.py",
         ".agents/skills/_shared/codex_delegation.py": ROOT / "_shared/codex_delegation.py",
     }
-    for name in output.decode("utf-8").split("\0"):
+    for name in names:
         if not name:
             continue
         path = Path(name)

@@ -1,4 +1,4 @@
-"""Map verified Antigravity user steps to the project copy of Core."""
+"""Map verified Antigravity user steps to the Core installed beside this hook."""
 from __future__ import annotations
 
 import argparse
@@ -67,38 +67,23 @@ def _transcript(path: Path, prompt: str, stopped: bool) -> tuple[int, list[tuple
     return latest["step_index"], completed
 
 
-def receive(payload: dict, project: Path) -> str:
+def _workspace_matches(payload: dict, project: Path | None) -> bool:
+    paths = payload.get("workspacePaths")
+    if not isinstance(paths, list):
+        return False
+    if not paths:
+        return project is None and payload.get("cwd") == ""
+    # A global hook need not access any workspace, even to resolve its path.
+    if not all(isinstance(p, str) and "\0" not in p and Path(p).is_absolute() for p in paths):
+        return False
+    return project is None or any(Path(p).resolve() == project for p in paths)
+
+
+def _transcript_path(path: object, sid: str) -> Path | None:
     import install_destination
-    import ledger_access
-    import session_intent_analyzer_hook as hook
 
-    event = payload.get("hookEventName")
-    sid = payload.get("conversationId")
-    workspaces = payload.get("workspacePaths")
-    stopped = event == "Stop"
-    if stopped and (payload.get("rootConversationId") != sid
-                    or payload.get("terminationReason") not in (None, "NO_TOOL_CALL")
-                    or payload.get("fullyIdle", True) is not True):
-        return ""
-    if (event not in ("SessionStart", "PreInvocation", "Stop") or not isinstance(sid, str)
-            or payload.get("rootConversationId", sid) != sid or str(UUID(sid)) != sid
-            or not isinstance(workspaces, list)
-            or not any(isinstance(p, str) and Path(p).is_absolute() and Path(p).resolve() == project
-                       for p in workspaces)):
-        return ""
-    ledger = ledger_access.load_ledger()
-    root = ledger.default_root()
-    if not root.is_absolute():
-        return ""
-    if event == "SessionStart":
-        args = argparse.Namespace(platform=PLATFORM, format="json")
-        result = json.loads(hook.session_start(args, {"session_id": sid}, root))
-        return result.get("hookSpecificOutput", {}).get("additionalContext", "")
-
-    prompt = payload.get("lastUserInput")
-    path = payload.get("transcriptPath")
-    if not isinstance(prompt, str) or not prompt.strip() or not isinstance(path, str):
-        return ""
+    if not isinstance(path, str):
+        return None
     transcript = Path(path)
     home = install_destination.home_directory().resolve() / ".gemini"
     logs = Path("brain") / sid / ".system_generated/logs"
@@ -106,6 +91,47 @@ def receive(payload: dict, project: Path) -> str:
     if (not any(transcript == home / app / logs / name for app in APPS
                 for name in ("transcript.jsonl", "transcript_full.jsonl"))
             or transcript.resolve() != transcript):
+        return None
+    return transcript
+
+
+def receive(payload: dict, project: Path | None) -> str:
+    import ledger_access
+    import session_intent_analyzer_hook as hook
+
+    event = payload.get("hookEventName")
+    sid = payload.get("conversationId")
+    stopped = event == "Stop"
+    if stopped and (payload.get("terminationReason") not in (None, "NO_TOOL_CALL")
+                    or payload.get("fullyIdle", True) is not True):
+        return ""
+    # Only legacy project hooks accept a missing root ID before Stop.
+    root_id = payload.get("rootConversationId", sid if project is not None and not stopped else None)
+    if event not in ("SessionStart", "PreInvocation", "Stop") or not isinstance(sid, str) or root_id != sid:
+        return ""
+    try:
+        if str(UUID(sid)) != sid:
+            return ""
+    except ValueError:
+        return ""
+    if not _workspace_matches(payload, project):
+        return ""
+    ledger = ledger_access.load_ledger()
+    root = ledger.default_root()
+    if not root.is_absolute():
+        return ""
+    if event == "SessionStart":
+        # The first receipt can precede the transcript. Reject a conflicting locator.
+        if (project is None and "transcriptPath" in payload
+                and _transcript_path(payload["transcriptPath"], sid) is None):
+            return ""
+        args = argparse.Namespace(platform=PLATFORM, format="json")
+        result = json.loads(hook.session_start(args, {"session_id": sid}, root))
+        return result.get("hookSpecificOutput", {}).get("additionalContext", "")
+
+    prompt = payload.get("lastUserInput")
+    transcript = _transcript_path(payload.get("transcriptPath"), sid)
+    if not isinstance(prompt, str) or not prompt.strip() or transcript is None:
         return ""
     result = _transcript(transcript, prompt, stopped)
     if result is None:
@@ -143,8 +169,10 @@ def main() -> None:
     result = {}
     try:
         payload = json.load(sys.stdin.buffer)
-        if isinstance(payload, dict):
-            message = receive(payload, folder.parent.parent)
+        args = sys.argv[1:]
+        if isinstance(payload, dict) and args in ([], ["--global"]):
+            project = None if args else folder.parent.parent
+            message = receive(payload, project)
             if message:
                 result["injectSteps"] = [{"systemMessage": {"systemMessage": message}}]
     except Exception as error:

@@ -787,10 +787,18 @@ def for_platform(choices: dict, platform: str | None) -> dict:
 def reinstall_selection(package: Path | None, *, core: tuple[dict, dict] | None = None,
                         platform: str | None = None) -> dict | None:
     """Update (no package) selects installed skills. A saved package also resumes its own unfinished choices."""
-    from installer.selection import leaf_names, skills_to_reinstall
+    from installer.selection import ALL_SKILLS, leaf_names, skills_to_reinstall
     if package is not None and not saved_package(package):
         return None
     record, installed = core if core is not None else recorded_core()
+    # A user-wide install can start with only Aside or Antigravity. Include newly
+    # initialized hosts on the next default update without widening a skill selection.
+    if platform is None and locations.install_state_path("adapters").is_file():
+        installed = dict(installed)
+        for host in locations.detect_present_platforms():
+            installed.setdefault(host, list(ALL_SKILLS))
+        if not installed and package is None:
+            return {}
     if package is None:
         selected = for_platform(installed, platform)
         if not selected:
@@ -803,6 +811,8 @@ def reinstall_selection(package: Path | None, *, core: tuple[dict, dict] | None 
         for host, names in (saved.get('selections') or {}).items():
             selected[host] = leaf_names([*selected.get(host, ()), *names])
     if not selected:
+        if platform is None and locations.install_state_path("adapters").is_file():
+            return {}
         raise ValueError('This saved package has no recorded Core selection; name the host and skills to reinstall')
     selected_for_host = for_platform(selected, platform)
     return skills_to_reinstall(selected_for_host) or None

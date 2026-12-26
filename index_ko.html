@@ -54,13 +54,13 @@
           <a class="jump" href="#get-started">설치·업데이트 <span aria-hidden="true">↓</span></a>
           <a class="jump" href="./roadmap_ko.html">로드맵 <span aria-hidden="true">→</span></a>
           <div class="support">
-            <div id="support-label">공개 릴리스 <a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.8.0">Core 0.8.0</a></div>
+            <div id="support-label">공개 릴리스 <a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.8.1">Core 0.8.1</a></div>
             <table aria-labelledby="support-label">
-              <tr><th scope="row">생성 백엔드</th><th scope="col">Claude</th><th scope="col">GPT</th></tr>
-              <tr><th scope="row">설치 대상 앱</th><td>Claude Code</td><td>Codex</td></tr>
+              <tr><th scope="rowgroup" rowspan="2">전역 설치</th><td>Claude Code</td><td>Codex</td></tr>
+              <tr><td>Antigravity</td><td>Aside</td></tr>
             </table>
           </div>
-          <p class="project-support"><a href="./docs/ko/reference/project-adapters.html">Aside·Antigravity 프로젝트별 설정 <span aria-hidden="true">→</span></a></p>
+          <p class="project-support"><a href="./docs/ko/reference/project-adapters.html">Aside·Antigravity 전역 연동 <span aria-hidden="true">→</span></a></p>
         </div>
         <fieldset class="examples">
           <legend>작업 예시</legend>
@@ -95,11 +95,11 @@
         </div>
         <div class="platform">
           <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
-          <details><summary>명령 보기</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update --ref refs/heads/main } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
+          <details><summary>명령 보기</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
         </div>
         <div class="platform">
           <h3><span>Linux · macOS · WSL <small>터미널</small></span></h3>
-          <details><summary>명령 보기</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update --ref refs/heads/main; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
+          <details><summary>명령 보기</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
         </div>
         <div class="notes">
           <p><a href="./docs/ko/getting-started/installation.html#설치-전-프로그램-종료">종료할 앱 목록</a>을 확인하고 정상 종료에 동의하면 <code>y</code>를 입력하세요. 인스톨러는 남은 앱을 강제 종료할지 따로 묻습니다. 저장하지 않은 작업은 사라질 수 있습니다. 설치 후 앱을 다시 여세요. <a href="https://git-scm.com/downloads">Git 필수</a> · <a href="https://learn.microsoft.com/ko-kr/powershell/scripting/install/installing-powershell-on-windows">Windows는 PowerShell 7.6 이상 필수</a></p>
@@ -118,7 +118,7 @@
     <section class="wrap block" id="how-it-works" aria-labelledby="how-heading">
       <h2 id="how-heading">작동 방식</h2>
       <div class="explanation">
-        <p>첫 설치 때 인스톨러는 Claude Code와 Codex 중 설정 폴더가 있는 앱에 작업 지침과 스킬, 훅을 설치합니다. AI는 지침에 따라 작업하고, 훅은 앱이 알린 도구 호출을 기록합니다. Core는 세션 기록을 로컬 데이터베이스에 저장합니다.</p>
+        <p>한 번 설치하면 Claude Code, Codex, Antigravity, Aside 중 사용자 설정 폴더가 있는 앱 모두에 적용됩니다. Antigravity는 전역 훅을 씁니다. Aside는 설치 직후와 로그인 때 로컬 기록기를 실행해 여러 프로젝트의 새 작업을 기록합니다.</p>
         <p>명령 실행 권한과 답변 표시는 앱이 관리합니다. Ghost-ALICE의 Stop 안내는 답변을 바꾸거나 다음 작업을 실행하지 않습니다.</p>
         <p><strong>답변 전달</strong> · AI는 답변을 한 번 제출하고 앱은 그 답변을 표시합니다. Core는 앱이 Stop으로 보낸 답변을 저장하고 확인한 입력과 작업 선택을 연결합니다. 검토가 필요하면 권한을 받은 검토 모델이 답변 키로 본문을 조회합니다.</p>
         <p>Codex가 다른 대화에서 요청을 받으면 Core는 확인할 수 있는 위임 원문과 출처를 답변에 연결합니다. 원래 요청을 찾지 못해도 답변은 남습니다.</p>
