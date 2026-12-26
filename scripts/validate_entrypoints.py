@@ -319,8 +319,8 @@ def check_validator_scripts_runnable(repo: Path, findings: list[Finding]) -> Non
     """Check whether build_catalog.py --check and validate_skills.py actually run.
     If --check mode is unavailable, only attempt import."""
     scripts = [
-        ("build_catalog.py", ["python3", "scripts/build_catalog.py", "--check"]),
-        ("validate_skills.py", ["python3", "scripts/validate_skills.py", "--json"]),
+        ("build_catalog.py", [sys.executable, "scripts/build_catalog.py", "--check"]),
+        ("validate_skills.py", [sys.executable, "scripts/validate_skills.py", "--json"]),
         ("validate_entrypoints.py", None),
     ]
     for name, cmd in scripts:

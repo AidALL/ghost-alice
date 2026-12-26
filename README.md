@@ -32,9 +32,9 @@ When the installer lists apps, type `y` and press Enter to request a normal exit
 
 [Aside and Antigravity](./docs/reference/project-adapters.md) need no project setup. Aside starts a local reader at installation and sign-in. It follows new eligible tasks across projects. Antigravity uses user hooks.
 
-## Published release 0.8.0
+## Published release 0.8.1
 
-[Release v0.8.0](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.0) · [Website](https://aidall.github.io/ghost-alice/) · [Release architecture](https://github.com/AidALL/ghost-alice/blob/v0.8.0/architecture.md)
+[Release v0.8.1](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.1) · [Website](https://aidall.github.io/ghost-alice/) · [Release architecture](https://github.com/AidALL/ghost-alice/blob/v0.8.1/architecture.md)
 
 To install or update Core from `main`, copy the command for your system from [Quick Start](#quick-start) and run it as shown. See [Update](./docs/getting-started/installation.md#update) to update a local checkout separately.
 

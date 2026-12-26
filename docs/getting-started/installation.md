@@ -70,7 +70,7 @@ The Windows installer needs PowerShell 7.6 or newer. Windows PowerShell 5.1 is n
 
 `bash install.sh` and `.\install.cmd` fetch Core from the remote Git branch `refs/heads/main` and start the downloaded installer for the detected agent platforms. The installer uses this checkout’s `origin`, or the Ghost-ALICE GitHub repository when no remote is configured.
 
-To install v0.8.0 exactly, extract a source archive from the [v0.8.0 release](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.0) or check out its Git tag. From that folder, run `bash install.sh --local-source` or, on Windows, `.\install.cmd --local-source`. The same option installs the local files from a development checkout or saved package. A later `update` fetches remote `main`.
+To install v0.8.1 exactly, extract a source archive from the [v0.8.1 release](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.1) or check out its Git tag. From that folder, run `bash install.sh --local-source` or, on Windows, `.\install.cmd --local-source`. The same option installs the local files from a development checkout or saved package. A later `update` fetches remote `main`.
 
 After a successful installation, use `~/.ghost-alice/bin/ghost-alice` (Windows: `%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd`) for status, update and removal. When an installation does not finish, run the command that a reported error names; when no error names a command, resolve the reported cause and run the same command again. The Core skills this installer places, runtime and management commands execute without the development clone. The installer attempts automatic acquisition of missing Python 3.11+, Git and Node.js and explains package-manager automatic-consent flags before acquiring the first program.
 
@@ -300,6 +300,8 @@ Claude Code and Codex hook-enabled installs require a resolvable Node.js runtime
 | --- | --- | --- |
 | Claude Code | Copy | `~/.claude/skills/` |
 | Codex | Copy | `~/.agents/skills/` |
+| Antigravity | Shared copy | `~/.ghost-alice/adapters/skills/` |
+| Aside | Shared copy | `~/.ghost-alice/adapters/skills/` |
 
 Every supported OS receives Core and `_shared` as copies. Editing development files does not alter installed Core; update or an explicit install publishes new code. Addon link/copy policy remains separate. An existing Codex `untrusted` setting stays unless the installer obtains confirmation for that exact project.
 
