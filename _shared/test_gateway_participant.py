@@ -73,6 +73,27 @@ class ParticipantCase(unittest.TestCase):
 
 
 class ReplacementTests(ParticipantCase):
+    @unittest.skipUnless(os.name == 'posix', 'POSIX launch permissions')
+    def test_named_launcher_must_be_intact_before_runtime_replacement(self):
+        import context_gateway_install as gateway
+        effects = self.effects()
+        with mock.patch.object(sys, 'platform', 'darwin'), mock.patch.object(gateway, '_effects', return_value=effects):
+            gateway.install_launcher(apply_changes=True)
+        effects.calls.clear()
+        launcher = self.reg.state_dir / 'Ghost-ALICE Context Gateway'
+        original = launcher.read_bytes()
+        for content, mode in ((original, 0o600), (b'edited', 0o700)):
+            with self.subTest(mode=mode):
+                launcher.write_bytes(content)
+                launcher.chmod(mode)
+                with self.assertRaises(install_transaction.InstallTransactionError) as failed:
+                    install_transaction.publish(self.runtime_request(), [self.participant(effects)])
+                self.assertEqual(failed.exception.exit_code, 2)
+                self.assertEqual(effects.service_calls(), [])
+                self.assertTrue(effects.running)
+                self.assertEqual(launcher.read_bytes(), content)
+                self.assertEqual(self.runtime_files(), self.original)
+
     def test_the_runtime_publish_stops_the_service_before_the_files_change_and_starts_it_after(self):
         effects = self.effects()
         rename = install_transaction._rename_path

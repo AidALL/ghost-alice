@@ -5,12 +5,14 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import uuid
 
 from installer import aside_login, locations, runner
 from installer_assets import path_entry_kind
+from macos_launcher import python_launcher
 
 BASE = ".ghost-alice/adapters"
 MANIFEST = f"{BASE}/manifest.json"
@@ -92,6 +94,22 @@ def _login(home, number, token):
     return {lifetime: token.encode(), path.relative_to(home).as_posix(): data}
 
 
+def _launchers(numbers):
+    if sys.platform != "darwin":
+        return set()
+    return {aside_login.launcher(Path(READER), number).as_posix() for number in numbers}
+
+
+def _manifest_bytes(data):
+    """Keep the login file list readable by installed versions that predate named launchers."""
+    files = dict(data["files"])
+    stored = dict(data, files=files)
+    launchers = {key: files.pop(key) for key in _launchers(data["login"]) if key in files}
+    if launchers:
+        stored["launchers"] = launchers
+    return (json.dumps(stored, sort_keys=True, indent=2) + "\n").encode()
+
+
 def _load(raw, home, writer):
     if raw is None:
         return dict(profiles=[], files={}, rules={}, login={}, hook=None, created_dirs=[])
@@ -117,6 +135,14 @@ def _load(raw, home, writer):
             allowed.remove(INTENT)
         if not allowed <= data["files"].keys():
             raise ValueError
+        # Check the extension before combining both sets for the ordinary ownership checks.
+        launchers = data.pop("launchers", {})
+        expected = _launchers(numbers)
+        if (not isinstance(launchers, dict) or not launchers.keys() <= expected
+                or not launchers.keys().isdisjoint(data["files"])):
+            raise ValueError
+        data["files"].update(launchers)
+        allowed.update(expected)
         for name, digest in data["files"].items():
             if (name not in allowed and not name.startswith(BASE + "/skills/") or
                     any(part in ("", ".", "..") or re.search(r'[:\\\x00]', part) for part in name.split("/")) or
@@ -194,9 +220,11 @@ def sync(action: str, *, start: bool = False) -> None:
     if action == "doctor":
         # Diagnose the installed inventory, independent of line endings or changes in a checkout.
         missing = hosts - previous
+        launchers = _launchers(old["login"])
         for name, expected in old["files"].items():
             content = read(name)
-            if content is None or writer.digest(content) != expected:
+            if (content is None or writer.digest(content) != expected or
+                    name in launchers and stat.S_IMODE((home / name).stat().st_mode) != 0o700):
                 missing.add(name)
         for number, item in old["rules"].items():
             name = f".aside/u/{number}/AGENTS.md"
@@ -245,7 +273,10 @@ def sync(action: str, *, start: bool = False) -> None:
                 files[directory + "/rules/ghost-alice.md"] = body + b"\n"
     for number, token in login.items():
         files.update(_login(home, number, token))
+    for name in _launchers(login):
+        files[name] = python_launcher(sys.executable)
 
+    launchers = _launchers(login.keys() | old["login"].keys())
     hashes = {}
     # Retire the previous watcher before changing its runtime, including on uninstall.
     for name in sorted(set(files) | old["files"].keys(), key=lambda n: (not n.endswith(".enabled"), n)):
@@ -254,7 +285,11 @@ def sync(action: str, *, start: bool = False) -> None:
             raise ValueError(f"Edited or unowned adapter file: {name}")
         if name in files:
             hashes[name] = writer.digest(files[name])
-        plan(name, before, files.get(name))
+        if (name in launchers and before is not None and name in files
+                and stat.S_IMODE((home / name).stat().st_mode) != 0o700):
+            changes[home / name] = before, files[name]
+        else:
+            plan(name, before, files.get(name))
 
     hook = None
     if "antigravity" in previous | hosts:
@@ -279,8 +314,8 @@ def sync(action: str, *, start: bool = False) -> None:
     new = {name for name in needed if path_entry_kind(home / name) == "absent"}
     data = dict(schema=1, profiles=sorted(hosts), files=hashes, rules=rules, hook=hook, login=login,
                 created_dirs=sorted((owned & needed) | new))
-    plan(MANIFEST, raw, (json.dumps(data, sort_keys=True, indent=2) + "\n").encode() if hosts else None)
-    writer.apply(home, changes, new)
+    plan(MANIFEST, raw, _manifest_bytes(data) if hosts else None)
+    writer.apply(home, changes, new, executables={home / name for name in launchers})
     writer.cleanup(home, owned - needed)
     print("User adapters:", ", ".join(sorted(hosts)) or "none")
     if rules:
@@ -296,8 +331,8 @@ def sync(action: str, *, start: bool = False) -> None:
 
 def _start(home, number, token):
     """Start now as well as at next login. A replacement or uninstall invalidates the old token."""
-    command = [sys.executable, "-I", "-B", str(home / READER), "--profile", number, "--watch-profile",
-               "--lifetime-file", str(home / BASE / f"aside-{number}.enabled"), "--lifetime-id", token]
+    argv = aside_login.command(Path(sys.executable), number, home / READER, home / BASE / f"aside-{number}.enabled", token)
+    command = list(map(str, argv))
     # The reader must not inherit a lock or a session from an installer or a calling agent.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GHOST_ALICE_")}
     options = dict(creationflags=subprocess.CREATE_NEW_CONSOLE) if os.name == "nt" else dict(start_new_session=True)

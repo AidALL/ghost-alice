@@ -1,6 +1,8 @@
 """One phase machine owns gateway application and reverse recovery."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 from context_gateway_model import GatewayBlocked, GatewayFailure, GatewayServiceError, LABEL, ServiceObservation, digest
 
 
@@ -166,6 +168,9 @@ def execute(plan, io, *, apply_changes=True):
         raise GatewayServiceError('Service state is unavailable; no installed artifacts changed') from exc
     if was_running and plan.prior_state is None:
         raise GatewayBlocked('An unowned running gateway service must be preserved')
+    if plan.operation == 'launcher' and not was_running:
+        section = dict(plan.record_after, restarted_at=plan.record_before['restarted_at'], listener_ready=False)
+        plan = replace(plan, candidate=None, record_after=section)
     if not apply_changes:
         return preview(plan, was_running=was_running)
     journal = _Journal(io, plan)

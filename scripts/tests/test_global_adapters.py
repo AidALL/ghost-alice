@@ -1,6 +1,7 @@
 """Exercise real installed files under temporary user profiles, never the account's settings."""
 import json
 import os
+import plistlib
 from contextlib import closing
 import sqlite3
 from pathlib import Path
@@ -101,6 +102,91 @@ class Profiles(unittest.TestCase):
         adapters.sync("uninstall")
         self.assertFalse(item.exists())
         self.assertFalse(self.runtime.exists())
+
+    @unittest.skipUnless(os.name == "posix", "macOS launcher needs POSIX")
+    @patch.object(sys, "platform", "darwin")
+    def test_macos_launchers_follow_each_profile(self):
+        (self.home / ".aside/u/7").mkdir()
+        python = self.home / "한 글 'python' $(exit 1)"
+        python.symlink_to(sys.executable)
+        with patch.object(sys, "executable", str(python)):
+            adapters.sync("install")
+        for profile in ("0", "7"):
+            item = self.home / f"Library/LaunchAgents/org.ghost-alice.aside.{profile}.plist"
+            args = plistlib.loads(item.read_bytes())["ProgramArguments"]
+            launcher = self.runtime / f"bin/Ghost-ALICE Aside {profile}"
+            self.assertEqual(args[:4], [str(launcher), "-I", "-B", str(self.home / adapters.READER)])
+            self.assertEqual(launcher.stat().st_mode & 0o777, 0o700)
+            probe = [args[0], "-I", "-B", "-c", "import json, sys; print(json.dumps(sys.argv[1:]))", *args[3:]]
+            self.assertEqual(json.loads(subprocess.check_output(probe)), args[3:])
+        adapters.sync("repair")
+        adapters.sync("uninstall")
+        self.assertFalse(self.runtime.exists())
+
+    @unittest.skipUnless(os.name == "posix", "macOS launcher needs POSIX")
+    @patch.object(sys, "platform", "darwin")
+    def test_macos_legacy_profile_upgrades_to_the_same_command_at_install_and_login(self):
+        adapters.sync("install")
+        writer = adapters._shared()
+        manifest = self.home / adapters.MANIFEST
+        old = json.loads(manifest.read_bytes())
+        launcher = self.runtime / "bin/Ghost-ALICE Aside 0"
+        item = self.home / "Library/LaunchAgents/org.ghost-alice.aside.0.plist"
+        plist = plistlib.loads(item.read_bytes())
+        plist["ProgramArguments"][0] = sys.executable
+        item.write_bytes(plistlib.dumps(plist))
+        old["files"][item.relative_to(self.home).as_posix()] = writer.digest(item.read_bytes())
+        self.assertNotIn(launcher.relative_to(self.home).as_posix(), old["files"])
+        self.assertEqual(old.pop("launchers"), {launcher.relative_to(self.home).as_posix(): writer.digest(launcher.read_bytes())})
+        manifest.write_text(json.dumps(old))
+        launcher.unlink()
+        adapters.sync("repair")
+        argv = plistlib.loads(item.read_bytes())["ProgramArguments"]
+        self.assertEqual(argv, [str(launcher), *plist["ProgramArguments"][1:]])
+        with patch.object(subprocess, "Popen") as launch:
+            launch.return_value.wait.side_effect = subprocess.TimeoutExpired(argv, .4)
+            adapters._start(self.home, "0", old["login"]["0"])
+            self.assertEqual(launch.call_args.args[0], argv)
+        launcher.write_bytes(b"user changes")
+        with self.assertRaisesRegex(ValueError, "Edited or unowned"):
+            adapters.sync("uninstall")
+        self.assertEqual(launcher.read_bytes(), b"user changes")
+
+    @unittest.skipUnless(os.name == "posix", "macOS launcher needs POSIX")
+    @patch.object(sys, "platform", "darwin")
+    def test_launcher_inventory_rejects_unrelated_files_and_duplicate_ownership(self):
+        adapters.sync("install")
+        manifest = self.home / adapters.MANIFEST
+        current = json.loads(manifest.read_bytes())
+        for key in (adapters.READER, ".ghost-alice/adapters/bin/Ghost-ALICE Aside 9"):
+            with self.subTest(key=key):
+                manifest.write_text(json.dumps(dict(current, launchers={key: "a" * 64})))
+                with self.assertRaisesRegex(ValueError, "manifest"):
+                    adapters.sync("status")
+
+    @unittest.skipUnless(os.name == "posix", "macOS launcher needs POSIX")
+    @patch.object(sys, "platform", "darwin")
+    def test_macos_launcher_repair_and_rollback_restore_permissions(self):
+        adapters.sync("install")
+        launcher = self.runtime / "bin/Ghost-ALICE Aside 0"
+        original = launcher.read_bytes()
+        launcher.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "repair"):
+            adapters.sync("doctor")
+        adapters.sync("repair")
+        self.assertEqual(launcher.stat().st_mode & 0o777, 0o700)
+        writer = adapters._shared()
+        write = writer.write
+
+        def fail_manifest(path, content):
+            if path == self.home / adapters.MANIFEST:
+                raise OSError("manifest write failed")
+            write(path, content)
+
+        with patch.object(writer, "write", side_effect=fail_manifest), self.assertRaisesRegex(OSError, "manifest"):
+            adapters.sync("uninstall")
+        self.assertEqual(launcher.read_bytes(), original)
+        self.assertEqual(launcher.stat().st_mode & 0o777, 0o700)
 
     def test_update_finds_new_hosts_and_keeps_previous_skill_choices(self):
         with patch.object(locations, "detect_present_platforms", return_value=["claude", "codex"]):
