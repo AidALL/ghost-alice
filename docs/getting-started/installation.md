@@ -63,7 +63,7 @@ If you previously selected specific apps or skills, see [Update](#update). If in
 - On Windows, double-click `install.cmd` or run `.\install.cmd` in PowerShell.
 - On macOS, Linux, WSL or Git Bash, run `bash install.sh`.
 
-The installer configures the Antigravity plugin and an Aside reader for each eligible profile. Windows shows a console when the Aside reader starts at sign-in. See [what runs automatically](../reference/project-adapters.md#what-runs-automatically) for file locations and recording scope.
+The installer configures the Antigravity plugin and an Aside reader for each eligible profile. On Windows, the installer starts the Aside reader in the background without opening another terminal window. The Windows Startup item opens a console at sign-in. See [what runs automatically](../reference/project-adapters.md#what-runs-automatically) for file locations and recording scope.
 
 On Windows, `install.cmd` keeps the native wrapper path, Python 3.11+ installer contract, UTF-8 console setup, and `-NoP -EP Bypass` (short for `-NoProfile -ExecutionPolicy Bypass`). This handles PowerShell execution policy blocks and does not change the user or machine execution policy.
 
@@ -185,8 +185,8 @@ Claude Code and Codex report `overall: ok` when the installation checks pass. Fo
 | `installed` | Are the managed files present? |
 | `configured` | Is the integration configured? |
 | `runtime_started` | Could the installer confirm that the required process started? |
-| `host_adopted` | Core 0.9.0 reports `unknown`. The check cannot tell whether the app loaded the integration. |
-| `recording_verified` | Core 0.9.0 reports `unknown`. The check does not inspect the contents of a conversation. |
+| `host_adopted` | Core 0.9.1 reports `unknown`. The check cannot tell whether the app loaded the integration. |
+| `recording_verified` | Core 0.9.1 reports `unknown`. The check does not inspect the contents of a conversation. |
 
 To confirm a specific input or reply, compare the session and turn with the [stored reply trace](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#reply-traces). A missing link means the available evidence did not establish an association. Check the [input diagnostics](./troubleshooting.md#input-records-and-diagnostics) if you cannot find an expected entry.
 

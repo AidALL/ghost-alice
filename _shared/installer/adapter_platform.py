@@ -191,7 +191,7 @@ def launch_reader(home: Path, profile: str, command: list[str]) -> int:
     # The reader must not inherit a lock or a session from an installer or a calling agent.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GHOST_ALICE_")}
     env.update(HOME=str(home), USERPROFILE=str(home))
-    options = dict(creationflags=subprocess.CREATE_NEW_CONSOLE) if os.name == "nt" else dict(start_new_session=True)
+    options = dict(creationflags=subprocess.CREATE_NO_WINDOW) if os.name == "nt" else dict(start_new_session=True)
     process = subprocess.Popen(
         command,
         cwd=home,
