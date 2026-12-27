@@ -417,6 +417,7 @@ class FourHostCliAndDiagnosticsTests(unittest.TestCase):
         self.source = make_source(root / "src")
         self.enterContext(use_source(self.source))
         self.env = mock.patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home),
+                                   XDG_CONFIG_HOME=str(self.home / ".config"),
                                    GHOST_ALICE_INSTALL_LOCALE="en")
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -492,6 +493,8 @@ class FourHostCliAndDiagnosticsTests(unittest.TestCase):
         # Install real user adapters using repo checkout so plugin 1A & Aside files exist
         with use_source(REPO_ROOT), mock.patch.object(locations, "home", return_value=self.home):
             adapter_install.sync("install", start=False, home=self.home)
+            if sys.platform == "linux":
+                self.assertTrue((self.home / ".config/autostart/ghost-alice-aside-0.desktop").is_file())
 
             rc_ag_status, out_ag_status = self.captured(cli.main, ["--platform", "antigravity", "--status"])
             self.assertEqual(rc_ag_status, 0, out_ag_status)

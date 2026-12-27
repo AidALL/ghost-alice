@@ -22,7 +22,7 @@ class AsideLoginTests(unittest.TestCase):
         self.home = home
         self.argv = [str(python), "-I", "-B", "-X", "utf8", str(script), "--profile", profile,
                      "--watch-profile", "--lifetime-file", str(lifetime), "--lifetime-id", token]
-        paths = dict(home=home, script=script, lifetime=lifetime)
+        paths = dict(home=home, script=script, lifetime=lifetime, env={})
         exe = changes.pop("python", python)
         with patch.object(sys, "platform", platform), patch.object(sys, "executable", str(exe)):
             return entry(**(paths | changes), profile=profile, token=token)

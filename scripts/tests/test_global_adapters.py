@@ -25,6 +25,7 @@ class Profiles(unittest.TestCase):
     def setUp(self):
         self.enterContext(installer_observations())
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, XDG_CONFIG_HOME=str(self.home / ".config")))
         self.enterContext(patch.object(locations, "home", return_value=self.home))
         self.ag = self.home / ".gemini/config"
         self.ag.mkdir(parents=True)

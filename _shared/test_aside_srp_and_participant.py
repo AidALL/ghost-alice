@@ -472,6 +472,7 @@ class AsideParticipantAndCompositeRecoveryTests(unittest.TestCase):
 class ExternalLoginRootsAndAntigravityPluginTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(self.home / ".config")))
         self.external_root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         (self.home / ".aside" / "u" / "0").mkdir(parents=True)
         (self.home / ".gemini" / "antigravity").mkdir(parents=True)
