@@ -37,7 +37,7 @@ When the installer lists apps, type `y` and press Enter to request a normal exit
 | Source | How to install |
 | --- | --- |
 | `main` · Core 0.9.1 | Use [Quick Start](#quick-start). The installed `update` command also follows `main`. |
-| [Published release v0.8.2](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.2) | Extract the release archive and follow the [local source instructions](./docs/getting-started/installation.md#install-from-a-repository-folder-or-release-archive). |
+| [Published release v0.9.1](https://github.com/AidALL/ghost-alice/releases/tag/v0.9.1) | Extract the release archive and follow the [local source instructions](./docs/getting-started/installation.md#install-from-a-repository-folder-or-release-archive). |
 
 ## What each app records
 
