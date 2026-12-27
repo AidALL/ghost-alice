@@ -6,22 +6,24 @@
 
 ## Quick Install
 
-[Copy the command for PowerShell 7.6+ on Windows or Terminal on Linux, macOS or WSL](./getting-started/installation.md#quick-install). Install or update from any folder with one line.
+[Copy a command on the website](https://aidall.github.io/ghost-alice/#get-started) and run it in PowerShell 7.6+ on Windows or Terminal on macOS or Linux. The [installation guide](./getting-started/installation.md#quick-install) covers prerequisites, updates and installation from a downloaded archive.
 
 [Install addons](./getting-started/installation.md#install-addons) · [Choose just one app](./getting-started/installation.md#install-one-platform)
 
-See [Aside and Antigravity](./reference/project-adapters.md) for recording coverage and checks after an app update.
+See [how each app records work](../architecture.md#structure-and-boundaries) and [how to check the integration](./getting-started/installation.md#check-status).
 
 ## Start Here
 
 [Who reviews the submitted reply?](./reference/reply-review.md) explains what the host displays, what Core records and what the reviewer judges.
 
-1. [Install for the first time](./getting-started/installation.md#quick-install) or [update your installation and local checkout](./getting-started/installation.md#update).
-2. Recover blocked updates from [getting-started/troubleshooting.md](./getting-started/troubleshooting.md).
-3. Understand the repository map from [reference/repository-structure.md](./reference/repository-structure.md).
-4. Understand the installer architecture from [reference/installer-architecture.md](./reference/installer-architecture.md).
-5. Use [SUPPORT.md](https://github.com/AidALL/ghost-alice/blob/main/SUPPORT.md) and GitHub Issues for public questions.
-6. Use [SECURITY.md](https://github.com/AidALL/ghost-alice/blob/main/SECURITY.md) for private vulnerability reporting.
+| I want to… | Guide |
+| --- | --- |
+| Install or update | [Installation](./getting-started/installation.md) · [Update](./getting-started/installation.md#update) |
+| Fix a blocked update or missing record | [Troubleshooting](./getting-started/troubleshooting.md) |
+| Connect a single project | [Aside and Antigravity](./reference/project-adapters.md) |
+| Understand the implementation | [Repository structure](./reference/repository-structure.md) · [Installer architecture](./reference/installer-architecture.md) |
+| Remove an integration | [Uninstall and retained data](./getting-started/uninstall.md) |
+| Get help | [Public support](https://github.com/AidALL/ghost-alice/blob/main/SUPPORT.md) · [Report a vulnerability privately](https://github.com/AidALL/ghost-alice/blob/main/SECURITY.md) |
 
 The [language policy](concepts/language-policy.md) explains where to find each English and Korean document and how to switch languages.
 

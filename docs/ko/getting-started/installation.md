@@ -12,7 +12,7 @@ Ghost-ALICE는 앱이 전달한 사용자 입력 원문과 답변 본문을 이 
 
 [Git](https://git-scm.com/downloads)을 먼저 설치하세요. Windows에서는 [PowerShell 7.6 이상](https://learn.microsoft.com/ko-kr/powershell/scripting/install/installing-powershell-on-windows)도 필요합니다.
 
-어느 폴더에서든 내 운영체제의 명령을 복사해 붙여넣고 Enter를 누르세요.
+[설치 페이지](https://aidall.github.io/ghost-alice/index_ko.html#get-started)에서 내 운영체제의 복사 버튼을 누르거나 아래 명령을 복사하세요. 붙여넣고 Enter를 누르면 처음에는 설치하고, 이미 설치했다면 업데이트합니다.
 
 ### Windows · PowerShell
 
@@ -26,7 +26,7 @@ if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOM
 if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
 ```
 
-기본 설치 한 번으로 동등한 1급 호스트 네 곳(Claude Code, Codex, Antigravity 전역 1A 플러그인, Aside) 중 설정 폴더가 있는 모든 호스트에 `main`의 최신 Core를 설치하며, 단일 `update` 명령으로 모두 함께 갱신합니다. 나중에 만든 프로젝트에도 바로 적용됩니다. 처음 쓰는 앱이라면 설치 전에 한 번 열어 설정 폴더를 만들어 주세요.
+설치 전에 사용할 앱을 한 번씩 여세요. 설치기는 Claude Code, Codex, Antigravity, Aside 중 설정 폴더가 있는 앱에 `main`의 Core를 설치합니다. 새 프로젝트에도 적용됩니다.
 
 영향받는 앱 종료 질문이 나오면 목록을 확인하고 정상 종료에 동의할 때만 `y`와 Enter를 누르세요. 영향받는 앱이 계속 실행 중이면 인스톨러가 강제 종료할지 따로 묻습니다. 저장하지 않은 작업은 사라질 수 있습니다. 설치가 끝나면 앱을 다시 여세요.
 
@@ -40,7 +40,7 @@ if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/gho
 - [설치 전 프로그램 종료](#설치-전-프로그램-종료)
 - [애드온 설치](#애드온-설치)
 - [플랫폼 하나만 설치](#플랫폼-하나만-설치)
-- [단일 프로젝트 전용 설치 (옵션 2)](#단일-프로젝트-전용-설치-옵션-2)
+- [단일 프로젝트 전용 설치](#단일-프로젝트-전용-설치)
 - [상태 확인](#상태-확인)
 - [업데이트](#업데이트)
 - [기존 작업 기록 옮기기](#기존-작업-기록-옮기기)
@@ -63,7 +63,7 @@ Git이 `already exists`라고 표시하면 홈 폴더에 `ghost-alice` 폴더가
 - Windows에서는 `install.cmd`를 두 번 클릭하거나 PowerShell에서 `.\install.cmd`를 실행하세요.
 - macOS, Linux, WSL, Git Bash에서는 `bash install.sh`를 실행하세요.
 
-인스톨러는 동등한 네 호스트를 자동으로 감지합니다. **Antigravity**에는 `~/.gemini/config/config.json`을 변경하지 않고 `~/.gemini/config/plugins/ghost-alice/` 아래에 전역 1A 플러그인(`plugin.json`, 루트 `hooks.json`, `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`)과 기존 `~/.gemini/config/` 호환 파일을 함께 설치합니다. **Aside**에는 각 숫자 프로필의 관리 `AGENTS.md` 블록과 스킬을 작성하고 로컬 읽기 전용 기록기를 시작하며, OS 승인 로그인 루트(macOS는 `~/Library/LaunchAgents`와 `Ghost-ALICE Aside N` 실행기, Linux는 `$XDG_CONFIG_HOME/autostart` 또는 `~/.config/autostart`, Windows는 가시 콘솔 창을 유지하는 Startup Known Folder `SHGetKnownFolderPath(FOLDERID_Startup)`)에 로그인 항목을 등록합니다. 프로필 기록과 프로젝트별 설치 옵션은 [Aside와 Antigravity 전역 연동](../reference/project-adapters.md)을 참고해 주세요.
+설치기는 Antigravity 플러그인을 설치하고 조건에 맞는 Aside 프로필마다 기록기를 설정합니다. Windows에서는 로그인할 때 Aside 기록기가 콘솔 창을 엽니다. 파일 위치와 기록 범위는 [Aside와 Antigravity 연동 안내](../reference/project-adapters.md)를 참고하세요.
 
 Windows에서는 `install.cmd`가 기본 래퍼를 통해 인스톨러를 실행합니다. Python 3.11 이상을 요구하고 콘솔을 UTF-8로 설정하며 `-NoP -EP Bypass`(`-NoProfile -ExecutionPolicy Bypass`의 축약형)를 사용합니다. PowerShell 실행 정책으로 인한 차단을 처리하되 사용자나 컴퓨터의 실행 정책은 변경하지 않습니다.
 
@@ -71,7 +71,7 @@ Windows 인스톨러에는 PowerShell 7.6 이상이 필요합니다. Windows Pow
 
 `bash install.sh`와 `.\install.cmd`는 원격 Git 브랜치 `refs/heads/main`에서 Core를 내려받고 감지한 에이전트 플랫폼에 설치할 인스톨러를 시작합니다. 인스톨러는 체크아웃의 `origin`을 사용하고, 원격 저장소 설정이 없으면 Ghost-ALICE GitHub 저장소를 사용합니다.
 
-v0.8.2을 설치하려면 [v0.8.2 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.2)에서 소스 압축 파일을 받아 풀거나 해당 Git 태그를 체크아웃해 주세요. 그 폴더에서 `bash install.sh --local-source`를, Windows에서는 `.\install.cmd --local-source`를 실행해 주세요. 개발 체크아웃이나 보관된 패키지에서도 같은 옵션으로 해당 폴더의 파일을 설치할 수 있습니다. 이후 `update`는 원격 `main`을 내려받습니다.
+v0.8.2를 설치하려면 [v0.8.2 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.2)에서 소스 압축 파일을 받아 풀거나 해당 Git 태그를 체크아웃해 주세요. 그 폴더에서 `bash install.sh --local-source`를, Windows에서는 `.\install.cmd --local-source`를 실행해 주세요. 개발 체크아웃이나 보관된 패키지에서도 같은 옵션으로 해당 폴더의 파일을 설치할 수 있습니다. 이후 `update`는 원격 `main`을 내려받습니다.
 
 설치가 성공하면 `~/.ghost-alice/bin/ghost-alice`(Windows: `%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd`)로 상태 확인·갱신·제거를 실행할 수 있습니다. 설치를 완료하지 못하면, 표시된 오류에 다른 명령이 안내되어 있을 때는 그 명령을 실행해 주세요. 안내된 명령이 없으면 표시된 원인을 해결한 뒤 같은 명령을 다시 실행해 주세요. 이 인스톨러가 배치한 Core 스킬과 런타임·관리 명령은 개발 clone의 실행 파일에 의존하지 않습니다. 인스톨러는 Python 3.11+·Git·Node.js가 없을 때 자동 설치를 시도하며, 첫 프로그램 설치 전에 패키지 관리자의 자동 동의 인자 의미를 안내합니다.
 
@@ -125,13 +125,13 @@ Git URL로 애드온 소스를 지정하면 `--addon-tag`로 로컬 소스 캐�
 
 ## 플랫폼 하나만 설치
 
-다음 명령은 동등한 네 호스트 중 지정한 한 호스트에 Core를 설치합니다. Claude Code나 Codex에 애드온도 설치하시려면 `--addon-source PATH|URL`을 추가해 주세요.
+다음 명령은 네 호스트 중 지정한 한 호스트에 Core를 설치합니다. Claude Code나 Codex에 애드온도 설치하시려면 `--addon-source PATH|URL`을 추가해 주세요.
 
 | 대상 | macOS / Linux / WSL | Windows Command Prompt / PowerShell |
 | --- | --- | --- |
 | Claude Code | `bash install.sh --platform claude` | `.\install.cmd --platform claude` |
 | Codex | `bash install.sh --platform codex` | `.\install.cmd --platform codex` |
-| Antigravity (전역 1A 플러그인) | `bash install.sh --platform antigravity` | `.\install.cmd --platform antigravity` |
+| Antigravity (전역 플러그인) | `bash install.sh --platform antigravity` | `.\install.cmd --platform antigravity` |
 | Aside (프로필 어댑터) | `bash install.sh --platform aside` | `.\install.cmd --platform aside` |
 
 네 호스트 중 대화형으로 선택하시려면 다음 명령을 사용해 주세요.
@@ -144,9 +144,11 @@ bash install.sh --prompt-platform
 .\install.cmd --prompt-platform
 ```
 
-## 단일 프로젝트 전용 설치 (옵션 2)
+<a id="단일-프로젝트-전용-설치-옵션-2"></a>
 
-기본 전역 설치(옵션 1)를 마치면 모든 프로젝트에 자동 적용됩니다. 특정 폴더 하나에만 Antigravity나 Aside 프로젝트 어댑터를 명시적으로 설치하려면 설치된 `ghost-alice` 명령의 옵션 2 `project` 하위 명령을 사용해 주세요.
+## 단일 프로젝트 전용 설치
+
+기본 설치는 기존 프로젝트와 새 프로젝트에 모두 적용됩니다. 특정 폴더에서만 Antigravity나 Aside를 연동하려면 설치된 `ghost-alice project` 명령을 사용하세요.
 
 ```bash
 ~/.ghost-alice/bin/ghost-alice project install aside antigravity --project /path/to/project
@@ -162,19 +164,37 @@ bash install.sh --prompt-platform
 
 ## 상태 확인
 
-기본 `--doctor`는 Claude Code·Codex·Antigravity·Aside 중 설치된 호스트를 진단합니다. `--platform`으로 범위를 지정하면 해당 호스트만 진단합니다. 두 경로 모두 Aside가 대상이면 관리 프로필의 스키마를 검사합니다. Antigravity 검증기가 없거나 플러그인 또는 훅 객체가 유효하지 않으면 구조 검증에 실패합니다. 이 검사는 호스트 설정을 변경하거나 Python을 자동 설치하지 않습니다. 다섯 가지 독립 검증 상태(`installed`, `configured`, `runtime_started`, `host_adopted`, `recording_verified`), 런타임 바인딩 드리프트(`registered_missing`, `fallback_available`, `selected_provider`, `selection_source`), 그리고 `~/.gemini/config/config.json`을 읽기 전용으로만 조회하는 순수 Python 기반 Antigravity 1A 플러그인 6단계 검사(`files_present`, `structure_valid`, `config_registered`, `user_enabled`, `surface_loaded`, `hook_executed`)를 보고합니다. `overall`이 `error`일 때, 애드온 제거가 완료되지 않아 `.removing` 표시가 남았을 때, 훅 상태 확인을 마치지 못했을 때 종료 코드 1을 반환합니다. 설치 상태가 의심스러우면 변경 전에 doctor를 실행해 주세요. `hook-rejections` 줄은 Ghost-ALICE 훅 실행기가 최근 14일 동안 실행을 거부한 훅 명령을 세션마다 한 줄씩 개수와 마지막 거부의 시각·훅·이유와 함께 보이며, `overall`은 바꾸지 않습니다.
+설치가 끝나면 어느 폴더에서든 운영체제에 맞는 명령 하나를 실행하세요. 앱 설정을 바꾸거나 Python을 설치하지 않고 설치 상태를 진단합니다.
+
+Windows · PowerShell
+
+```text
+& "$HOME/.ghost-alice/bin/ghost-alice.cmd" --doctor
+```
+
+macOS · Linux
 
 ```bash
-bash install.sh --doctor
-bash install.sh --status
+~/.ghost-alice/bin/ghost-alice --doctor
 ```
 
-```cmd
-.\install.cmd --doctor
-.\install.cmd --status
-```
+Claude Code와 Codex는 설치 검사에 문제가 없으면 `overall: ok`를 표시합니다. Antigravity와 Aside는 앱별 요약에 나온 항목을 각각 확인하세요.
 
-정상 목표는 `overall: ok`입니다.
+| 항목 | 확인할 내용 |
+| --- | --- |
+| `installed` | 관리 대상 파일이 있나요? |
+| `configured` | 연동 설정이 등록됐나요? |
+| `runtime_started` | 필요한 프로세스가 시작된 것을 확인할 수 있나요? |
+| `host_adopted` | Core 0.9.0에서는 `unknown`으로 표시됩니다. 이 검사로는 앱이 연동을 불러왔는지 알 수 없습니다. |
+| `recording_verified` | Core 0.9.0에서는 `unknown`으로 표시됩니다. 이 검사는 대화 내용을 조회하지 않습니다. |
+
+특정 요청이나 답변이 저장됐는지 확인하려면 [저장한 답변과 요청 조회 방법](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#reply-traces)에 따라 세션과 턴을 대조하세요. 입력과 답변의 연결이 비어 있으면 둘의 관계를 확인할 근거가 부족했다는 뜻입니다. 예상한 기록이 보이지 않으면 [입력 기록과 진단](./troubleshooting.md#입력-기록과-진단)을 참고하세요.
+
+간단한 목록만 보려면 `--doctor`를 `--status`로 바꾸세요. 특정 앱만 확인하려면 [플랫폼 하나만 설치](#플랫폼-하나만-설치)에 나온 앱 이름을 `--platform` 뒤에 붙이세요.
+
+보고서에는 사라진 런타임 경로와 대체 경로 정보(`registered_missing`, `fallback_available`, `selected_provider`, `selection_source`)가 표시됩니다. Aside는 관리 프로필의 데이터 구조를 검사합니다. Antigravity는 설정 파일 `config.json`을 읽기 전용으로 열고 플러그인 파일 유무, 구조, 등록, 사용자 활성화, 로드, 훅 실행을 구분합니다. 검증기가 없거나 플러그인 또는 훅 객체가 유효하지 않으면 구조 검사에 실패합니다.
+
+Claude Code와 Codex는 `overall`이 `error`이거나, 애드온 제거 중 `.removing` 표시가 남았거나, 훅 검사를 마치지 못하면 종료 코드 1을 반환합니다. `hook-rejections`에는 최근 14일 동안 훅 실행을 거부한 횟수와 마지막 거부 시각, 훅, 이유가 세션별로 표시됩니다. 이 목록은 `overall`을 변경하지 않습니다.
 
 Doctor는 [입력 기록과 진단](./troubleshooting.md#입력-기록과-진단)에 설명된 오류 목록을 표시합니다. 이 목록은 `overall`과 종료 코드를 변경하지 않습니다. Doctor와 status는 기존 이동 저널에서 정리가 남은 옛 기록 경로도 안내합니다. 이 진단은 기록을 옮기거나 삭제를 재시도하지 않으며 현재 파일의 삭제 가능 여부를 다시 판정하지 않습니다.
 
@@ -268,7 +288,7 @@ cd C:\path\to\new-checkout
 | 전체 제거 | `bash install.sh --uninstall` | `.\install.cmd --uninstall` |
 | 선택 제거 | `bash install.sh --platform codex --uninstall task-router` | `.\install.cmd --platform codex --uninstall task-router` |
 | 잘못된 미결 항목 정리 | `bash install.sh --platform claude --cleanup-pending` | `.\install.cmd --platform claude --cleanup-pending` |
-| 단일 프로젝트 어댑터 (옵션 2) | `~/.ghost-alice/bin/ghost-alice project install aside antigravity --project /path/to/project` | `"%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd" project install aside antigravity --project C:\path\to\project` |
+| 단일 프로젝트 어댑터 | `~/.ghost-alice/bin/ghost-alice project install aside antigravity --project /path/to/project` | `"%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd" project install aside antigravity --project C:\path\to\project` |
 
 ## 런타임과 플랫폼 참조
 
@@ -365,7 +385,7 @@ Claude Code에서 인스톨러는 매니페스트가 선택한 애드온의 `Ski
 - Claude Code 권한 허용 목록
 - Claude `${CLAUDE_CONFIG_DIR:-~/.claude}/CLAUDE.md` 전역 부트스트랩
 - Codex `~/.codex/AGENTS.md` 로더와 관리되는 `~/.codex/ghost-alice-governance.md` 공용 계약
-- Antigravity 전역 1A 플러그인 `~/.gemini/config/plugins/ghost-alice/`(`plugin.json`, 루트 `hooks.json`, `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`)와 기존 `~/.gemini/config/` 호환 파일(`~/.gemini/config/config.json`은 수정하지 않음)
+- Antigravity 전역 플러그인 `~/.gemini/config/plugins/ghost-alice/`(`plugin.json`, 루트 `hooks.json`, `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`)와 기존 `~/.gemini/config/` 호환 파일(`~/.gemini/config/config.json`은 수정하지 않음)
 - Aside 프로필별 관리 `AGENTS.md` 블록과 `~/.aside/u/<N>/skills/ghost-alice/`, `~/.ghost-alice/adapters/`의 공유 어댑터 런타임과 manifest v2, OS 승인 로그인 항목(`LaunchAgents`, `$XDG_CONFIG_HOME/autostart` 또는 Windows `FOLDERID_Startup`)
 - 설치 기록 `~/.ghost-alice/installed-payload-v2.json` 또는 `~/.ghost-alice/installed-payload-v3.json`: 호스트들이 함께 쓰는 파일 하나이며, 배치와 같은 단계에서 설치 위치마다 출처와 복사한 파일의 지문을 기록합니다
 - `~/.ghost-alice/rollbacks/<txid>/`: 배치 한 번이 교체한 원래 파일(교차 볼륨 대상의 동일 볼륨 `.ghost-alice-install-rollback` 스테이징 포함), 배치 전의 설치 기록, 배치의 저널을 보관합니다. 설치 잠금을 획득하는 다음 인스톨러 명령이 게이트웨이와 Aside 복합 복구를 통해 중간에 중지된 배치를 복원하며, 완료된 폴더를 남기는 개수는 [런타임 상태 보존](../reference/repository-structure.md#런타임-상태-보존)이 정합니다
@@ -377,14 +397,14 @@ Claude Code에서 인스톨러는 매니페스트가 선택한 애드온의 `Ski
 
 ### 공통 거버넌스와 프로젝트 지침
 
-Ghost-ALICE 공통 거버넌스는 동등한 네 호스트 모두의 프로젝트와 업무 분야에 관계없이 적용됩니다. Codex의 정상 작업 경로에서 응답 모델은 관리되는 `~/.codex/AGENTS.md` 로더가 지정한 공용 계약 파일을 조회하며, 인스톨러는 같은 디렉터리의 `ghost-alice-governance.md`에 그 계약을 기록합니다. Claude Code에서는 인스톨러가 `${CLAUDE_CONFIG_DIR:-~/.claude}/CLAUDE.md`의 관리 블록에 공용 계약을 직접 기록합니다. Antigravity에는 `~/.ghost-alice/adapters/common-governance.md`를 가리키는 전역 1A 플러그인(`~/.gemini/config/plugins/ghost-alice/`의 `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`, 루트 `hooks.json`)을, Aside에는 같은 공유 계약을 가리키는 프로필별 관리 `AGENTS.md` 블록과 `skills/ghost-alice/`를 설치합니다. 프로젝트 지침 파일은 프로젝트 고유 제약을 추가하며, 공통 절차의 복사본을 별도로 제공하지 않습니다. 공용 계약의 [Operating Model](https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#operating-model)은 인간 사용자가 대화 입력창에 입력한 지시의 우선순위와 지시 파일에 작성된 제약을 정합니다.
+Ghost-ALICE 공통 거버넌스는 네 호스트 모두의 프로젝트와 업무 분야에 관계없이 적용됩니다. Codex의 정상 작업 경로에서 응답 모델은 관리되는 `~/.codex/AGENTS.md` 로더가 지정한 공용 계약 파일을 조회하며, 인스톨러는 같은 디렉터리의 `ghost-alice-governance.md`에 그 계약을 기록합니다. Claude Code에서는 인스톨러가 `${CLAUDE_CONFIG_DIR:-~/.claude}/CLAUDE.md`의 관리 블록에 공용 계약을 직접 기록합니다. Antigravity에는 `~/.ghost-alice/adapters/common-governance.md`를 가리키는 전역 플러그인(`~/.gemini/config/plugins/ghost-alice/`의 `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`, 루트 `hooks.json`)을, Aside에는 같은 공유 계약을 가리키는 프로필별 관리 `AGENTS.md` 블록과 `skills/ghost-alice/`를 설치합니다. 프로젝트 지침 파일은 프로젝트 고유 제약을 추가하며, 공통 절차의 복사본을 별도로 제공하지 않습니다. 공용 계약의 [Operating Model](https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#operating-model)은 인간 사용자가 대화 입력창에 입력한 지시의 우선순위와 지시 파일에 작성된 제약을 정합니다.
 
 ```mermaid
 flowchart LR
     S["공용 계약 소스 (platforms/common-governance.md)"] --> I["인스톨러가 호스트 소유 포인터와 블록 게시"]
     I --> C["Codex 로더 + ghost-alice-governance.md"]
     I --> H["Claude 전역 CLAUDE.md 블록"]
-    I --> A["Antigravity 1A 플러그인 (규칙, 스킬, 루트 hooks.json)"]
+    I --> A["Antigravity 플러그인 (규칙, 스킬, 루트 hooks.json)"]
     I --> AS["Aside 프로필 AGENTS.md + 스킬 + 기록기"]
     C --> M["응답 모델이 공통 절차 적용"]
     H --> M

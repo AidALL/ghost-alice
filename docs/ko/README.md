@@ -6,22 +6,24 @@
 
 ## 빠른 설치
 
-[Windows용 PowerShell 7.6 이상 또는 Linux·macOS·WSL 터미널에서 사용할 명령을 복사하세요.](./getting-started/installation.md#빠른-설치) 어느 폴더에서든 한 줄로 설치하거나 갱신할 수 있습니다.
+[웹사이트에서 설치 명령어를 복사](https://aidall.github.io/ghost-alice/index_ko.html#get-started)한 뒤 Windows에서는 PowerShell 7.6 이상, macOS와 Linux에서는 터미널에서 실행하세요. 준비물과 업데이트 방법, 압축 파일로 설치하는 방법은 [설치 안내](./getting-started/installation.md#빠른-설치)에서 확인하세요.
 
 [애드온 설치](./getting-started/installation.md#애드온-설치) · [앱 하나만 선택하기](./getting-started/installation.md#플랫폼-하나만-설치)
 
-[Aside·Antigravity 전역 연동](./reference/project-adapters.md)에서 설치 후 기록 범위와 앱 업데이트 뒤 점검 방법을 확인하세요.
+[앱별 기록 방식](../../architecture_ko.md#구조와-경계)과 [연동 상태 확인 방법](./getting-started/installation.md#상태-확인)을 살펴보세요.
 
 ## 시작 안내
 
 [답변을 한 번 제출한 뒤 누가 검토하나요?](./reference/reply-review.md)에서 호스트의 표시, Core의 기록, 검토 모델의 판정을 구분합니다.
 
-1. [처음 설치하기](./getting-started/installation.md#빠른-설치) 또는 [설치본과 로컬 저장소 갱신하기](./getting-started/installation.md#업데이트).
-2. 업데이트가 막히면 [getting-started/troubleshooting.md](./getting-started/troubleshooting.md)를 확인해 주세요.
-3. 저장소 구조는 [reference/repository-structure.md](./reference/repository-structure.md)를 확인해 주세요.
-4. 인스톨러 아키텍처는 [reference/installer-architecture.md](./reference/installer-architecture.md)를 확인해 주세요.
-5. 공개 질문은 [SUPPORT.md](https://github.com/AidALL/ghost-alice/blob/main/SUPPORT.md)와 GitHub Issues를 이용해 주세요.
-6. 비공개 취약점 보고는 [SECURITY.md](https://github.com/AidALL/ghost-alice/blob/main/SECURITY.md)의 안내를 따라 주세요.
+| 하고 싶은 일 | 안내 |
+| --- | --- |
+| 설치하거나 최신 버전 사용하기 | [설치](./getting-started/installation.md) · [업데이트](./getting-started/installation.md#업데이트) |
+| 업데이트 중단 또는 기록 누락 해결하기 | [문제 해결](./getting-started/troubleshooting.md) |
+| 특정 프로젝트만 연동하기 | [Aside와 Antigravity](./reference/project-adapters.md) |
+| 구현 방식 살펴보기 | [저장소 구조](./reference/repository-structure.md) · [인스톨러 아키텍처](./reference/installer-architecture.md) |
+| 앱 연동 해제하기 | [제거 방법과 남는 기록](./getting-started/uninstall.md) |
+| 도움 요청하기 | [공개 질문](https://github.com/AidALL/ghost-alice/blob/main/SUPPORT.md) · [취약점 비공개 신고](https://github.com/AidALL/ghost-alice/blob/main/SECURITY.md) |
 
 [언어 정책](concepts/language-policy.md)에서 영어·한국어 문서의 위치와 언어 전환 링크 형식을 확인할 수 있습니다.
 

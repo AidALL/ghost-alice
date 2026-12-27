@@ -2,13 +2,15 @@
 
 [🇺🇸 English](./README.md) | [🇰🇷 한국어](./README_ko.md)
 
-Ghost-ALICE는 Claude Code와 Codex가 어떤 명령을 실행했고 어떤 파일을 사용했는지 확인할 수 있게 해 줍니다.
+Ghost-ALICE는 Claude Code, Codex, Antigravity, Aside에서 AI가 요청을 어떻게 처리했는지 확인하도록 돕습니다. 앱이 전달한 입력과 답변, 파일 경로와 실행 명령을 살펴보고 AI가 어디까지 검증했는지 확인할 수 있습니다.
+
+[웹사이트](https://aidall.github.io/ghost-alice/index_ko.html) · [사용 안내](./docs/ko/README.md) · [로드맵](https://aidall.github.io/ghost-alice/roadmap_ko.html) · [아키텍처](./architecture_ko.md)
 
 ## 빠른 시작
 
 Ghost-ALICE는 앱이 전달한 사용자 입력 원문과 답변 본문을 이 컴퓨터에 저장합니다. [Ghost-ALICE를 제거해도](./docs/ko/getting-started/uninstall.md) 저장된 입력과 답변은 남습니다.
 
-작업을 저장하고 PowerShell이나 터미널을 별도로 여세요. 내 운영체제의 명령을 복사해 붙여넣고 Enter를 누르세요. 어느 폴더에서 시작해도 됩니다.
+작업을 저장하세요. [설치 페이지](https://aidall.github.io/ghost-alice/index_ko.html#get-started)에서 내 운영체제의 복사 버튼을 누르세요. Windows에서는 PowerShell, macOS와 Linux에서는 터미널에 붙여넣고 Enter를 누르세요. 같은 명령으로 업데이트할 수 있습니다.
 
 [Git](https://git-scm.com/downloads)을 먼저 설치하세요. Windows에서는 [PowerShell 7.6 이상](https://learn.microsoft.com/ko-kr/powershell/scripting/install/installing-powershell-on-windows)도 필요합니다.
 
@@ -24,23 +26,29 @@ if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOM
 if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
 ```
 
-기본 설치 한 번으로 Claude Code, Codex, Antigravity, Aside 중 설정 폴더가 있는 모든 앱에 `main`의 최신 Core를 설치합니다. 나중에 만든 프로젝트에도 바로 적용됩니다. 처음 쓰는 앱이라면 설치 전에 한 번 열어 설정 폴더를 만들어 주세요.
+기본 설치 한 번으로 Claude Code, Codex, Antigravity, Aside 중 설정 폴더가 있는 모든 앱에 `main`의 Core 0.9.0을 설치합니다. 나중에 만든 프로젝트에도 바로 적용됩니다. 처음 쓰는 앱이라면 설치 전에 한 번 열어 설정 폴더를 만들어 주세요.
 
 앱 종료 질문이 나오면 목록을 확인하고 정상 종료에 동의할 때만 `y`와 Enter를 누르세요. 앱이 계속 실행 중이면 인스톨러가 강제 종료할지 따로 묻습니다. 저장하지 않은 작업은 사라질 수 있습니다. 설치가 끝나면 앱을 다시 여세요.
 
 [설치가 멈췄을 때](./docs/ko/getting-started/installation.md#설치가-멈췄을-때) · [운영체제별 설치 안내](./docs/ko/getting-started/installation.md)
 
-[Aside와 Antigravity](./docs/ko/reference/project-adapters.md)는 프로젝트별 설정이 필요 없습니다. Aside의 로컬 기록기는 설치 직후와 로그인 때 실행되어 새 작업을 기록합니다. Antigravity는 사용자 전역 훅을 씁니다.
+## 설치할 버전 선택
 
-## 공개 릴리스 0.8.2
+| 설치 대상 | 설치 방법 |
+| --- | --- |
+| `main` · Core 0.9.0 | [빠른 시작](#빠른-시작)의 명령을 실행하세요. 설치 후 `update` 명령도 `main`을 따릅니다. |
+| [공개 릴리스 v0.8.2](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.2) | 릴리스 압축 파일을 풀고 [해당 폴더에서 설치하는 방법](./docs/ko/getting-started/installation.md#저장소-폴더나-릴리스-압축-파일에서-설치하기)을 따르세요. |
 
-[v0.8.2 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.2) · [웹사이트](https://aidall.github.io/ghost-alice/index_ko.html) · [릴리스 아키텍처](https://github.com/AidALL/ghost-alice/blob/v0.8.2/architecture_ko.md)
+## 앱별 기록 방식
 
-`main` 최신판을 설치하거나 기존 설치본을 갱신하려면 [빠른 시작](#빠른-시작)에서 운영체제에 맞는 명령을 복사해 그대로 실행하세요. 로컬 저장소를 따로 갱신하려면 [업데이트 안내](./docs/ko/getting-started/installation.md#업데이트)를 참고하세요.
+| 앱 | Ghost-ALICE가 요청과 답변을 확인하는 방법 |
+| --- | --- |
+| Claude Code | 입력 훅이 요청을 기록합니다. 직접 답변은 대화 기록의 상위 메시지와 대조합니다. |
+| Codex | 초기화된 원장에 입력이 없어도 전달받은 답변을 보존합니다. 위임 요청은 대화 기록에서 근거를 확인한 경우에만 연결합니다. |
+| Antigravity | 플러그인이 앱에서 지정한 대화 기록의 사용자 단계와 요청을 대조합니다. 같은 단계에서 다시 호출되면 기존 입력 ID를 사용합니다. |
+| Aside | 프로필별 기록기가 Tasks의 새 대화를 읽기 전용으로 확인합니다. 비공개 작업과 임시 작업은 제외합니다. |
 
-Core는 SQLite에 세션 기록을 저장합니다. 설치 후에는 어느 디렉터리에서든 관리 명령으로 호스트별로 선택한 Core 스킬을 갱신할 수 있습니다.
-
-Codex가 다른 대화에서 받은 요청은 원문과 출처를 확인할 수 있을 때 답변과 연결됩니다. 입력 기록이 누락돼도 Core는 답변을 보존합니다.
+[상태 확인 안내](./docs/ko/getting-started/installation.md#상태-확인)에서 설치 여부를 확인하세요. 실제 기록 여부는 해당 세션의 로컬 기록에서 따로 확인해야 합니다. 한 폴더에서만 Antigravity나 Aside를 연동하려면 [프로젝트 어댑터 안내](./docs/ko/reference/project-adapters.md)를 참고하세요.
 
 ## 요청을 처리하는 과정
 
@@ -48,7 +56,7 @@ Codex가 다른 대화에서 받은 요청은 원문과 출처를 확인할 수 
 
 도구가 필요한 작업에서 응답 모델은 요청을 새로 해석하거나 해석을 바꾸면 자신이 이해한 목표와 제약을 보여 줍니다. 사용자는 작업 중에도 해석을 바로잡을 수 있습니다. 모델은 허용된 작업을 진행하고, 사용자가 정정하면 그 지시와 충돌하는 작업을 멈춥니다.
 
-모델은 주장마다 원본 근거를 확인하고 답변 전체가 목적과 제약에 맞는지 판단한 뒤 호스트에 한 번 제출합니다. 호스트는 답변을 표시합니다. Core는 호스트가 Stop으로 보낸 답변을 원장에 저장합니다. 사후 검토가 필요하면 권한을 받은 검토 모델이 [저장된 답변을 조회해 판정합니다](./docs/ko/reference/reply-review.md).
+모델은 주장마다 원본 근거를 확인하고 답변 전체가 목적과 제약에 맞는지 판단한 뒤 호스트에 한 번 제출합니다. 호스트는 답변을 표시합니다. Core는 어댑터가 전달을 확인한 답변을 원장에 저장합니다. 사후 검토가 필요하면 권한을 받은 검토 모델이 [저장된 답변을 조회해 판정합니다](./docs/ko/reference/reply-review.md).
 
 단독 흐름은 [Core 아키텍처](./architecture_ko.md), 상세 계약은 [세션 게이트 매트릭스](./docs/ko/policies/session-gate-matrix.md)를 참고해 주세요.
 

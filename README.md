@@ -2,13 +2,15 @@
 
 [🇺🇸 English](./README.md) | [🇰🇷 한국어](./README_ko.md)
 
-Ghost-ALICE lets you review which commands Claude Code and Codex ran and which files they used.
+Ghost-ALICE helps you check how Claude Code, Codex, Antigravity and Aside handled a request. Review the inputs and replies your app shared, inspect reported file paths and commands, and see which parts of the result the AI could verify.
+
+[Website](https://aidall.github.io/ghost-alice/) · [Guides](./docs/README.md) · [Roadmap](https://aidall.github.io/ghost-alice/roadmap.html) · [Architecture](./architecture.md)
 
 ## Quick Start
 
 Ghost-ALICE saves the text of the prompts and replies it receives from the app on your computer. These records remain after you [uninstall Ghost-ALICE](./docs/getting-started/uninstall.md).
 
-Save your work. Open PowerShell or Terminal outside Claude Code and Codex. Copy the command for your system, paste it and press Enter. You can start in any folder.
+Save your work. [Copy an install command](https://aidall.github.io/ghost-alice/#get-started). Open PowerShell on Windows or Terminal on macOS or Linux. Paste the command and press Enter. The same command updates an existing installation.
 
 Install [Git](https://git-scm.com/downloads) first. Windows also requires [PowerShell 7.6 or later](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows).
 
@@ -24,23 +26,29 @@ if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOM
 if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
 ```
 
-The standard installer gets `main` and sets up every detected app for your user account. Claude Code, Codex, Antigravity and Aside share the same Core. This also covers projects you create later. Open each app once so it creates its settings folder.
+The standard installer gets `main` (Core 0.9.0) and sets up every detected app for your user account. Claude Code, Codex, Antigravity and Aside share the same Core. This also covers projects you create later. Open each app once so it creates its settings folder.
 
 When the installer lists apps, type `y` and press Enter to request a normal exit if you agree. If any apps stay open, the installer asks separately before forcing them to quit. Unsaved work may be lost. Reopen the apps after installation.
 
 [If installation stops](./docs/getting-started/installation.md#if-installation-stops) · [Installation guide](./docs/getting-started/installation.md)
 
-[Aside and Antigravity](./docs/reference/project-adapters.md) need no project setup. Aside starts a local reader at installation and sign-in. It follows new eligible tasks across projects. Antigravity uses user hooks.
+## Choose a version
 
-## Published release 0.8.2
+| Source | How to install |
+| --- | --- |
+| `main` · Core 0.9.0 | Use [Quick Start](#quick-start). The installed `update` command also follows `main`. |
+| [Published release v0.8.2](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.2) | Extract the release archive and follow the [local source instructions](./docs/getting-started/installation.md#install-from-a-repository-folder-or-release-archive). |
 
-[Release v0.8.2](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.2) · [Website](https://aidall.github.io/ghost-alice/) · [Release architecture](https://github.com/AidALL/ghost-alice/blob/v0.8.2/architecture.md)
+## What each app records
 
-To install or update Core from `main`, copy the command for your system from [Quick Start](#quick-start) and run it as shown. See [Update](./docs/getting-started/installation.md#update) to update a local checkout separately.
+| App | How Ghost-ALICE identifies a turn |
+| --- | --- |
+| Claude Code | Input hooks capture prompts. The adapter checks direct replies against the native message chain. |
+| Codex | Core keeps a delivered reply even if the input is missing from an initialized ledger. It links a delegated request only when the transcript supports the connection. |
+| Antigravity | The plugin matches a prompt to the user step in the transcript the app names. A repeated call for that step reuses the input ID. |
+| Aside | A read-only profile reader follows eligible new Tasks conversations and excludes private and temporary tasks. |
 
-Core keeps session records in SQLite. Once installed, its management command can update the Core skills selected for each host from any directory.
-
-When Codex receives a request from another conversation, Core links the reply to the original request and its source when it can verify them. It retains the reply even if the input record is missing.
+Use the [status guide](./docs/getting-started/installation.md#check-status) to check your installation. Confirm recording separately in the session’s local records. See [project adapters](./docs/reference/project-adapters.md) for optional Antigravity and Aside setup in a single folder.
 
 ## How Ghost-ALICE handles a request
 
@@ -48,7 +56,7 @@ When Codex receives a request from another conversation, Core links the reply to
 
 When the response model forms or revises an interpretation for a task that requires tools, it shows you the goal and constraints it inferred. You can correct them as work proceeds. It proceeds with authorized work and stops any action that conflicts with your correction.
 
-The model checks claims against original evidence, judges the whole answer against the goal and constraints, and submits it once. The host displays it. Core stores the reply the host supplies at Stop. When review is required, an authorized reviewer [retrieves and judges that reply](./docs/reference/reply-review.md).
+The model checks claims against original evidence, judges the whole answer against the goal and constraints, and submits it once. The host displays it. Core stores the reply when the adapter can verify the delivery. When review is required, an authorized reviewer [retrieves and judges that reply](./docs/reference/reply-review.md).
 
 See the [Core architecture](./architecture.md) for the standalone flow and [session gate matrix](./docs/policies/session-gate-matrix.md) for the detailed contract.
 

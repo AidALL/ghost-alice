@@ -143,7 +143,7 @@ Then share `git status --short --branch`, the conflict file list, and both diff 
 
 If Git stopped before your first installation finished, run `bash install.sh` or `.\install.cmd` from the recovered checkout as shown in [Quick Install](./installation.md#quick-install).
 
-For an existing installation, use these commands to update all detected hosts (Claude Code, Codex, Antigravity, and Aside) together and check the result. For Option 2 project-scoped installations, run `ghost-alice project doctor HOST --project PATH`. The Windows example uses Command Prompt. For PowerShell, see [Update](./installation.md#update).
+For an existing installation, use these commands to update all detected hosts (Claude Code, Codex, Antigravity, and Aside) together and check the result. For project-scoped installations, run `ghost-alice project doctor HOST --project PATH`. The Windows example uses Command Prompt. For PowerShell, see [Update](./installation.md#update).
 
 ```bash
 ~/.ghost-alice/bin/ghost-alice update
@@ -199,7 +199,7 @@ When an installed Python or Node interpreter moves or becomes incompatible—for
 
 ## Antigravity Plugin Verification And Transcript Limits
 
-For Antigravity's global 1A plugin (`~/.gemini/config/plugins/ghost-alice/`), `--doctor` runs a pure-Python 6-stage validator reporting `files_present`, `structure_valid`, `config_registered`, `user_enabled`, `surface_loaded`, and `hook_executed`, plus optional `agy` CLI validation when `agy` is installed. Ghost-ALICE inspects `~/.gemini/config/config.json` read-only and never modifies user plugin enablement; if `config_registered` is `unregistered` or `user_enabled` is `disabled`, enable the plugin directly in Antigravity rather than expecting the installer to edit `config.json`.
+For Antigravity's global plugin (`~/.gemini/config/plugins/ghost-alice/`), `--doctor` runs a pure-Python 6-stage validator reporting `files_present`, `structure_valid`, `config_registered`, `user_enabled`, `surface_loaded`, and `hook_executed`, plus optional `agy` CLI validation when `agy` is installed. Ghost-ALICE inspects `~/.gemini/config/config.json` read-only and never modifies user plugin enablement; if `config_registered` is `unregistered` or `user_enabled` is `disabled`, enable the plugin directly in Antigravity rather than expecting the installer to edit `config.json`.
 
 During a turn, `platforms/antigravity/intent.py` reads only the designated `transcriptPath` supplied by the hook and never substitutes a sibling transcript file. If a `PreInvocation` transcript flush lags, set `GHOST_ALICE_TRANSCRIPT_WAIT_MS` (bounded at 400 ms) only if needed. On `Stop`, turns ending with `USER_CANCELED` or `ERROR` record terminal `CANCELED` or `FAILED` markers so later invocations cannot mis-recover them, while truncated transcripts or active continuations (`continuationActive: true` without final idle completion) remain `UNRESOLVED` rather than finalizing partial text or blanket-canceling the turn.
 

@@ -4,13 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Ghost-ALICE OS — Development Roadmap</title>
-  <meta name="description" content="Explore what Ghost-ALICE supports today and our plans for resuming work, controlling actions, verifying results, improving Core performance and supporting more apps.">
+  <meta name="description" content="See how Ghost-ALICE 0.9.0 manages four apps and how we plan to help you resume work without repeating your instructions.">
   <link rel="alternate" hreflang="en" href="https://aidall.github.io/ghost-alice/roadmap.html">
   <link rel="alternate" hreflang="ko" href="https://aidall.github.io/ghost-alice/roadmap_ko.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ghost-ALICE OS">
   <meta property="og:title" content="Ghost-ALICE OS — Development Roadmap">
-  <meta property="og:description" content="Explore what Ghost-ALICE supports today and our plans for resuming work, controlling actions, verifying results, improving Core performance and supporting more apps.">
+  <meta property="og:description" content="See how Ghost-ALICE 0.9.0 manages four apps and how we plan to help you resume work without repeating your instructions.">
   <meta property="og:url" content="https://aidall.github.io/ghost-alice/roadmap.html">
   <meta property="og:image" content="https://aidall.github.io/ghost-alice/imgs/Ghost-ALICE_logo.png">
   <meta property="og:image:alt" content="Ghost-ALICE OS logo">
@@ -29,9 +29,9 @@
   <header class="topbar"><div class="wrap">
     <a class="brand" href="./index.html"><img src="icon.png" alt="" width="33" height="33">Ghost-ALICE OS</a>
     <nav aria-label="Main navigation">
+      <a href="./index.html#features">How it works</a>
+      <a href="./index.html#hosts">Apps</a>
       <a href="#get-started">Install</a>
-      <a href="./index.html#features">Features</a>
-      <a href="./index.html#how-it-works">How it works</a>
       <a href="./index.html#routes">Docs</a>
       <a href="./roadmap.html" aria-current="page">Roadmap</a>
       <a href="https://github.com/AidALL/ghost-alice">GitHub <span aria-hidden="true">↗</span></a>
@@ -46,45 +46,43 @@
     </div>
   </div></header>
   <main id="main" tabindex="-1">
-    <header class="wrap overview">
-      <div>
-        <time class="kicker" datetime="2026-12-17">Updated December 17, 2026</time>
-        <h1>Development <em>Roadmap</em></h1>
-        <p class="lead">We’re improving how AI resumes work so you won’t have to repeat today’s instructions tomorrow.</p>
+    <header class="hero roadmap-hero">
+      <div class="wrap">
+        <div>
+          <div class="versions"><a href="https://github.com/AidALL/ghost-alice/tree/main"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v12 M6 15a3 3 0 1 0 0 6 3 3 0 1 0 0-6Z M18 3a3 3 0 1 0 0 6 3 3 0 1 0 0-6ZM18 9c0 7-9 3-10 7"/></svg>main <b>0.9.0</b></a><a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.8.2">Release 0.8.2 <span aria-hidden="true">↗</span></a></div>
+          <h1>Development <em>roadmap</em></h1>
+          <p class="lead">See how Ghost-ALICE 0.9.0 manages four apps and how we plan to help you resume work without repeating your instructions.</p>
+          <time datetime="2026-12-27">Updated December 27, 2026</time>
+        </div>
+        <svg class="route" aria-hidden="true" viewBox="0 0 480 192" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M24 144h64c48 0 48-96 96-96h32c48 0 48 72 96 72"/>
+          <circle cx="24" cy="144" r="6" fill="var(--bg)"/>
+          <circle cx="200" cy="48" r="30" fill="currentColor" opacity=".1" stroke="none"/>
+          <circle cx="200" cy="48" r="18" fill="currentColor"/>
+          <path d="m192 48 5 5 11-11" stroke="var(--bg)"/>
+          <g stroke="var(--accent-2)">
+            <path d="M312 120h40c48 0 48-72 96-72" stroke-dasharray="5 9"/>
+            <circle cx="312" cy="120" r="7" fill="var(--bg)"/>
+            <path d="m436 37 13 11-13 12"/>
+          </g>
+        </svg>
       </div>
-      <svg class="route" aria-hidden="true" viewBox="0 0 480 192" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M24 144h64c48 0 48-96 96-96h32c48 0 48 72 96 72"/>
-        <circle cx="24" cy="144" r="6" fill="var(--bg)"/>
-        <circle cx="200" cy="48" r="30" fill="currentColor" opacity=".1" stroke="none"/>
-        <circle cx="200" cy="48" r="18" fill="currentColor"/>
-        <path d="m192 48 5 5 11-11" stroke="var(--bg)"/>
-        <g stroke="var(--accent-2)">
-          <path d="M312 120h40c48 0 48-72 96-72" stroke-dasharray="5 9"/>
-          <circle cx="312" cy="120" r="7" fill="var(--bg)"/>
-          <path d="m436 37 13 11-13 12"/>
-        </g>
-      </svg>
     </header>
     <div class="wrap horizons">
       <section id="now" aria-labelledby="now-heading">
-        <h2 id="now-heading">Available today</h2>
-        <div class="available">
-          <div>
-            <h3>Check results against your request</h3>
-            <p>When you correct a request, the AI stops work that conflicts with the change. Before replying, it checks sources or test results and flags anything it couldn’t verify.</p>
-          </div>
-          <div>
-            <h3>Keep a local record</h3>
-            <p>Ghost-ALICE stores a local copy of the requests, replies, file paths and commands it receives from your app. It links a reply to the original request when it can verify the match.</p>
-          </div>
-          <div>
-            <h3>Supported apps</h3>
-            <p>You can use Ghost-ALICE’s shared instructions and skills in Claude Code, Codex, Antigravity and Aside.</p>
-          </div>
+        <div><p class="kicker">main · 0.9.0</p><h2 id="now-heading">Available today</h2></div>
+        <div>
+          <h3>Manage one app at a time</h3>
+          <p>Install, inspect, update or remove Claude Code, Codex, Antigravity and Aside integrations independently. An update checks which running apps use the resources it needs to change.</p>
+          <h3>Check your installation</h3>
+          <p>Check installed files, settings and service status for each app. To confirm a request was saved, inspect the local record for that conversation.</p>
+          <h3>Resume an interrupted move</h3>
+          <p>Core saves progress while moving the local ledger. It verifies the destination and checks which processes can still write before it switches locations.</p>
+          <a class="text-link" href="./docs/getting-started/installation.html">Installation guide →</a>
         </div>
       </section>
       <section id="next" aria-labelledby="next-heading">
-        <h2 id="next-heading">What’s next</h2>
+        <div><p class="kicker">Planned</p><h2 id="next-heading">What’s next</h2></div>
         <ol class="steps">
           <li>
             <h3>Understand complex requests</h3>
@@ -146,27 +144,35 @@
         </div>
       </fieldset>
     </section>
-    <section id="get-started" aria-labelledby="install-heading">
+    <section class="install-guide" id="get-started" aria-labelledby="install-heading">
       <div class="wrap install">
         <div class="instruction">
+          <p class="kicker">Core · main</p>
           <h2 id="install-heading">Installation and updates</h2>
-          <p>Open the app once to finish setup and save your work. Run the command in a new terminal to install from <code>main</code> on GitHub.</p>
-        </div>
-        <div class="platform">
-          <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
-          <details><summary>Show command</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
-        </div>
-        <div class="platform">
-          <h3><span>Linux · macOS · WSL <small>Terminal</small></span></h3>
-          <details><summary>Show command</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
+          <p>Save your work and copy the command for your system. Paste it into PowerShell on Windows or Terminal on macOS or Linux, then press Enter.</p>
+          <a href="./docs/getting-started/installation.html">Installation guide →</a>
         </div>
         <div class="notes">
-          <p>Git is required. Check which apps will close and enter <code>y</code> only if you agree. Reopen the apps after installation.</p>
-          <p><a href="./docs/getting-started/installation.html">Installation guide</a> · <a href="https://github.com/AidALL/ghost-alice/releases">Release notes <span aria-hidden="true">↗</span></a></p>
+          <div class="commands">
+            <div class="platform">
+              <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
+              <details><summary>Show command</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
+            </div>
+            <div class="platform">
+              <h3><span>Linux · macOS <small>Terminal</small></span></h3>
+              <details><summary>Show command</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
+            </div>
+          </div>
+          <p>Reopen the apps after installation. The standard installer sets up all detected apps. Ghost-ALICE saves the prompts and replies it receives on this computer. These records remain after you <a href="./docs/getting-started/uninstall.html">uninstall Ghost-ALICE</a>.</p>
+          <p>Check the <a href="./docs/getting-started/installation.html#close-programs-before-installation">list of apps</a> and enter <code>y</code> to request a normal exit if you agree. The installer asks separately before forcing remaining apps to quit. Unsaved work may be lost. <a href="https://git-scm.com/downloads">Git required</a> · <a href="https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows">Windows requires PowerShell 7.6+</a></p>
+          <p><a href="./docs/getting-started/installation.html#if-installation-stops">If installation stops</a> · <a href="./docs/getting-started/installation.html#update">Update guide</a></p>
         </div>
       </div>
     </section>
   </main>
-  <footer><div class="wrap"><a href="https://github.com/AidALL/ghost-alice">Ghost-ALICE OS ↗</a><a href="https://github.com/AidALL/ghost-alice/blob/main/LICENSE">Apache-2.0</a></div></footer>
+  <footer><div class="wrap">
+    <a class="brand" href="./index.html"><img src="icon.png" alt="" width="28" height="28">Ghost-ALICE OS</a>
+    <a href="https://github.com/AidALL/ghost-alice">GitHub ↗</a><a href="https://github.com/AidALL/ghost-alice/releases">Releases</a><a href="https://github.com/AidALL/ghost-alice/blob/main/LICENSE">Apache-2.0</a>
+  </div></footer>
 </body>
 </html>
