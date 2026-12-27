@@ -25,7 +25,7 @@ class LockTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.home = Path(self.temp.name)
-        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=False)
+        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}, clear=False)
         self.env.start()
         os.environ.pop("GHOST_ALICE_INSTALL_LOCK_STALE_SECONDS", None)
         report.configure(verbose=False, report_child=False, tty=False, progress_env="auto", home=self.home)
@@ -156,7 +156,7 @@ class UnfinishedPublishTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.home = Path(self.temp.name)
         self.ghost = self.home / ".ghost-alice"
-        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=False)
+        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}, clear=False)
         self.env.start()
         report.configure(verbose=False, report_child=False, tty=False, progress_env="auto", home=self.home)
 
@@ -208,9 +208,10 @@ class UnfinishedPublishTests(unittest.TestCase):
         original_recover = install_transaction.recover
 
         def recover(root, txid, *, participant_factory):
+            from installer import participants
             held.append((self.ghost / "install.lock").is_file())
             recovered.append(txid)
-            self.assertIs(participant_factory, gateway_participant.recovery_participants)
+            self.assertIs(participant_factory, participants.recovery_participants)
             return original_recover(root, txid, participant_factory=participant_factory)
 
         with mock.patch.object(install_transaction, "recover", side_effect=recover):
@@ -320,7 +321,7 @@ class RunnerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.home = Path(self.temp.name)
-        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=False)
+        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}, clear=False)
         self.env.start()
         report.configure(verbose=False, report_child=False, tty=False, progress_env="auto", home=self.home)
 

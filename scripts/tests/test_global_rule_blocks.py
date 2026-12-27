@@ -5,11 +5,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GLOBAL_RULE_BLOCKS = REPO_ROOT / "_shared" / "global_rule_blocks.py"
+with mock.patch.object(sys, "path", [str(GLOBAL_RULE_BLOCKS.parent), *sys.path]):
+    from symlink_testing import fixture_symlink
 
 
 def _load_global_rule_blocks():
@@ -68,7 +71,11 @@ class GlobalRuleBlockTest(unittest.TestCase):
                     conflict = proposed.with_name(proposed.name + ".conflict")
                     conflict.write_bytes(b"\xffpersonal proposal\n")
                     link = proposed.with_name(proposed.name + ".link")
-                    link.symlink_to(saved)
+                    link_target = None
+                    with self.subTest(fixture="matching symlink"):
+                        fixture_symlink(link, saved)
+                        link_target = link.readlink()
+                        self.assertTrue(link.samefile(saved))
                     unrelated = proposed.with_name(proposed.name + "-unrelated")
                     unrelated.write_bytes(saved.read_bytes())
                     before = saved.stat()
@@ -81,7 +88,8 @@ class GlobalRuleBlockTest(unittest.TestCase):
                     self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
                     self.assertEqual(set(root.iterdir()), paths)
                     self.assertEqual(conflict.read_bytes(), b"\xffpersonal proposal\n")
-                    self.assertEqual(link.readlink(), saved)
+                    if link_target is not None:
+                        self.assertEqual(link.readlink(), link_target)
                     self.assertEqual(dest.read_bytes(), b"personal rules\n")
                     if base_exists:
                         self.assertEqual(proposed.read_bytes(), b"older proposal\n")
@@ -132,6 +140,38 @@ class GlobalRuleBlockTest(unittest.TestCase):
                 self.assertEqual(apply(source, dest).path, third.path)
                 self.assertEqual(dest.read_bytes(), b"personal rules\n")
 
+    def test_denied_exclusive_open_needs_an_existing_proposal_to_choose_a_sibling(self):
+        blocks = _load_global_rule_blocks()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, dest = root / "source.md", root / "rules.md"
+            source.write_text(blocks.CLAUDE_BOOTSTRAP_MARKER + "\n\nmanaged rules\n", encoding="utf-8")
+            dest.write_bytes(b"personal rules\n")
+            proposed = root / "rules.md.ghost-alice-proposed"
+            original_open = Path.open
+            denied = PermissionError(13, "permission denied", str(proposed))
+
+            def exclusive_open(path, mode="r", *args, **kwargs):
+                if path == proposed and mode == "x":
+                    raise denied
+                return original_open(path, mode, *args, **kwargs)
+
+            with mock.patch.object(Path, "open", exclusive_open):
+                with self.assertRaises(PermissionError) as error:
+                    blocks.apply_claude_bootstrap(source, dest)
+                self.assertIs(error.exception, denied)
+                self.assertEqual(set(root.iterdir()), {source, dest})
+                proposed.mkdir()
+                saved = proposed / "personal.md"
+                saved.write_bytes(b"keep")
+                result = blocks.apply_claude_bootstrap(source, dest)
+                self.assertEqual(result.status, "proposed")
+                self.assertEqual(result.path.parent, root)
+                self.assertTrue(result.path.name.startswith(proposed.name + "."))
+                self.assertIn("managed rules", result.path.read_text())
+                self.assertEqual(saved.read_bytes(), b"keep")
+                self.assertEqual(dest.read_bytes(), b"personal rules\n")
+
     def test_proposal_creation_preserves_existing_user_files_and_links(self):
         blocks = _load_global_rule_blocks()
         for apply, marker in ((blocks.apply_claude_bootstrap, blocks.CLAUDE_BOOTSTRAP_MARKER),
@@ -162,7 +202,8 @@ class GlobalRuleBlockTest(unittest.TestCase):
                                     target.write_bytes(b"personal target\n")
                                 elif proposal_kind == "matching-link":
                                     apply(source, dest, proposed_path=target)
-                                proposed.symlink_to(target)
+                                fixture_symlink(proposed, target)
+                                link_target = proposed.readlink()
                             before = proposed.lstat()
                             result = apply(source, dest)
                             self.assertEqual(result.status, "proposed")
@@ -179,7 +220,7 @@ class GlobalRuleBlockTest(unittest.TestCase):
                             elif proposal_kind == "non-utf8":
                                 self.assertEqual(proposed.read_bytes(), b"\xffpersonal proposal\n")
                             elif "link" in proposal_kind:
-                                self.assertEqual(proposed.readlink(), target)
+                                self.assertEqual(proposed.readlink(), link_target)
                                 if proposal_kind == "link":
                                     self.assertEqual(target.read_bytes(), b"personal target\n")
                                 elif proposal_kind == "matching-link":

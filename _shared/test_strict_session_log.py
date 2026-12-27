@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import file_lock
+import state_retention
 import strict_session_log
 
 
@@ -244,7 +245,6 @@ class StrictSessionLogLockTests(unittest.TestCase):
         self.path = strict_session_log.log_path(home=self.home, platform="claude", session_id="locked")
         self.path.parent.mkdir(parents=True)
 
-    @unittest.skipIf(file_lock.fcntl is None, "this platform has no flock")
     def test_a_row_waits_for_the_log_lock(self):
         written = threading.Event()
 
@@ -252,19 +252,49 @@ class StrictSessionLogLockTests(unittest.TestCase):
             strict_session_log.append_event(self.home, "claude", "locked", {"hook_id": "prompt"})
             written.set()
 
-        with file_lock.exclusive(self.path):
+        with file_lock.exclusive(state_retention.lock_path(self.path), must_lock=True):
             thread = threading.Thread(target=writer)
             thread.start()
             self.assertFalse(written.wait(0.3))
-            self.assertEqual(self.path.read_bytes(), b"")
+            self.assertEqual(self.path.read_bytes() if self.path.exists() else b"", b"")
         thread.join(10)
         self.assertTrue(written.is_set())
         self.assertEqual(len(self.path.read_text(encoding="utf-8").splitlines()), 1)
 
+    def test_a_mandatory_short_append_leaves_the_previous_utf8_records_intact(self):
+        original = '{"text":"기존"}\n'.encode()
+        self.path.write_bytes(original)
+        write = os.write
+        with mock.patch.object(state_retention, "_REQUIRE_LOG_LOCK", True), \
+                mock.patch.object(os, "write", side_effect=lambda fd, data: write(fd, data[:3])), \
+                self.assertRaises(OSError):
+            state_retention.append("session-logs", self.path, '{"text":"새 행"}\n', must_write=True)
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_mandatory_log_lock_failure_never_retries_unlocked(self):
+        record = self.home / ".ghost-alice" / "state-retention-failures.jsonl"
+        self.path.write_bytes(b'{"existing":true}\n')
+        for failure in (file_lock.LockTimeout("held"), OSError("refused")):
+            with self.subTest(failure=failure):
+                lock = state_retention.lock_path(self.path)
+                real_lock = file_lock.exclusive
+
+                def refuse_target(path, **kwargs):
+                    if path == lock and kwargs.get("must_lock"):
+                        raise failure
+                    return real_lock(path, **kwargs)
+
+                with mock.patch.object(state_retention, "_REQUIRE_LOG_LOCK", True), \
+                        mock.patch.object(file_lock, "exclusive", side_effect=refuse_target):
+                    strict_session_log.append_event(self.home, "claude", "locked", {"hook_id": "prompt"})
+                self.assertEqual(self.path.read_bytes(), b'{"existing":true}\n')
+                row = json.loads(record.read_text(encoding="utf-8").splitlines()[-1])
+                self.assertEqual((row["policy"], row["error_type"]), ("session-logs", type(failure).__name__))
+
     @unittest.skipIf(file_lock.fcntl is None, "this platform has no flock")
     def test_a_lock_held_past_the_limit_still_appends_the_row(self):
         # A hook that stopped while holding the lock must not cost the next hook its audit row.
-        with mock.patch.object(file_lock, "LOCK_WAIT_S", 0.2), file_lock.exclusive(self.path):
+        with mock.patch.object(file_lock, "LOCK_WAIT_S", 0.2), file_lock.exclusive(state_retention.lock_path(self.path)):
             strict_session_log.append_event(self.home, "claude", "locked", {"hook_id": "prompt"})
         rows = [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines()]
         self.assertEqual([row["hook_id"] for row in rows], ["prompt"])
@@ -272,7 +302,7 @@ class StrictSessionLogLockTests(unittest.TestCase):
     @unittest.skipIf(file_lock.fcntl is None, "this platform has no flock")
     def test_a_lock_held_past_the_limit_is_recorded_as_a_retention_failure(self):
         # A holder that stopped makes every later row wait; the retention failure record says why.
-        with mock.patch.object(file_lock, "LOCK_WAIT_S", 0.2), file_lock.exclusive(self.path):
+        with mock.patch.object(file_lock, "LOCK_WAIT_S", 0.2), file_lock.exclusive(state_retention.lock_path(self.path)):
             strict_session_log.append_event(self.home, "claude", "locked", {"hook_id": "prompt"})
         record = self.home / ".ghost-alice" / "state-retention-failures.jsonl"
         rows = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()] if record.exists() else []

@@ -40,8 +40,13 @@ def _path(value: str) -> Path:
     return path
 
 
-def _stable(st: os.stat_result) -> tuple[int, ...]:
-    return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+def _stable(st: os.stat_result, *, cross_api: bool = False) -> tuple[int, ...]:
+    fields = (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns)
+    # Windows lstat and fstat can report different clocks as ctime. Compare
+    # each clock across the read using the same API that supplied it.
+    if cross_api and sys.platform == 'win32':
+        return fields
+    return (*fields, st.st_ctime_ns)
 
 
 def _record(value: str) -> dict[str, str]:
@@ -53,14 +58,14 @@ def _record(value: str) -> dict[str, str]:
     fd = os.open(path, flags)
     with os.fdopen(fd, 'rb') as stream:
         before = os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode) or _stable(before) != _stable(initial):
+        if not stat.S_ISREG(before.st_mode) or _stable(before, cross_api=True) != _stable(initial, cross_api=True):
             raise GuardError(f'file changed during capture: {path}')
         digest = hashlib.sha256()
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
             digest.update(chunk)
         after = os.fstat(stream.fileno())
         named = _path(str(path)).lstat()
-        if _stable(before) != _stable(after) or _stable(after) != _stable(named):
+        if _stable(before) != _stable(after) or _stable(initial) != _stable(named):
             raise GuardError(f'file changed during capture: {path}')
     return {
         'path': str(path), 'device': str(after.st_dev), 'inode': str(after.st_ino),

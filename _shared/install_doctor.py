@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
+import contextlib
 import hashlib
 import importlib.util
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -16,12 +17,14 @@ import textwrap
 import codex_config_toml as tomllib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Callable, Sequence
 
 import addon_registry
 import hash_utils
+import hook_definitions
 from project_runtime import project_runtime
 import runtime_config
+import runtime_resolver
 from encoding_guard import validate_repo
 from global_rule_blocks import codex_requires_governance_companion
 from hook_definitions import SUPPORTED_PLATFORMS
@@ -44,6 +47,31 @@ import install_destination
 import ledger_access
 import state_retention
 from text_lines import committed_byte_lines, committed_lines
+
+_ORIG_SHUTIL_WHICH = shutil.which
+
+
+@contextlib.contextmanager
+def _compat_shutil_which():
+    """Bridge 1-argument shutil.which test doubles when delegating to runtime_resolver."""
+    current = shutil.which
+    if current is _ORIG_SHUTIL_WHICH:
+        yield
+        return
+
+    def _wrapped(cmd, mode=os.F_OK | os.X_OK, path=None):
+        if path is None or path == os.environ.get("PATH"):
+            return current(cmd)
+        try:
+            return current(cmd, path=path)
+        except TypeError:
+            return current(cmd)
+
+    shutil.which = _wrapped
+    try:
+        yield
+    finally:
+        shutil.which = current
 
 
 STATUS_OK = "ok"
@@ -600,65 +628,56 @@ def _codex_config_path(codex_config: Path | None = None) -> Path:
 
 def _configured_node_runtime_from_codex_config(codex_config: Path | None = None) -> Path | None:
     config = _codex_config_path(codex_config)
-    if not config.exists():
-        return None
-    try:
-        with config.open("rb") as handle:
-            data = tomllib.load(handle)
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-        return None
+    raw_value = runtime_resolver._read_codex_node_path_value(config)
+    return _normalized_node_runtime(raw_value)
 
+
+def _inspect_registered_node_runtime(
+    platform: str,
+    ghost_alice_root: Path | None = None,
+) -> tuple[str, Path | None, object]:
+    if platform not in SUPPORTED_PLATFORMS:
+        return "registration-absent", None, None
+    root = ghost_alice_root or (Path.home() / ".ghost-alice")
+    try:
+        config_path = root.expanduser() / "config.json"
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "config-absent", None, None
+    except (OSError, RuntimeError, UnicodeDecodeError, ValueError, json.JSONDecodeError):
+        return "config-invalid", None, None
     if not isinstance(data, dict):
-        return None
-    mcp_servers = data.get("mcp_servers")
-    if not isinstance(mcp_servers, dict):
-        return None
-    node_repl = mcp_servers.get("node_repl")
-    if not isinstance(node_repl, dict):
-        return None
-    env = node_repl.get("env")
-    if not isinstance(env, dict):
-        return None
-    return _normalized_node_runtime(env.get("NODE_REPL_NODE_PATH"))
+        return "config-invalid", None, None
+
+    if "hook_runtime" not in data:
+        return "registration-absent", None, None
+    hook_runtime = data["hook_runtime"]
+    if not isinstance(hook_runtime, dict):
+        return "config-invalid", None, None
+    if "node" not in hook_runtime:
+        return "registration-absent", None, None
+    node_registrations = hook_runtime["node"]
+    if not isinstance(node_registrations, dict):
+        return "config-invalid", None, None
+    if platform not in node_registrations:
+        return "registration-absent", None, None
+
+    raw_value = node_registrations[platform]
+    resolved = _normalized_node_runtime(
+        raw_value,
+        require_input_absolute=True,
+    )
+    if resolved is None:
+        return "registration-invalid", None, raw_value
+    return "registration-valid", resolved, raw_value
 
 
 def _registered_node_runtime_status(
     platform: str,
     ghost_alice_root: Path | None = None,
 ) -> tuple[str, Path | None]:
-    if platform not in SUPPORTED_PLATFORMS:
-        return "registration-absent", None
-    root = ghost_alice_root or (Path.home() / ".ghost-alice")
-    try:
-        config_path = root.expanduser() / "config.json"
-        data = json.loads(config_path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return "config-absent", None
-    except (OSError, RuntimeError, UnicodeDecodeError, ValueError, json.JSONDecodeError):
-        return "config-invalid", None
-    if not isinstance(data, dict):
-        return "config-invalid", None
-
-    if "hook_runtime" not in data:
-        return "registration-absent", None
-    hook_runtime = data["hook_runtime"]
-    if not isinstance(hook_runtime, dict):
-        return "config-invalid", None
-    if "node" not in hook_runtime:
-        return "registration-absent", None
-    node_registrations = hook_runtime["node"]
-    if not isinstance(node_registrations, dict):
-        return "config-invalid", None
-    if platform not in node_registrations:
-        return "registration-absent", None
-
-    resolved = _normalized_node_runtime(
-        node_registrations[platform],
-        require_input_absolute=True,
-    )
-    if resolved is None:
-        return "registration-invalid", None
-    return "registration-valid", resolved
+    state, resolved, _raw = _inspect_registered_node_runtime(platform, ghost_alice_root)
+    return state, resolved
 
 
 def _node_full_capability_guidance() -> str:
@@ -668,6 +687,78 @@ def _node_full_capability_guidance() -> str:
     )
 
 
+def _node_runtime_diagnostic(
+    strict: bool,
+    codex_config: Path | None = None,
+    *,
+    platform: str | None = None,
+    ghost_alice_root: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Use the same binding as the gate and report persistent configuration drift separately."""
+    source_env = dict(os.environ if env is None else env)
+    effective = platform or ("codex" if codex_config is not None else "claude")
+    registration, _, raw = (
+        _inspect_registered_node_runtime(effective, ghost_alice_root)
+        if platform is not None else ("registration-absent", None, None)
+    )
+    with _compat_shutil_which():
+        binding = runtime_resolver.resolve_node_runtime(
+            platform=effective, env=source_env, codex_config_path=codex_config,
+            registered_path=raw if isinstance(raw, str) else None, read_registration=False,
+        )
+    source = binding.selection_source
+    available = bool(binding.selected_provider)
+    registered_missing = binding.registered_missing
+    registered_status = binding.registered_status
+    fallback = binding.fallback_available
+    ephemeral = (registered_status == "ephemeral" or bool(
+        binding.launch_path and runtime_resolver.is_ephemeral_versioned_path(Path(binding.launch_path))))
+    status = STATUS_ERROR if strict else STATUS_WARNING
+    guidance = _node_full_capability_guidance()
+    if source == "explicit_env" and not available:
+        detail = (f"missing usable explicit GHOST_ALICE_NODE ({registered_status}; "
+                  f"fallback_available={str(fallback).lower()}; {guidance})")
+    elif registration in {"registration-invalid", "config-invalid"}:
+        # A usable override does not repair damaged installation metadata.
+        owner = effective if registration == "registration-invalid" else "config"
+        if source in {"explicit_env", "codex_env"} and isinstance(raw, str) and raw.strip():
+            try:
+                registered_missing = not Path(raw.strip().strip('"')).expanduser().exists()
+            except (OSError, RuntimeError, ValueError):
+                registered_missing = False
+        registered_status = "missing" if registered_missing else "incompatible"
+        fallback = available
+        detail = (f"invalid (runtime-config:{owner}; registered_missing={str(registered_missing).lower()}; "
+                  f"fallback_available={str(fallback).lower()}; {guidance})")
+    elif not available:
+        detail = f"missing (required for tool-checkpoint hook dispatcher; checkpoint cannot execute without it; {guidance})"
+    else:
+        status = STATUS_OK
+        if source == "registered":
+            drift = "; ephemeral_path_drift=true" if ephemeral else ""
+            detail = f"ok (runtime-config:{effective}:{binding.resolved_path}{drift}; {guidance})"
+        elif source == "system_path":
+            detail = "ok"
+        else:
+            provider = "codex-config" if source == "codex_config" else "env"
+            detail = f"ok ({provider}:{binding.resolved_path}; {guidance})"
+    return {
+        "status": status,
+        "detail": detail,
+        "platform": effective,
+        "launch_path": binding.launch_path,
+        "resolved_path": binding.resolved_path,
+        "provider": binding.provider,
+        "selection_source": source,
+        "registered_status": registered_status,
+        "registered_missing": registered_missing,
+        "fallback_available": fallback,
+        "selected_provider": binding.selected_provider,
+        "ephemeral": ephemeral,
+    }
+
+
 def _node_runtime_status(
     strict: bool,
     codex_config: Path | None = None,
@@ -675,47 +766,210 @@ def _node_runtime_status(
     platform: str | None = None,
     ghost_alice_root: Path | None = None,
 ) -> tuple[str, str]:
-    """Report whether the node runtime needed by the tool-checkpoint dispatcher exists.
-
-    The PreToolUse gate runs the configured Node runtime with ghost-alice-hook.mjs.
-    The installer blocks hook install when no usable node runtime is available, but
-    that runtime can be removed afterward. A missing Node runtime prevents the checkpoint from executing; native
-    tool permission remains the host’s responsibility. Doctor reports the missing
-    runtime and treats it as an error under --strict.
-    """
-    registration_state, registered_node = (
-        _registered_node_runtime_status(platform, ghost_alice_root)
-        if platform is not None
-        else ("registration-absent", None)
+    """Report whether the node runtime needed by the tool-checkpoint dispatcher exists."""
+    diag = _node_runtime_diagnostic(
+        strict=strict,
+        codex_config=codex_config,
+        platform=platform,
+        ghost_alice_root=ghost_alice_root,
     )
-    if registration_state == "registration-valid" and registered_node is not None:
+    return diag["status"], diag["detail"]
+
+
+def _read_registered_python_entry(
+    ghost_alice_root: Path | None,
+    consumer: str,
+) -> tuple[str | None, str | None, str | None]:
+    """Return (launch_path, recorded_resolved_path, recorded_identity) from config.json hook_runtime.python."""
+    if ghost_alice_root is None:
+        return None, None, None
+    config_path = ghost_alice_root.expanduser() / "config.json"
+    try:
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError):
+        return None, None, None
+    if not isinstance(data, dict):
+        return None, None, None
+    hook_runtime = data.get("hook_runtime")
+    if not isinstance(hook_runtime, dict):
+        return None, None, None
+    python_regs = hook_runtime.get("python")
+    if not isinstance(python_regs, dict):
+        return None, None, None
+    entry = python_regs.get(consumer)
+    if isinstance(entry, str) and entry.strip():
+        return entry.strip(), None, None
+    if isinstance(entry, dict):
+        launch = entry.get("launch_path")
+        resolved = entry.get("resolved_path")
+        identity = entry.get("executable_identity")
         return (
-            STATUS_OK,
-            f"ok (runtime-config:{platform}:{registered_node}; {_node_full_capability_guidance()})",
+            launch.strip() if isinstance(launch, str) and launch.strip() else None,
+            resolved.strip() if isinstance(resolved, str) and resolved.strip() else None,
+            identity.strip() if isinstance(identity, str) and identity.strip() else None,
         )
-    if registration_state in {"registration-invalid", "config-invalid"}:
-        status = STATUS_ERROR if strict else STATUS_WARNING
-        source = platform if registration_state == "registration-invalid" else "config"
-        return (
-            status,
-            f"invalid (runtime-config:{source}; {_node_full_capability_guidance()})",
+    return None, None, None
+
+
+def _python_interpreter_from_hooks(hook_commands: Sequence[str] | None) -> str | None:
+    if not hook_commands:
+        return None
+    for command in hook_commands:
+        parsed = hook_definitions.parse_hook_runner_command(command)
+        if parsed and isinstance(parsed.get("interpreter"), str) and parsed["interpreter"].strip():
+            return parsed["interpreter"].strip()
+    return None
+
+
+def _python_runtime_diagnostic(
+    *,
+    consumer: str = "hooks",
+    ghost_alice_root: Path | None = None,
+    hook_commands: Sequence[str] | None = None,
+    explicit_path: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+    strict: bool = False,
+    probe_fn: Callable[..., tuple[bool, tuple[int, int, int] | None, str]] | None = None,
+) -> dict[str, Any]:
+    """Read-only unified Python runtime diagnostic (F-04, PX-04, PX-05; never triggers auto-install)."""
+    source_env = dict(os.environ if env is None else env)
+    reg_launch, rec_resolved, rec_identity = _read_registered_python_entry(ghost_alice_root, consumer)
+    if reg_launch is None:
+        reg_launch = _python_interpreter_from_hooks(hook_commands)
+
+    binding = runtime_resolver.resolve_python_runtime(
+        consumer=consumer,
+        explicit_path=explicit_path,
+        registered_path=reg_launch,
+        env=source_env,
+        probe_fn=probe_fn,
+    )
+
+    def _base(
+        *,
+        status: str,
+        reason: str,
+        registered_missing: bool = False,
+        fallback_available: bool = False,
+        selected_provider: str = "",
+        symlink_target_changed: bool = False,
+        ephemeral: bool = False,
+        detail: str | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "status": status,
+            "reason": reason,
+            "consumer": consumer,
+            "launch_path": binding.launch_path,
+            "resolved_path": binding.resolved_path,
+            "version": list(binding.version) if binding.version else None,
+            "provider": binding.provider,
+            "executable_identity": binding.executable_identity,
+            "selection_source": binding.selection_source,
+            "registered_status": binding.registered_status,
+            "registered_missing": registered_missing,
+            "fallback_available": fallback_available,
+            "selected_provider": selected_provider or binding.provider,
+            "symlink_target_changed": symlink_target_changed,
+            "ephemeral": ephemeral,
+            "detail": binding.detail if detail is None else detail,
+        }
+
+    # Case 1: Explicit user selection missing or incompatible (F-04: preserve distinctly)
+    if binding.selection_source == "explicit_user" and binding.registered_status != "valid":
+        fallback_env = {k: v for k, v in source_env.items() if k != "GHOST_ALICE_PYTHON"}
+        fallback_binding = runtime_resolver.resolve_python_runtime(
+            consumer=consumer,
+            registered_path=reg_launch,
+            env=fallback_env,
+            probe_fn=probe_fn,
+        )
+        fb_avail = bool(fallback_binding.launch_path and fallback_binding.selection_source != "unavailable")
+        reg_missing = binding.registered_status == "missing"
+        if reg_missing:
+            reason = "python_explicit_missing"
+        elif binding.detail.startswith("version_too_old:"):
+            reason = "python_downgraded"
+        else:
+            reason = "python_explicit_incompatible"
+        return _base(
+            status=STATUS_ERROR if strict else STATUS_WARNING,
+            reason=reason,
+            registered_missing=reg_missing,
+            fallback_available=fb_avail,
+            selected_provider=fallback_binding.provider if fb_avail else "",
         )
 
-    for executable_name in ("node", "node.exe"):
-        path_node = _normalized_node_runtime(shutil.which(executable_name))
-        if path_node is not None:
-            return STATUS_OK, "ok"
-    env_node = _configured_node_runtime_from_env()
-    if env_node:
-        return STATUS_OK, f"ok (env:{env_node}; {_node_full_capability_guidance()})"
-    config_node = _configured_node_runtime_from_codex_config(codex_config)
-    if config_node:
-        return STATUS_OK, f"ok (codex-config:{config_node}; {_node_full_capability_guidance()})"
-    status = STATUS_ERROR if strict else STATUS_WARNING
-    return (
-        status,
-        "missing (required for tool-checkpoint hook dispatcher; "
-        f"checkpoint cannot execute without it; {_node_full_capability_guidance()})",
+    # Case 2: Registered or hook-pinned Python missing / downgraded / incompatible (PX-05)
+    if reg_launch is not None and binding.registered_status in {"missing", "incompatible"}:
+        reg_missing = binding.registered_status == "missing"
+        fb_avail = bool(binding.launch_path and binding.selection_source != "unavailable")
+        probe_detail = binding.detail
+        if not reg_missing:
+            checker = runtime_resolver.probe_python_capability if probe_fn is None else probe_fn
+            _ok, _ver, probe_detail = checker(Path(reg_launch).expanduser(), consumer=consumer)
+        if reg_missing:
+            reason = "python_missing"
+        elif probe_detail.startswith("version_too_old:"):
+            reason = "python_downgraded"
+        else:
+            reason = "python_incompatible"
+        return _base(
+            status=STATUS_ERROR if strict else STATUS_WARNING,
+            reason=reason,
+            registered_missing=reg_missing,
+            fallback_available=fb_avail,
+            selected_provider=binding.provider if fb_avail else "",
+            detail=probe_detail,
+        )
+
+    # Case 3: No compatible Python available anywhere (PX-05)
+    if binding.selection_source == "unavailable" or not binding.launch_path:
+        reason = "python_downgraded" if binding.detail.startswith("version_too_old:") else "python_missing"
+        return _base(
+            status=STATUS_ERROR if strict else STATUS_WARNING,
+            reason=reason,
+            registered_missing=bool(reg_launch),
+            fallback_available=False,
+            selected_provider="",
+        )
+
+    # Case 4: Homebrew / symlink target change re-verification (PX-04)
+    symlink_changed = False
+    if rec_resolved and binding.resolved_path:
+        try:
+            symlink_changed = Path(rec_resolved).resolve() != Path(binding.resolved_path).resolve()
+        except OSError:
+            symlink_changed = rec_resolved != binding.resolved_path
+    if not symlink_changed and rec_identity and binding.executable_identity:
+        symlink_changed = rec_identity != binding.executable_identity
+    if symlink_changed:
+        return _base(
+            status=STATUS_WARNING,
+            reason="symlink_target_changed",
+            registered_missing=False,
+            fallback_available=True,
+            selected_provider=binding.provider,
+            symlink_target_changed=True,
+            detail=f"symlink target changed and re-verified compatible ({binding.resolved_path})",
+        )
+
+    if binding.registered_status == "ephemeral":
+        return _base(
+            status=STATUS_WARNING,
+            reason="ephemeral_python_path",
+            registered_missing=False,
+            fallback_available=True,
+            selected_provider=binding.provider,
+            ephemeral=True,
+        )
+
+    return _base(
+        status=STATUS_OK,
+        reason="ok",
+        registered_missing=False,
+        fallback_available=True,
+        selected_provider=binding.provider,
     )
 
 
@@ -808,22 +1062,79 @@ def _norm_for_compare(text: str) -> str:
     return text.casefold() if os.name == "nt" else text
 
 
+def _same_runtime_path(actual: str, expected: Path) -> bool:
+    actual_norm = _norm_for_compare(actual.replace("\\", "/"))
+    expected_norm = _norm_for_compare(_path_token(expected))
+    if actual_norm == expected_norm:
+        return True
+    try:
+        return Path(actual).expanduser().resolve() == expected.expanduser().resolve()
+    except OSError:
+        return False
+
+
 def _runtime_hook_config_audit(commands: list[str], runtime_shared: Path) -> list[dict[str, str]]:
-    from install_hooks import GHOST_ALICE_HOOK_MARKERS
+    from install_hooks import _is_retired_hook_command, classify_hook_ownership
 
     findings: list[dict[str, str]] = []
-    runtime_runner = _path_token(runtime_shared / "hook_profile_gate.py")
+    runtime_runner_path = runtime_shared / "hook_profile_gate.py"
+    runtime_runner = _path_token(runtime_runner_path)
     managed = [
         command for command in commands
-        if any(marker in command for marker in GHOST_ALICE_HOOK_MARKERS)
+        if not _is_retired_hook_command(command)
+        and classify_hook_ownership(command) in {"verified_owned", "recognized_legacy"}
     ]
     if not managed:
         return [{"status": STATUS_ERROR, "name": "managed-hooks", "kind": "hook-config", "reason": "none-found"}]
 
     for index, command in enumerate(managed):
+        name = f"managed-hook-{index + 1}"
+        runner = hook_definitions.parse_hook_runner_command(command)
+        if runner is not None:
+            if not _same_runtime_path(runner["script"], runtime_runner_path):
+                findings.append({
+                    "status": STATUS_ERROR,
+                    "name": name,
+                    "kind": "hook-config",
+                    "reason": "runner-not-runtime-core",
+                })
+                continue
+            structured = hook_definitions.parse_structured_hook_payload(runner["command"])
+            drifted_script = None
+            if structured is not None:
+                if structured["runtime"] == "python":
+                    script_name = Path(structured["script_path"]).name
+                    if script_name in RUNTIME_SHARED_FILES and not _same_runtime_path(
+                        structured["script_path"], runtime_shared / script_name
+                    ):
+                        drifted_script = script_name
+            else:
+                inner_cmp = _norm_for_compare(runner["command"].replace("\\", "/"))
+                for script_name in RUNTIME_SHARED_FILES:
+                    if (
+                        _norm_for_compare(script_name) in inner_cmp
+                        and _norm_for_compare(_path_token(runtime_shared / script_name)) not in inner_cmp
+                    ):
+                        drifted_script = script_name
+                        break
+            if drifted_script:
+                findings.append({
+                    "status": STATUS_ERROR,
+                    "name": name,
+                    "kind": "hook-config",
+                    "reason": f"script-not-runtime-core:{drifted_script}",
+                })
+                continue
+            findings.append({
+                "status": STATUS_OK,
+                "name": name,
+                "kind": "hook-config",
+                "reason": "runtime-core-referenced",
+            })
+            continue
+
         expanded = _expanded_hook_command_text(command).replace("\\", "/")
         expanded_cmp = _norm_for_compare(expanded)
-        name = f"managed-hook-{index + 1}"
         if _norm_for_compare(runtime_runner) not in expanded_cmp:
             findings.append({
                 "status": STATUS_ERROR,
@@ -917,8 +1228,10 @@ def _runtime_session_intent_golden_status(
             return STATUS_ERROR, "session-intent-binding-missing-or-ambiguous"
         destination = next(iter(destinations.values()))
     scratch_owner = Path(destination.owned_root) if destination and destination.mode == "isolated" else owning_root
-    with project_runtime(scratch_owner, "install-doctor-session-intent") as runtime:
-        root = runtime.work_dir / "session-intent"
+    # Keep the isolated database and SQLite journal names within the Windows
+    # path budget even when the owner is a content-addressed saved package.
+    with project_runtime(scratch_owner, "doctor") as runtime:
+        root = runtime.work_dir / "db"
         child_env = (install_destination.binding_environment(destination, os.environ)
                      if destination else dict(os.environ))
         # Preserve the installed provider binding while keeping golden input
@@ -1174,20 +1487,69 @@ def _runtime_core_audit(
     return _max_status([finding["status"] for finding in findings]), findings
 
 
-def run(args: argparse.Namespace) -> int:
+def five_state_summary(
+    *,
+    ownership_overall: str,
+    ownership_count: int,
+    install_state_status: str | None,
+    addon_status: str,
+    global_rule_overall: str,
+    python_status: str,
+    node_status: str,
+    runtime_status: str,
+    runtime_requested: bool,
+) -> dict[str, str]:
+    """Derive the 5 independent Ghost-ALICE health states without conflating adoption or live recording."""
+    install_statuses = [ownership_overall, addon_status]
+    if install_state_status is not None:
+        install_statuses.append(install_state_status)
+    if runtime_requested:
+        install_statuses.append(runtime_status)
+    install_max = _max_status(install_statuses)
+    if install_max == STATUS_ERROR:
+        installed = "missing"
+    elif install_max == STATUS_WARNING:
+        installed = "degraded"
+    elif ownership_count > 0 or runtime_requested or install_state_status == STATUS_OK:
+        installed = "verified"
+    else:
+        installed = "unknown"
+
+    config_statuses = [global_rule_overall, python_status, node_status]
+    if runtime_requested:
+        config_statuses.append(runtime_status)
+    config_max = _max_status(config_statuses)
+    if config_max == STATUS_ERROR:
+        configured = "missing"
+    elif config_max == STATUS_WARNING:
+        configured = "degraded"
+    else:
+        configured = "verified"
+
+    return {
+        "installed": installed,
+        "configured": configured,
+        "runtime_started": "not_applicable",
+        "host_adopted": "unknown",
+        "recording_verified": "unknown",
+    }
+
+
+def build_doctor_report(args: argparse.Namespace) -> dict[str, Any]:
+    """Collect read-only structured doctor diagnostics and 5-state summary without mutating files."""
     repo_root = args.repo_root.resolve()
     ghost_alice_root = args.ghost_alice_root.expanduser()
     encoding_roots = _encoding_roots(args.encoding_root, repo_root)
 
     statuses: list[str] = []
-    print(f"doctor: platform={args.platform}")
+    lines: list[str] = [f"doctor: platform={args.platform}"]
 
     install_state_status, install_state_detail, install_state_targets = _install_state_target_names(
         args.install_state_manifest
     )
     if install_state_status is not None and install_state_detail is not None:
         statuses.append(install_state_status)
-        print(f"install-state: {install_state_detail}")
+        lines.append(f"install-state: {install_state_detail}")
 
     target_args = args.target
     if install_state_targets is not None:
@@ -1200,24 +1562,26 @@ def run(args: argparse.Namespace) -> int:
     ownership_statuses = [_ownership_status(item) for item in ownership_results]
     ownership_overall = _max_status(ownership_statuses)
     statuses.append(ownership_overall)
-    print(f"ownership: {ownership_overall}")
+    lines.append(f"ownership: {ownership_overall}")
     for item, status in zip(ownership_results, ownership_statuses, strict=True):
-        print(f"  {status} {item.asset_id}: {item.ownership} {item.reason}")
+        lines.append(f"  {status} {item.asset_id}: {item.ownership} {item.reason}")
 
     addon_status, addon_findings = _addon_registry_audit(ghost_alice_root, args.platform)
     statuses.append(addon_status)
-    print(f"addon-registry: {addon_status}")
+    lines.append(f"addon-registry: {addon_status}")
     for finding in addon_findings:
-        print(f"  {finding['status']} {finding['addon_id']}/{finding['name']} "
-              f"({finding['kind']}): {finding['reason']}")
+        lines.append(
+            f"  {finding['status']} {finding['addon_id']}/{finding['name']} "
+            f"({finding['kind']}): {finding['reason']}"
+        )
 
+    live_owners: list[dict[str, str]] = []
     if args.skills_root is not None:
-        # Informational management view: classify every live skills-dir entry. Read-only and status-neutral (it does not change overall health).
         core_names = {asset_id for asset_id, _ in args.target if asset_id != "_shared"}
         live_owners = _live_dir_ownership(args.skills_root, core_names, ghost_alice_root / "addons" / args.platform)
-        print(f"live-dir: {len(live_owners)} entries")
+        lines.append(f"live-dir: {len(live_owners)} entries")
         for entry in live_owners:
-            print(f"  {entry['owner']} {entry['name']}")
+            lines.append(f"  {entry['owner']} {entry['name']}")
 
     global_rules = list(args.global_rule)
     for asset_id, rule_path, marker, begin, end in args.global_rule:
@@ -1226,9 +1590,7 @@ def run(args: argparse.Namespace) -> int:
         try:
             body = Path(rule_path).read_text(encoding="utf-8-sig")
         except (OSError, UnicodeDecodeError):
-            continue  # Existing ownership diagnostics handle the primary.
-        # The managed loader declares its sibling dependency; text outside the managed block
-        # and section-heading edits do not define installation ownership, whoever wrote them.
+            continue
         if codex_requires_governance_companion(body):
             global_rules.append(("codex-governance", str(Path(rule_path).with_name("ghost-alice-governance.md")), marker, begin, end))
     global_rule_results = [
@@ -1247,13 +1609,13 @@ def run(args: argparse.Namespace) -> int:
     global_rule_statuses = [_ownership_status(item) for _, item in global_rule_results]
     global_rule_overall = _max_status(global_rule_statuses)
     statuses.append(global_rule_overall)
-    print(f"global-rule: {global_rule_overall}")
+    lines.append(f"global-rule: {global_rule_overall}")
     for (asset_id, item), status in zip(global_rule_results, global_rule_statuses, strict=True):
-        print(f"  {status} {asset_id}: {item.ownership} {item.reason}")
+        lines.append(f"  {status} {asset_id}: {item.ownership} {item.reason}")
 
     pending_status, pending_detail = _pending_merge_status(ghost_alice_root, args.platform)
     statuses.append(pending_status)
-    print(f"pending-merge: {pending_detail}")
+    lines.append(f"pending-merge: {pending_detail}")
     cross_platform_advisories = _cross_platform_pending_merge_advisories(
         ghost_alice_root,
         current_platform=args.platform,
@@ -1261,8 +1623,7 @@ def run(args: argparse.Namespace) -> int:
     )
     if cross_platform_advisories:
         statuses.append(STATUS_WARNING)
-        for advisory in cross_platform_advisories:
-            print(advisory)
+        lines.extend(cross_platform_advisories)
 
     snapshot_status, snapshot_detail = _snapshot_status(
         ghost_alice_root,
@@ -1270,22 +1631,23 @@ def run(args: argparse.Namespace) -> int:
         latest_install_at=_latest_install_marker_time(ownership_results, platform=args.platform),
     )
     statuses.append(snapshot_status)
-    print(f"snapshot: {snapshot_detail}")
+    lines.append(f"snapshot: {snapshot_detail}")
 
-    # Informational: a retention failure stops no work, so the line never changes overall.
-    print(f"state-retention: {_retention_failure_line(state_retention.failure_record_path())}")
+    retention_line = f"state-retention: {_retention_failure_line(state_retention.failure_record_path())}"
+    lines.append(retention_line)
 
-    # Informational: the runner's refusals and own failures share one strict-log scan.
-    for line in _hook_diagnostic_lines(install_destination.ghost_root() / "session-logs"):
-        print(line)
+    hook_diag_lines = _hook_diagnostic_lines(install_destination.ghost_root() / "session-logs")
+    lines.extend(hook_diag_lines)
 
+    skill_layouts: list[dict[str, Any]] = []
     for skill_root in args.skill_root:
         layout_findings = _skill_layout_audit(skill_root, repo_root)
         layout_status = _max_status([finding["status"] for finding in layout_findings])
         statuses.append(layout_status)
-        print(f"skill-layout: {layout_status} {skill_root}")
+        skill_layouts.append({"root": str(skill_root), "status": layout_status, "findings": layout_findings})
+        lines.append(f"skill-layout: {layout_status} {skill_root}")
         for finding in layout_findings:
-            print(
+            lines.append(
                 f"  {finding['status']} {finding['skill']}: {finding['layout']} {finding['reason']}"
             )
 
@@ -1295,21 +1657,36 @@ def run(args: argparse.Namespace) -> int:
         for issue in validate_repo(encoding_root)
     ]
     if encoding_issues:
+        encoding_status = STATUS_ERROR
         statuses.append(STATUS_ERROR)
-        print("encoding: error")
+        lines.append("encoding: error")
         for encoding_root, issue in encoding_issues:
-            print(f"  {issue.format(root=encoding_root)}")
+            lines.append(f"  {issue.format(root=encoding_root)}")
     else:
+        encoding_status = STATUS_OK
         statuses.append(STATUS_OK)
-        print("encoding: ok")
+        lines.append("encoding: ok")
 
-    node_status, node_detail = _node_runtime_status(
+    _cfg_status, hook_commands = _hook_config_commands(args.hook_config)
+    python_diag = _python_runtime_diagnostic(
+        consumer="hooks",
+        ghost_alice_root=ghost_alice_root,
+        hook_commands=hook_commands if args.hook_config is not None else None,
+        strict=args.strict,
+    )
+    statuses.append(python_diag["status"])
+    lines.append(
+        f"python-runtime: {python_diag['status']} ({python_diag['reason']}; "
+        f"source={python_diag['selection_source']}; provider={python_diag['selected_provider'] or 'none'})"
+    )
+
+    node_diag = _node_runtime_diagnostic(
         args.strict,
         platform=args.platform,
         ghost_alice_root=ghost_alice_root,
     )
-    statuses.append(node_status)
-    print(f"node-runtime: {node_detail}")
+    statuses.append(node_diag["status"])
+    lines.append(f"node-runtime: {node_diag['detail']}")
 
     runtime_status, runtime_findings = _runtime_core_audit(
         repo_root / "_shared",
@@ -1319,23 +1696,85 @@ def run(args: argparse.Namespace) -> int:
         record_root=ghost_alice_root,
     )
     statuses.append(runtime_status)
-    print(f"runtime-core: {runtime_status}")
+    lines.append(f"runtime-core: {runtime_status}")
     for finding in runtime_findings:
-        print(
+        lines.append(
             f"  {finding['status']} {finding['kind']}/{finding['name']}: "
             f"{finding['reason']}"
         )
 
-    # These failures did not stop the hook.
-    for line in (*_native_intake_failure_lines(ghost_alice_root, args.platform),
-                 *_intake_hook_degraded_lines(ghost_alice_root, args.platform)):
-        print(line)
+    intake_failure_lines = _native_intake_failure_lines(ghost_alice_root, args.platform)
+    intake_degraded_lines = _intake_hook_degraded_lines(ghost_alice_root, args.platform)
+    lines.extend(intake_failure_lines)
+    lines.extend(intake_degraded_lines)
+
+    states = five_state_summary(
+        ownership_overall=ownership_overall,
+        ownership_count=len(ownership_results),
+        install_state_status=install_state_status,
+        addon_status=addon_status,
+        global_rule_overall=global_rule_overall,
+        python_status=python_diag["status"],
+        node_status=node_diag["status"],
+        runtime_status=runtime_status,
+        runtime_requested=args.runtime_shared is not None,
+    )
+    lines.append(
+        "states: "
+        + " ".join(f"{key}={value}" for key, value in states.items())
+    )
 
     overall = _max_status(statuses)
-    print(f"overall: {overall}")
-    if args.strict and overall == STATUS_ERROR:
-        return 1
-    return 0
+    lines.append(f"overall: {overall}")
+    exit_code = 1 if (args.strict and overall == STATUS_ERROR) else 0
+    return {
+        "platform": args.platform,
+        "overall": overall,
+        "exit_code": exit_code,
+        "states": states,
+        "python_runtime": python_diag,
+        "node_runtime": node_diag,
+        "ownership": {
+            "status": ownership_overall,
+            "items": [
+                {"asset_id": item.asset_id, "ownership": item.ownership, "reason": item.reason, "status": st}
+                for item, st in zip(ownership_results, ownership_statuses, strict=True)
+            ],
+        },
+        "addon_registry": {"status": addon_status, "findings": addon_findings},
+        "global_rule": {
+            "status": global_rule_overall,
+            "items": [
+                {"asset_id": aid, "ownership": item.ownership, "reason": item.reason, "status": st}
+                for (aid, item), st in zip(global_rule_results, global_rule_statuses, strict=True)
+            ],
+        },
+        "pending_merge": {
+            "status": pending_status,
+            "detail": pending_detail,
+            "cross_platform_advisories": cross_platform_advisories,
+        },
+        "snapshot": {"status": snapshot_status, "detail": snapshot_detail},
+        "encoding": {"status": encoding_status, "issue_count": len(encoding_issues)},
+        "runtime_core": {"status": runtime_status, "findings": runtime_findings},
+        "skill_layout": skill_layouts,
+        "live_dir": live_owners,
+        "hook_diagnostics": hook_diag_lines,
+        "native_intake_failures": intake_failure_lines,
+        "intake_hook_degraded": intake_degraded_lines,
+        "lines": lines,
+    }
+
+
+def run(args: argparse.Namespace) -> int:
+    report = build_doctor_report(args)
+    if getattr(args, "format", "text") == "json":
+        serializable = {key: value for key, value in report.items() if key != "lines"}
+        print(json.dumps(serializable, ensure_ascii=False, indent=2))
+    else:
+        for line in report["lines"]:
+            print(line)
+    return int(report["exit_code"])
 
 
 def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
@@ -1358,6 +1797,7 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
         default=[],
         metavar=("ASSET_ID", "RULE_PATH", "FULL_FILE_MARKER", "BLOCK_BEGIN", "BLOCK_END"),
     )
+    parser.add_argument("--format", choices=("text", "json"), default="text")
     parser.add_argument("--strict", action="store_true")
     return parser.parse_args(argv)
 

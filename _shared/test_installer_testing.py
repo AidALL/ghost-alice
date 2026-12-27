@@ -58,7 +58,8 @@ class CheckoutCopyTests(unittest.TestCase):
         self.repo = init_repo(self.root / "repo")
 
     def test_installer_child_observes_no_native_gateway_without_querying_launchd(self):
-        env = installer_env(self.root / "home")
+        with mock.patch.object(installer_testing.inspect, "getsource", side_effect=AssertionError("source changed")):
+            env = installer_env(self.root / "home")
         child = subprocess.run(
             [sys.executable, "-c", "\n".join((
                 "import subprocess, sys",
@@ -183,16 +184,34 @@ class CheckoutCopyTests(unittest.TestCase):
             str(common / "worktrees" / "worktree" / "config.worktree"): ["/dev/null"],
         })
 
+    def test_discard_checkout_before_test_cleanup_with_read_only_objects(self):
+        with mock.patch.object(installer_testing, "CHECKOUT", self.repo), \
+                mock.patch.object(installer_testing, "_copy_template", None):
+            parent = tempfile.TemporaryDirectory()
+            copy = checkout_copy(self, parent=parent)
+            (copy / "read-only").touch()
+            (copy / "read-only").chmod(stat.S_IREAD)
+            parent.cleanup()
+            self.assertFalse(copy.exists())
+
     def test_a_test_that_changes_the_checkouts_hook_path_fails_when_it_ends(self):
         with mock.patch.object(installer_testing, "CHECKOUT", self.repo), \
                 mock.patch.object(installer_testing, "_copy_template", None):
             first = probe()
             copy = checkout_copy(first)
             # The copy is a repository of its own with the checkout's files: the install writes its configuration.
-            self.assertEqual(git(copy, "rev-parse", "--show-toplevel"), str(copy))
+            self.assertEqual(Path(git(copy, "rev-parse", "--show-toplevel")), copy)
             self.assertEqual(git(copy, "status", "--porcelain"), "")
-            self.assertTrue((copy / "install.sh").stat().st_mode & stat.S_IXUSR)
+            script = copy / "install.sh"
+            original = self.repo / "install.sh"
+            self.assertEqual(script.read_bytes(), original.read_bytes())
+            self.assertEqual(stat.S_IMODE(script.stat().st_mode), stat.S_IMODE(original.stat().st_mode))
+            if os.name != "nt":
+                self.assertTrue(script.stat().st_mode & stat.S_IXUSR)
             git(copy, "config", "core.hooksPath", (copy / "hooks").as_posix())
+            # Git for Windows can leave read-only files in a copied repository.
+            (copy / "read-only").touch()
+            (copy / "read-only").chmod(stat.S_IREAD)
             self.assertTrue(first.doCleanups())
             self.assertFalse(copy.exists())
 

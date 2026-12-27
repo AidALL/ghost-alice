@@ -41,11 +41,13 @@ class LedgerMigrationTests(unittest.TestCase):
         install_hooks.install_hook('claude', destination=self.value)
         # The hook fixture publishes actual runtime code; the service record still owns its state.
         self.effects = gateway_testing.FakeEffects(self.home, running=True, agent=self.reg.agent)
+        self.enterContext(mock.patch.object(gateway_participant.gateway, '_require_gateway_runtime', return_value=None))
         self.enterContext(mock.patch.object(gateway_participant.gateway_platform, 'service_domain', return_value='gui/501'))
         self.participant = gateway_participant.GatewayParticipant(self.reg.ghost, self.reg.service(),
                                                                   effects=self.effects, platform='darwin')
         self.enterContext(mock.patch.object(gateway_participant, 'participants', return_value=[self.participant]))
-        self.enterContext(mock.patch.object(gateway_participant.sys, 'platform', 'darwin'))
+        # Only the gateway simulates launchd. Writer inventory must use the actual host OS.
+        self.enterContext(mock.patch.object(gateway_participant, 'sys', mock.Mock(platform='darwin')))
 
     def migrate(self, **kwargs):
         return transaction.migrate_ledger(self.a, writers_stopped=kwargs.pop('writers_stopped', True), **kwargs)
@@ -373,6 +375,16 @@ class LedgerMigrationTests(unittest.TestCase):
                 transaction.cleanup_retired_ledgers()
         self.assertEqual({p: p.read_bytes() for p in before}, before)
 
+    def test_stopped_gateway_registered_on_retired_root_prevents_cleanup(self):
+        original = self.reg.state_path.read_bytes()
+        self.effects.running = False
+        with mock.patch.object(install_transaction, 'cleanup_completed', return_value=()):
+            self.assertEqual(self.migrate().status, 'cleanup_failed')
+        self.reg.state_path.write_bytes(original)
+        with self.assertRaisesRegex(install_transaction.InstallTransactionError, '[Gg]ateway'):
+            install_transaction.cleanup_completed(self.reg.ghost, record_source_cleanup=transaction.cleanup_record_source)
+        self.assertTrue(self.a.is_dir())
+
     def test_changed_source_or_rebound_host_prevents_completed_journal_deletion(self):
         with mock.patch.object(install_transaction, 'cleanup_completed', return_value=()):
             self.assertEqual(self.migrate().status, 'cleanup_failed')
@@ -583,14 +595,18 @@ class LedgerMigrationTests(unittest.TestCase):
 
     def test_restart_failure_keeps_committed_b_and_new_records(self):
         original_start = self.effects.start
+        barrier_blocked = []
         def start(domain, agent):
             original_start(domain, agent)
-            self.ledger.record_turn(root=self.b, platform='claude', session_id='same-session', raw_input='new write')
+            # R6-01 Step 7: persistent migration barrier stays active while service restarts to ready.
+            with self.assertRaises(ledger_access.MigrationBarrierActive):
+                self.ledger.record_turn(root=self.b, platform='claude', session_id='same-session', raw_input='blocked during step 7')
+            barrier_blocked.append(True)
         self.effects.start = start
         self.effects.ready_answers = [False]
         self.assertEqual(self.migrate().status, 'resume_incomplete')
-        self.assertEqual(self.ledger.read_session_state(root=self.b, platform='claude', session_id='same-session')['latest_input_digest'],
-                         self.ledger.text_digest('new write'))
+        self.assertEqual(barrier_blocked, [True])
+        self.assertIsNotNone(ledger_access.read_migration_barrier(self.reg.ghost, strict=True))
         self.assertIn(str(self.a), runtime_config.load_config(strict=True)['retired_ledger_roots'])
         txid, = install_transaction.unfinished(self.reg.ghost)
         self.assertEqual(install_transaction.Journal.load(self.reg.ghost, txid).phase, 'committed')
@@ -600,12 +616,18 @@ class LedgerMigrationTests(unittest.TestCase):
             self.recover(txid)
         self.assertNotEqual(caught.exception.outcome, 'restored')
         self.assertEqual(install_transaction.unfinished(self.reg.ghost), [txid])
+        self.assertIsNotNone(ledger_access.read_migration_barrier(self.reg.ghost, strict=True))
         self.effects.ready_answers = [True]
         self.recover(txid)
         self.assertFalse(install_transaction.unfinished(self.reg.ghost))
+        self.assertIsNone(ledger_access.read_migration_barrier(self.reg.ghost, strict=True))
         self.assertEqual(self.effects.service_calls().count('start'), 1)
+        # Step 8 cleared the barrier: B now accepts writes while A stays permanently retired.
+        self.ledger.record_turn(root=self.b, platform='claude', session_id='same-session', raw_input='new write')
         self.assertEqual(self.ledger.read_session_state(root=self.b, platform='claude', session_id='same-session')['latest_input_digest'],
                          self.ledger.text_digest('new write'))
+        with self.assertRaises(ledger_access.RetiredLedgerRoot):
+            self.ledger.record_turn(root=self.a, platform='claude', session_id='same-session', raw_input='stale write')
 
     def test_done_marker_write_failure_keeps_committed_b_and_running_service(self):
         save = install_transaction.Journal.save
@@ -685,11 +707,15 @@ class LedgerMigrationTests(unittest.TestCase):
                 os._exit(75)
             start(domain, agent)
             running.touch()
-            self.ledger.record_turn(root=self.b, platform='claude', session_id='same-session', raw_input='resumed write')
+            # R6-01 Step 7: barrier is still active until all participants reach ready (Step 8).
+            if ledger_access.read_migration_barrier(self.reg.ghost, strict=True) is None:
+                os._exit(77)
             if point == 'after-start':
                 os._exit(75)
         def interrupted_mark(journal, phase):
             if point == 'after-ready' and phase == 'done':
+                # Step 8 already cleared the migration barrier before mark('done'), so B accepts writes.
+                self.ledger.record_turn(root=self.b, platform='claude', session_id='same-session', raw_input='resumed write')
                 os._exit(75)
             mark(journal, phase)
         pid = os.fork()
@@ -704,13 +730,22 @@ class LedgerMigrationTests(unittest.TestCase):
         txid, = install_transaction.unfinished(self.reg.ghost)
         record = installed_payload.read(self.reg.ghost)
         self.assertEqual(install_transaction.record_after_recovery(self.reg.ghost), record)
+        if point == 'after-ready':
+            self.assertIsNone(ledger_access.read_migration_barrier(self.reg.ghost, strict=True))
+        else:
+            self.assertIsNotNone(ledger_access.read_migration_barrier(self.reg.ghost, strict=True))
         state = self.ledger.read_session_state(root=self.b, platform='claude', session_id='same-session')
         self.recover(txid)
         self.assertTrue(self.effects.running)
+        self.assertIsNone(ledger_access.read_migration_barrier(self.reg.ghost, strict=True))
         self.assertEqual(self.effects.service_calls().count('start'), int(point == 'before-start'))
         self.assertEqual(self.ledger.read_session_state(root=self.b, platform='claude', session_id='same-session'), state)
-        if point != 'before-start':
+        if point == 'after-ready':
             self.assertEqual(state['latest_input_digest'], self.ledger.text_digest('resumed write'))
+        else:
+            self.ledger.record_turn(root=self.b, platform='claude', session_id='same-session', raw_input='post recovery write')
+            self.assertEqual(self.ledger.read_session_state(root=self.b, platform='claude', session_id='same-session')['latest_input_digest'],
+                             self.ledger.text_digest('post recovery write'))
         self.assertEqual(installed_payload.read(self.reg.ghost)['service']['state_digest'], record['service']['state_digest'])
         self.assertIn(str(self.a), runtime_config.load_config(strict=True)['retired_ledger_roots'])
         self.assertEqual(runtime_config.load_config(strict=True)['install_locations']['claude']['ledger_root'], str(self.b))

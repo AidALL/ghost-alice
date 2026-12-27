@@ -22,6 +22,9 @@ This document is a fast recovery playbook for cases where a user cannot pull the
 - [Installation stopped after a skill backup](#installation-stopped-after-a-skill-backup)
 - [Git Hook Registration Failure](#git-hook-registration-failure)
 - [Native Hook Trust And Reload](#native-hook-trust-and-reload)
+- [Runtime Binding Drift And Missing Interpreters](#runtime-binding-drift-and-missing-interpreters)
+- [Antigravity Plugin Verification And Transcript Limits](#antigravity-plugin-verification-and-transcript-limits)
+- [Aside Watcher, Login Roots, And Ledger Migration Barrier](#aside-watcher-login-roots-and-ledger-migration-barrier)
 - [Input Records And Diagnostics](#input-records-and-diagnostics)
 
 ## Git Update Recovery
@@ -48,7 +51,7 @@ bash install.sh --update-source
 
 This command saves local tracked and untracked changes in the checkout in `git stash`, fast-forwards the checkout, and leaves the stash for the human user to review. If Git merges new commits in the registered install source, the [post-merge hook](./installation.md#install-source) can start an automatic installation.
 
-On Windows, use `.\install.cmd --update-source` for the same installer path. If PowerShell shows `cannot be loaded because running scripts is disabled`, the wrapper invokes PowerShell with `-NoProfile -ExecutionPolicy Bypass` and does not change the user or machine execution policy.
+On Windows, use `.\install.cmd --update-source` for the same installer path. If PowerShell shows `cannot be loaded because running scripts is disabled`, the wrapper invokes PowerShell with `-NoP -EP Bypass` (short for `-NoProfile -ExecutionPolicy Bypass`) and does not change the user or machine execution policy.
 
 If raw `git pull` is already blocked before the checkout can receive `--update-source`, use the bootstrap one-command update:
 
@@ -140,7 +143,7 @@ Then share `git status --short --branch`, the conflict file list, and both diff 
 
 If Git stopped before your first installation finished, run `bash install.sh` or `.\install.cmd` from the recovered checkout as shown in [Quick Install](./installation.md#quick-install).
 
-For an existing installation, use these commands to update each host’s installed Core skills and check the result. The Windows example uses Command Prompt. For PowerShell, see [Update](./installation.md#update).
+For an existing installation, use these commands to update all detected hosts (Claude Code, Codex, Antigravity, and Aside) together and check the result. For Option 2 project-scoped installations, run `ghost-alice project doctor HOST --project PATH`. The Windows example uses Command Prompt. For PowerShell, see [Update](./installation.md#update).
 
 ```bash
 ~/.ghost-alice/bin/ghost-alice update
@@ -180,13 +183,31 @@ The installer stops with exit code 1 when it cannot write `core.hooksPath` to th
 
 ## Native Hook Trust And Reload
 
-Check installation, hook trust and running-host adoption separately. On Windows, Codex looks up each hook by its native path in `hooks.state`. If the stored path uses forward slashes (`/`), Codex can mark the hook as `untrusted` even when its hash matches. A `modified` state means the stored hash does not match the current hook.
+Check the five independent states—`installed`, `configured`, `runtime_started`, `host_adopted`, and `recording_verified`—alongside hook trust separately. New Claude Code and Codex hooks execute verified Python directly with `-I -B -X utf8` and carry structured `ghost-alice-hook-invocation.v2` internal JSON payloads, while three-tier ownership classification (`verified_owned`, `recognized_legacy`, `candidate`, plus `unowned`) preserves non-owned hooks such as `iterm2/cc-status`. On Windows, Codex looks up each hook by its native path in `hooks.state`. If the stored path uses forward slashes (`/`), Codex can mark the hook as `untrusted` even when its hash matches. A `modified` state means the stored hash does not match the current hook.
 
-1. Back up your local configuration and run the Core installer. It migrates old path keys and preserves disabled hooks. When replacing a managed command, it updates `trusted_hash` only if the saved hash matched the previous command. If Codex still asks for trust after reload, review the command before accepting. If several obsolete registrations map to one replacement, it stays disabled. Review its command in Codex before enabling it.
+1. Back up your local configuration and run the Core installer. It migrates old path keys and preserves disabled hooks and unrelated hook entries. When replacing a managed command, it updates `trusted_hash` only if the saved hash matched the previous command. If Codex still asks for trust after reload, review the command before accepting. If several obsolete registrations map to one replacement, it stays disabled. Review its command in Codex before enabling it.
 2. Use the host's available reload controls. If the active host still uses an older command or trust entry, fully exit and reopen it; starting another conversation alone is not proof of reload.
 3. Observe the next actual input and routing in that session. Installed files and a separate diagnostic process do not establish what the active host invoked.
 
 Keep Ghost-ALICE hooks and audit records enabled. If a registration is missing, repeat step 1. Reuse completed business checks under the [evidence reuse rule](../../architecture.md#evidence-and-native-delivery).
+
+## Runtime Binding Drift And Missing Interpreters
+
+Static diagnostic commands (`--doctor`, `--status`, `--help`, and `--list`) never auto-install Python in `install.sh` or `install.ps1`. If Python 3.11+ is absent, install Python 3.11+ manually or run an installation command (`bash install.sh` or `.\install.cmd`) that prepares prerequisites. On Windows, `WindowsApps` reparse points are classified in five ways before execution so `Microsoft.DesktopAppInstaller` Store redirectors (`python.exe`/`python3.exe`) are rejected without launching Microsoft Store while working App Execution Aliases such as `pwsh.exe` remain usable.
+
+When an installed Python or Node interpreter moves or becomes incompatible—for example after a Homebrew `Cellar` upgrade or a Windows `WindowsApps` package version update—`--doctor` reports `registered_missing`, `fallback_available`, `selected_provider`, and `selection_source` distinctly without rewriting configuration. Explicit `GHOST_ALICE_PYTHON` choices that go missing or fail capability checks are preserved distinctly in `--doctor` rather than silently overwritten. Remember that consumer capabilities are checked independently: Core, hooks, Aside, and Antigravity require Python 3.11+, whereas the optional macOS Context Gateway requires Python 3.14+ with working `compression.zstd`. Node resolution is also host-isolated: Codex `config.toml` (`NODE_REPL_NODE_PATH`) is never used as a fallback for Claude Code. Run `~/.ghost-alice/bin/ghost-alice update` (Windows: `"%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd" update`)—or `--repair` for Antigravity and Aside user adapters—after restoring a compatible runtime to rebind hooks and launchers transactionally.
+
+## Antigravity Plugin Verification And Transcript Limits
+
+For Antigravity's global 1A plugin (`~/.gemini/config/plugins/ghost-alice/`), `--doctor` runs a pure-Python 6-stage validator reporting `files_present`, `structure_valid`, `config_registered`, `user_enabled`, `surface_loaded`, and `hook_executed`, plus optional `agy` CLI validation when `agy` is installed. Ghost-ALICE inspects `~/.gemini/config/config.json` read-only and never modifies user plugin enablement; if `config_registered` is `unregistered` or `user_enabled` is `disabled`, enable the plugin directly in Antigravity rather than expecting the installer to edit `config.json`.
+
+During a turn, `platforms/antigravity/intent.py` reads only the designated `transcriptPath` supplied by the hook and never substitutes a sibling transcript file. If a `PreInvocation` transcript flush lags, set `GHOST_ALICE_TRANSCRIPT_WAIT_MS` (bounded at 400 ms) only if needed. On `Stop`, turns ending with `USER_CANCELED` or `ERROR` record terminal `CANCELED` or `FAILED` markers so later invocations cannot mis-recover them, while truncated transcripts or active continuations (`continuationActive: true` without final idle completion) remain `UNRESOLVED` rather than finalizing partial text or blanket-canceling the turn.
+
+## Aside Watcher, Login Roots, And Ledger Migration Barrier
+
+Aside profile adapters validate numeric profiles with canonical `ProfileId` (`"0"` or nonzero-leading ASCII digits, rejecting `"00"` or `"01"`), validate virtual home ownership (`~/.aside/runtime/home`), and check environment binding conflicts before writing. If the watcher encounters a transient SQLite lock or a validation mismatch (`ValueError`), it leaves its profile cursor unchanged so locked turns retry safely and mismatches stay visible. On Windows, the Aside Startup item uses `SHGetKnownFolderPath(FOLDERID_Startup)` and preserves a visible console window; on Linux it follows `$XDG_CONFIG_HOME/autostart` (or `~/.config/autostart`), and on macOS it uses `~/Library/LaunchAgents`.
+
+If a ledger write fails with `MigrationBarrierActive`, an active or interrupted ledger migration left `~/.ghost-alice/ledger-migration-barrier.json` in place (or the barrier file is unreadable/corrupt, which fails closed to protect ledger integrity). Do not delete the barrier file manually while a move may be incomplete; run the next locked command (`~/.ghost-alice/bin/ghost-alice update` or `--repair`) to recover uncommitted changes or resume post-commit participant readiness and clear the barrier safely. Similarly, if an interrupted cross-volume publish left a `.ghost-alice-install-rollback` directory beside a target, leave it in place for the next locked recovery run.
 
 ## Input Records And Diagnostics
 

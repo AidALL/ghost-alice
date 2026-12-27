@@ -5,7 +5,7 @@ forwards a request, and the full uninstall runs. After the activity and after th
 empty folder under the Ghost-ALICE state root and the host folders must match an entry of
 `state_retention.POLICIES`; a new writer passes only after its rule is in the table.
 
-Dependencies: Python 3.11+, bash, Node.js (the installed hook runner), git.
+Dependencies: Python 3.11+, git, Node.js and the platform installer shell.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import context_gateway  # noqa: E402
 import state_retention  # noqa: E402
-from installer_testing import checkout_copy, installer_env  # noqa: E402
+from installer_testing import checkout_copy, installer_env, select_windows_installer_python  # noqa: E402
 
 HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop")
 
@@ -46,29 +46,34 @@ def _payload(event: str, session: str, cwd: Path, transcript: Path) -> dict:
     return payload
 
 
-@unittest.skipUnless(shutil.which("bash") and shutil.which("node") and shutil.which("git"),
-                     "the installer needs bash, node and git")
+@unittest.skipUnless(shutil.which("git") and shutil.which("node") and (os.name == "nt" or shutil.which("bash")),
+                     "the installer fixture needs git, Node.js and a platform shell")
 class RetentionInvariantTest(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         self.home = self.root / "home"
         for host in (".claude", ".codex"):
             (self.home / host).mkdir(parents=True)
         (self.root / "tmp").mkdir()
         self.checkout = checkout_copy(self)
         self.env = installer_env(self.home)
-        self.env.update(LANG="C.UTF-8", TMPDIR=str(self.root / "tmp"))
+        self.env.update(LANG="C.UTF-8", TMPDIR=str(self.root / "tmp"), GIT_ALLOW_PROTOCOL="file")
+        if os.name == "nt":
+            select_windows_installer_python(self, self.env)
         # The in-process gateway of forward_one_request writes where a registration beside this home would; a
         # real registration would make the uninstall stop the account's gateway service.
         service = {"state_path": str(self.home / ".ghost-alice" / "context-gateway" / "state.json"),
                    "launch_agent": str(self.home / "Library" / "LaunchAgents" / "org.ghost-alice.context-gateway.plist")}
-        with mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=True):
+        with mock.patch.dict(os.environ, self.env, clear=True):
             self.roots = state_retention.default_roots(service=service)
+        for path in self.roots.values():
+            self.assertTrue(path.is_relative_to(self.home), path)
 
     def run_installer(self, *args: str) -> None:
-        result = subprocess.run(["bash", "install.sh", *args], cwd=self.checkout, env=self.env, capture_output=True,
+        command = ["cmd.exe", "/d", "/c", "install.cmd"] if os.name == "nt" else ["bash", "install.sh"]
+        result = subprocess.run([*command, *args], cwd=self.checkout, env=self.env, capture_output=True,
                                 text=True, encoding="utf-8", errors="replace", timeout=600)
         self.assertEqual(result.returncode, 0, msg=result.stdout[-4000:] + result.stderr[-4000:])
 
@@ -84,7 +89,12 @@ class RetentionInvariantTest(unittest.TestCase):
                     continue
                 for group in groups:
                     for hook in group.get("hooks", []):
-                        subprocess.run(["/bin/sh", "-c", hook["command"]],
+                        command = hook["command"]
+                        if os.name == "nt":
+                            command = hook.get("commandWindows") or hook.get("command_windows") or command
+                        else:
+                            command = ["/bin/sh", "-c", command]
+                        subprocess.run(command,
                                        input=json.dumps(_payload(event, session, self.checkout, transcript)),
                                        cwd=self.checkout, env=self.env, capture_output=True, text=True,
                                        encoding="utf-8", errors="replace", timeout=300)

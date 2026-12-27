@@ -148,16 +148,24 @@ class CoreUninstallTest(UninstallTestBase):
         self.assertEqual(next(i for i in result['items'] if i.get('name') == 'one')['action'], 'reference-released')
 
     def test_partial_removal_prunes_successful_target_inventory_only(self):
-        self._install('alpha', ['one', 'two'])
+        modes = self._install('alpha', ['one', 'two'])
         state = self.root/'.ghost-alice/install-state/claude.json'
         state.parent.mkdir(parents=True)
         state.write_text(json.dumps(dict(schema_version=1, platform='claude', targets=[dict(
             target_name=name, dest_path=str(self.skills/name), owner='addon', addon_id='alpha',
-            install_mode='symlink') for name in ('one', 'two')])))
-        (self.skills/'two').unlink()
-        (self.skills/'two').symlink_to(self.root/'personal-source')
+            install_mode=modes[name]) for name in ('one', 'two')])))
+        target = self.skills / 'two'
+        if modes['two'] == 'copy':
+            (target / 'SKILL.md').write_text('personal', encoding='utf-8')
+        else:
+            personal = self.root / 'personal-source'
+            personal.mkdir()
+            (personal / 'SKILL.md').write_text('personal', encoding='utf-8')
+            un._symlink_safe_remove(target)
+            install_transaction._create_directory_link(personal, target)
         result = self._uninstall('alpha')
         self.assertEqual(result['status'], 'partial')
+        self.assertEqual((target / 'SKILL.md').read_text(encoding='utf-8'), 'personal')
         self.assertFalse(os.path.lexists(self.skills/'one'))
         self.assertEqual([row['target_name'] for row in json.loads(state.read_text())['targets']], ['two'])
         self.assertTrue(self._marker('alpha').exists())
@@ -1233,6 +1241,7 @@ class UninstallScenarioGapTest(UninstallTestBase):
             "addon:alpha:obs",
             f"{Path(__file__).parent / 'hook_profile_gate.py'} run obs e30=",
             "[addon:alpha] obs",
+            platform_key="claude",
         )
         settings_path.write_text(json.dumps({"hooks": {"PostToolUse": [hook_entry]}}), encoding="utf-8")
         rec = reg.read_record("alpha", addons_dir=self.addons)

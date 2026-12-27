@@ -30,20 +30,24 @@
 
 ## 아키텍처 요약
 
-Ghost-ALICE는 생성 백엔드 ↔ 호스트 어댑터 ↔ Core 구조를 유지합니다. 호스트와 생성 백엔드는 서로 다른 대상입니다. 현재 제공하는 호스트 어댑터는 Claude Code와 Codex이며, 공통 소유권·설치 기록·버전 보존·원장 규칙은 향후 호스트도 기록상의 식별자로 구분합니다. 특정 작업에 필요한 호스트 어댑터가 없으면 그 호스트를 변경하기 전에 중단합니다. 인스톨러 구현은 다음 네 계층으로 구성됩니다.
+Ghost-ALICE는 생성 백엔드 ↔ 호스트 어댑터 ↔ Core 구조를 유지합니다. 호스트와 생성 백엔드는 서로 다른 대상입니다. 인스톨러는 네 호스트를 동등한 1급 호스트로 대우합니다. Claude Code, Codex, Antigravity(전역 1A 플러그인 및 명시적 옵션 2 프로젝트 어댑터), Aside(숫자 프로필 어댑터, 로컬 기록기 및 명시적 옵션 2 프로젝트 어댑터)가 모두 대상입니다. `_shared/installer/locations.py`는 여섯 책임 집합(`ALL_HOSTS`, `NATIVE_HOOK_PLATFORMS`, `PROJECT_ADAPTER_PLATFORMS`, `PROCESS_OBSERVATION_HOSTS`, `LEDGER_BINDING_PROVIDERS`, `MANAGED_SERVICE_PARTICIPANTS`)을 분리하므로 어느 호스트도 다른 호스트의 기본값·런타임 설정·신뢰 결정을 암묵적으로 상속하지 않습니다. 특정 작업에 필요한 호스트 어댑터가 없으면 그 호스트를 변경하기 전에 중단합니다. 인스톨러 구현은 다음 네 계층으로 구성됩니다.
 
 | 계층 | 주요 파일 | 책임 |
 | --- | --- | --- |
-| 셸 진입점 | `install.sh`, `install.ps1`, `install.cmd` | `install.sh`는 UTF-8 로케일을 설정하고 Python 3.11 이상을 찾거나 설치한 뒤, 받은 인수를 변경 없이 `_shared/installer/cli.py`에 전달합니다. 이 파일이 없으면 `install.sh`와 `install.ps1`은 종료 코드 1로 중단하고 같은 Core 파일이 있는 체크아웃에서 실행하는 복구를 안내하며, 이 파일은 인스톨러 모듈이 누락되었을 때 같은 문장을 출력합니다. `install.ps1`은 PowerShell이 7.6보다 낮으면 7.6 요구 문구를 출력하고 종료합니다. 그 밖에는 콘솔 입출력을 UTF-8로 설정하고 Python 3.11 이상을 찾거나 설치한 뒤, 예전 PowerShell 인스톨러의 매개변수 이름을 같은 뜻의 긴 옵션으로 변환하여 모든 인수를 순서대로 같은 `cli.py`에 전달합니다. `GHOST_ALICE_INSTALL_COMMAND`에 `.\install.cmd`를 지정하므로 인스톨러의 도움말과 안내 문구는 Windows 명령을 표시합니다. 이 값이 없으면 `bash install.sh`를 표시합니다. `install.cmd`는 `pwsh.exe`로, `pwsh.exe`가 없으면 `powershell.exe`로 `install.ps1`을 실행합니다 |
-| 인스톨러 패키지 | `_shared/installer/` (`cli`, `auto`, `selection`, `addons`, `preservation`, `transaction`, `record_move`, `terminal`, `hosts`, `diagnostics`, `lifecycle`, `source`, `git_hooks`, `prerequisites`, `lock`, `report`, `locations`, `config`, `runner`) | 옵션을 해석하고 명령 표에서 명령을 선택하며 플랫폼과 대상을 결정합니다. 설치 단계 순서를 유지하고 설치 잠금을 보유하며 보고서를 출력합니다. 파일 변경은 모두 아래 진입점을 거칩니다 |
-| 인스톨러 진입점 | `_shared/install_hooks.py`, `_shared/install_transaction.py`, `_shared/install_state_writer.py`, `_shared/addon_installer.py`, `_shared/uninstall_cleanup.py`, `_shared/install_doctor.py`와 패키지가 자식 프로세스로 실행하는 다른 `_shared/*.py` 도구 | 스킬과 훅을 설치하고, 배치마다 같은 단계에서 설치 기록을 작성하고, 설치 상태를 기록합니다. 로컬 수정을 보호하고 관리 대상을 제거하며 설치를 진단합니다 |
-| 런타임 설치 항목 | `~/.claude/`, `~/.codex/`, `~/.agents/skills/`, `~/.ghost-alice/` | 설치된 스킬, 플랫폼 훅 설정, Claude·Codex 전역 부트스트랩 지침, 설치 기록, 게시 복원 자료, 설치 상태 매니페스트, 훅 기능 복원 메타데이터, 병합 대기 자료와 제거 보고서를 보관합니다 |
+| 셸 진입점 (`D-1`) | `install.sh`, `install.ps1`, `install.cmd` | `install.sh`는 UTF-8 로케일을 설정하고 Python 3.11 이상을 찾거나 설치한 뒤(정적 `--doctor`, `--status`, `--help`, `--list`에서는 자동 설치 생략), 받은 인수를 변경 없이 `_shared/installer/cli.py`에 전달합니다. 이 파일이 없으면 `install.sh`와 `install.ps1`은 종료 코드 1로 중단하고 같은 Core 파일이 있는 체크아웃에서 실행하는 복구를 안내하며, 이 파일은 인스톨러 모듈이 누락되었을 때 같은 문장을 출력합니다. `install.ps1`은 PowerShell이 7.6보다 낮으면 7.6 요구 문구를 출력하고 종료합니다. 그 밖에는 콘솔 입출력을 UTF-8로 설정하고 Python 실행 전 Windows Store Python 별칭(`WindowsApps` 재분석 지점)을 사전 분류하며, 정적 진단에서는 자동 설치를 생략하고, 예전 PowerShell 매개변수 이름을 같은 뜻의 긴 옵션으로 변환하여 모든 인수를 순서대로 같은 `cli.py`에 전달합니다. `GHOST_ALICE_INSTALL_COMMAND`에 `.\install.cmd`를 지정하므로 도움말과 안내 문구는 Windows 명령을 표시하며, 이 값이 없으면 `bash install.sh`를 표시합니다. `install.cmd`는 `pwsh.exe`로, `pwsh.exe`가 없으면 `powershell.exe`로 `install.ps1`을 실행합니다 |
+| 인스톨러 패키지 | `_shared/installer/` (`cli`, `auto`, `selection`, `addons`, `preservation`, `transaction`, `record_move`, `terminal`, `hosts`, `diagnostics`, `lifecycle`, `source`, `git_hooks`, `prerequisites`, `lock`, `report`, `locations`, `config`, `runner`, `adapter_model`, `adapter_inventory`, `adapter_plan`, `adapter_platform`, `adapter_transaction`, `adapter_install`, `adapters`, `aside_login`, `aside_participant`, `gateway_participant`, `participant`, `participants`) | 옵션(옵션 1 전역 4호스트 명령 및 옵션 2 `ghost-alice project` 하위 명령)을 해석하고 `COMMAND_LINE`에서 명령을 선택하며, 동등한 네 호스트의 대상을 결정합니다. `adapter_plan`에서 사용자·프로젝트 어댑터를 순수 계획하고, 게이트웨이+Aside 복합 참여자를 조정하며, 설치 잠금을 보유하고 5대 상태 보고서를 출력합니다. 파일 변경은 모두 아래 진입점을 거칩니다 |
+| 인스톨러 진입점 | `_shared/install_hooks.py`, `_shared/install_transaction.py`, `_shared/install_state_writer.py`, `_shared/addon_installer.py`, `_shared/uninstall_cleanup.py`, `_shared/install_doctor.py`, `_shared/context_gateway_install.py`와 패키지가 자식 프로세스로 실행하는 다른 `_shared/*.py` 도구 | 검증된 직접 Python(`-I -B -X utf8`)과 구조화 v2 페이로드로 스킬·훅·어댑터를 설치하고, 배치마다 같은 단계에서 설치 기록을 작성하며, 설치 상태를 기록하고 로컬 수정을 보호하고 관리 대상을 제거하며 네 호스트를 진단합니다 |
+| 런타임 설치 항목 | `~/.claude/`, `~/.codex/`, `~/.agents/skills/`, `~/.gemini/config/plugins/ghost-alice/`, `~/.aside/u/<N>/`, OS 승인 Aside 로그인 루트, `~/.ghost-alice/` | 설치된 스킬, 직접 Python 훅 설정, 전역 부트스트랩 지침, Antigravity 1A 플러그인(`plugin.json`, 루트 `hooks.json`, `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`), Aside 프로필 블록·기록기, 설치 기록, `adapters/manifest.json` v2, 게시 복원 자료(교차 볼륨 `.ghost-alice-install-rollback` 포함), `ledger-migration-barrier.json`, 설치 상태 매니페스트, 병합 대기 자료와 제거 보고서를 보관합니다 |
 
 인스톨러는 설치 파일과 훅을 갱신하면서 외부 변경을 보호하고 자신의 변경을 기록합니다. 외부 변경은 설치 뒤 인스톨러가 설치본에서 찾은, 인스톨러의 기록에 없는 변경이며, 변경한 주체를 인스톨러가 기록하지 않습니다. `status`, `doctor`, 업데이트와 제거 절차는 이 기록을 조회해 실제 설치 상태와 복원 가능한 변경을 판단합니다.
 
-설치된 훅 런타임은 같은 런타임 루트 아래에 `_shared` 모듈과 `session-intent-analyzer/scripts/session_intent_ledger.py`를 함께 포함합니다. 네이티브 훅은 이 설치본에서 원장 API와 관련 모듈을 불러옵니다. 소스 체크아웃은 설치 입력을 지정하며, 소스 편집만으로 설치된 훅의 실행 모듈이 바뀌지 않습니다. 원장 데이터베이스 경로와 네이티브 세션 식별자는 별도의 실행 입력입니다.
+설치된 훅 런타임은 같은 런타임 루트 아래에 `_shared` 모듈과 `session-intent-analyzer/scripts/session_intent_ledger.py`를 함께 포함합니다. 모든 독립 Python 런타임 진입점(`hook_profile_gate.py`, `session_intent_analyzer_hook.py`, `io_trace_hook.py`, `pending_merge_precheck_hook.py`, `claude_stop_verification_hook.py`, `context_gateway.py`, `platforms/antigravity/intent.py`, `platforms/aside/sync.py`)은 `-I -B -X utf8` 격리 모드에서 현재 작업 디렉터리나 `PYTHONPATH`를 참조하지 않고 자신의 검증된 `_shared` 경로를 직접 등록합니다. 네 호스트의 신규 훅·기록기·로그인 등록은 검증된 Python을 직접 호출(`-I -B -X utf8`)하여 신규 `/bin/sh -c` Python 탐색 래퍼를 없앴으며, Claude·Codex 내부 페이로드는 구조화된 `ghost-alice-hook-invocation.v2` JSON(`schema_version`, `runtime`, `script_id`, `script_path`, `arguments`, `non_blocking`)을 사용합니다. 불가피한 셸·OS·호스트 경계는 `D-1`~`D-9`에만 격리합니다: `D-1` OS별 얇은 부트스트랩(`install.sh`, `install.ps1`, `install.cmd`, `bin/ghost-alice*`), `D-2` 읽기 전용 레거시 훅 파서(`legacy_shell_v1`, `legacy_direct_python_v1`), `D-3` Windows Git Bash/WSL 경로 경계, `D-4` `file_lock.py`/`adapter_platform.py` 내부의 OS 커널 잠금(`fcntl`/`msvcrt`)과 `0700` 권한, `D-5` 호스트별 단일 문자열 직렬화(`ExecutionSpec` + `serialize_host_command`), `D-6` 기존 Git `hooks/post-merge`, `D-7` macOS `sysctl`/`launchd`/`_shared/macos_launcher.py`(`0700` 2줄 `exec` 래퍼) 및 Linux `/proc`/신호, `D-8` Git·지문·매니페스트 상대 키, `D-9` Linux Freedesktop Desktop Entry `Exec` 및 `$XDG_CONFIG_HOME/autostart`. 소스 체크아웃은 설치 입력을 지정하며, 소스 편집만으로 설치된 훅의 실행 모듈이 바뀌지 않습니다. 원장 데이터베이스 경로와 네이티브 세션 식별자는 별도의 실행 입력입니다.
 
-다음 공용 모듈은 인스톨러에도 훅 런타임에도 속하지 않으므로 인스톨러, 훅 런타임과 스킬이 모두 가져올 수 있습니다. `_shared/hook_definitions.py`는 인스톨러와 훅 런타임이 공통으로 조회하는 이름을 소유합니다. 훅 ID와 호스트 이벤트 이름, `ghost_alice_context` provider 이름이 여기에 있습니다. `_shared/install_lock.py`는 설치 잠금 파일과, 잠금을 이 프로세스나 이 프로세스를 실행한 부모 프로세스가 보유했는지 판정하는 함수 하나를 소유합니다. `_shared/content_digest.py`는 설치 내용의 지문 생성과 설치 기록 항목·현재 파일의 비교를 소유합니다. `_shared/installed_payload.py`는 설치 기록을 소유하며 이관·복구·제거에 필요한 호스트별 설치 목록을 읽습니다. 설치 목록 작성기도 각 호스트의 목록을 변경하기 전에 같은 함수로 읽습니다. `_shared/install_destination.py`는 검증한 설치 위치와, Core 코드가 파일을 변경할 수 있는 위치를 제한하는 검사를 소유합니다. `_shared/atomic_write.py`는 파일 교체를 소유합니다. 교체 도중에 그 파일을 조회한 결과는 이전 내용 전체이거나 새 내용 전체입니다. `_shared/file_lock.py`는 파일의 배타 잠금과 그 잠금을 기다리는 시간 한도를 소유합니다. `installed_payload`의 조회 경로는 `content_digest`와 `install_lock`을 사용하고 기록 형식 전환은 기존 `install_transaction` 저널을 사용합니다. `atomic_write`는 `install_destination`만 가져오고, `install_lock`은 `file_lock`을 가져옵니다. `_shared/pending_manifest.py`는 `atomic_write`, `file_lock`, `install_destination`을 가져와 대기 경로, 파싱한 관측값과 잠금 아래의 갱신을 소유합니다. 나머지 공용 모듈은 표준 라이브러리만 가져옵니다. 런타임 모듈은 인스톨러 모듈을 가져오지 않고, 인스톨러 모듈은 런타임 모듈을 가져오지 않습니다. `_shared.test_hook_definitions`가 이 규칙들을 검사하고, `installer` 패키지의 모듈 이름이 표준 라이브러리 모듈 이름과 겹치지 않는지도 검사합니다.
+공용 모듈은 설치기·훅 런타임·스킬에 공통 계약을 제공합니다. `_shared/binding_validation.py`는 프로필 ID, 정규 UUID, SHA-256 문자열, JSON 키 중복과 환경 바인딩을 검사합니다. `_shared/runtime_resolver.py`는 소비자별로 Python을, 호스트별로 Node를 선택합니다. Core·훅·어댑터는 Python 3.11 이상, 게이트웨이는 `compression.zstd`가 동작하는 Python 3.14 이상을 요구합니다. `stable_launch_path`는 안정적인 실행 경로를 우선합니다. Codex의 Node 설정은 Codex에서만 사용합니다. `_shared/service_exec_spec.py`는 게이트웨이 `v1`·`v2`와 Aside 작업을 구분합니다. `_shared/session_identity.py`는 추가 후보를 해당 호스트로 제한합니다. `_shared/hook_definitions.py`는 훅 ID, 이벤트, 명령 형식 세 가지(`legacy_shell_v1`, `legacy_direct_python_v1`, `direct_python_isolated_v2`), v2 페이로드와 `ExecutionSpec`을 담당합니다.
+
+설치기는 Antigravity 프로젝트·플러그인 구성 모듈을 불러옵니다. 프로젝트 설치기와 배포된 관찰기는 `_shared/antigravity_observation.py`의 이벤트·샘플 형식을 공유합니다. 런타임 기록기와 관찰기는 설치기를 가져오지 않습니다. `scripts/project_adapters.py`는 `_shared/installer/adapter_install.py`에 위임합니다. `_shared.test_hook_definitions`는 모듈 의존 방향, `adapter_plan.py`의 순수성, Phase A 지정 모듈의 정규식 사용 여부와 표준 라이브러리 이름 충돌을 검사합니다.
+
+`_shared/install_lock.py`는 잠금 소유권, `file_lock.py`는 배타 잠금과 대기 한도를 담당합니다. `atomic_write.py`는 `install_destination.py`의 경계 안에서 파일을 교체합니다. `content_digest.py`는 `installed_payload.py`의 설치 기록·목록 검증에 필요한 지문을 제공합니다. `pending_manifest.py`는 병합 대기 경로와 관측값 및 잠금 갱신을 담당합니다.
 
 ## 설치 흐름
 
@@ -59,6 +63,8 @@ Ghost-ALICE는 생성 백엔드 ↔ 호스트 어댑터 ↔ Core 구조를 유�
 
 Windows에서는 `install.cmd`가 한 줄에 `install.ps1`을 실행하는 명령과 종료 코드를 반환하는 명령을 함께 적습니다. PowerShell이 실행되는 동안 갱신 프로그램이 설치된 `ghost-alice.cmd`를 교체해도 `cmd.exe`는 새 파일에서 다음 줄을 읽지 않고 PowerShell의 종료 코드를 반환합니다. `install.ps1`과 `install.sh`는 같은 `_shared/installer/cli.py`를 실행하는 얇은 셸이므로, Windows와 Unix 계열은 인스톨러 구현 하나를 함께 씁니다. Unix 계열 환경에서는 `install.sh`가 셸 진입점을 담당하며 필요할 때 Bash로 다시 실행합니다. `--help`와 `--list`를 포함한 모든 명령은 Python에서 실행됩니다. 셸은 인스톨러 문구, 옵션, 명령의 사본을 갖지 않습니다.
 
+Windows에서 `cmd.exe`는 배치 파일을 열기 전에 `%이름%`을 확장하거나 긴 경로를 거부할 수 있습니다. 이 경우 PowerShell 7.6 이상에서 `install.ps1`을 직접 호출하고 문자열 인자를 작은따옴표로 감싸세요. Git Bash에서 설치된 관리 명령은 Windows의 긴 패키지 경로에 대해 `pwsh.exe`로 `install.ps1`을 실행합니다. 호출 셸이 먼저 바꾼 인자는 복구할 수 없습니다.
+
 `installer.cli`는 명령 표 `COMMAND_LINE` 하나를 소유합니다. 명령 행마다 그 명령을 선택하는 토큰, 실행 함수, 획득하는 설치 잠금 이름, 플랫폼을 지정해야 하는지, `--help` 행이 있습니다. 옵션 해석, 자동 모드 판정, 명령 분기, 잠금, `--help`가 모두 이 표를 조회하므로, 한 곳에만 알려진 명령은 생기지 않습니다. `-`로 시작하면서 명령 이름이 아닌 토큰은 `Unknown option`으로 중단합니다. 플랫폼 없이 받은 설치와 전체 제거는 감지한 플랫폼마다 실행하고, 그 밖의 명령은 한 번만 실행합니다. 명령 행은 그 명령을 활성 인스톨러가 실행하도록 지정할 수 있습니다. 다른 인스톨러로 시작한 `--repair`는 활성 패키지가 완전하고 그 `version.json`의 `active_runs`에 이 명령이 있으면 이 명령의 호스트, 스킬, 애드온 원본으로 활성 인스톨러의 `_shared/installer/cli.py`를 실행합니다(`source.active_installer`). 시작한 인스톨러는 먼저 설치 원본을 확인하고, 그 프로세스의 종료 코드를 반환합니다. 패키지에 이 명령의 기록이 없거나 패키지의 파일이 누락되었으면 시작한 인스톨러가 직접 복구하거나 중단합니다. `active_runs`는 릴리스 사이의 약속입니다. 패키지를 보관한 릴리스가 다른 인스톨러를 대신해 실행하는 명령을 기록하고, 다른 릴리스의 시작한 인스톨러가 그 기록을 조회해 `auto.child_command`가 작성한 인자를 전달합니다. 기록이 없는 패키지는 실행하지 않습니다. 패키지의 `--repair`가 설치한 선택만 복원한다는 사실은 이 기록으로만 확인할 수 있기 때문입니다. 인스톨러의 `installer.runner.REPO_ROOT`는 실행 패키지를, `source.root`는 개발 원본을 가리킵니다.
 
 ### 설치 단계 순서
@@ -73,13 +79,13 @@ Windows에서는 `install.cmd`가 한 줄에 `install.ps1`을 실행하는 명�
 8. 요청한 모든 호스트가 성공하면 `source.finalize_source`가 패키지의 파일을 다시 확인하고 배치한 대상과 비교합니다. 이어서 설치 잠금 안에서 `record_update` 한 번으로 `version.json`의 상태 `successful`·플랫폼·선택과, 설치 기록의 관찰한 원장·출처 관계를 기록합니다. `record_update` 안에서 오류가 나면 이전 `version.json`과 설치 기록을 복원하며, `installer.active_root`는 계속 이 패키지를 가리킵니다.
 9. 설치 요청을 실행하는 인스톨러의 종료 코드가 0이면, 설치 요청을 작성하는 인스톨러가 터미널과 원래 실행 원인을 전달하여 같은 패키지의 [기록 이동 후속 단계](#고정-명령정책원장-데이터)를 시작합니다. 종료 코드가 0이 아니면 안내문은 오류에 안내된 명령을 실행하도록, 안내된 명령이 없으면 표시된 원인을 해결한 뒤 같은 명령을 다시 실행하도록 안내하고, 병합 뒤의 설치에서는 `ghost-alice` 명령을 표시하며, 다른 패키지가 활성 인스톨러이면 `ghost-alice update`를 표시합니다. 설치 기록이 활성 인스톨러를 가리키면 안내문은 그 경로도 표시합니다.
 
-`cli.dispatch`는 사용자가 요청한 플랫폼, 읽을 수 있는 현재 기록과 `record_after_recovery`의 복구 후 기록에서 얻은 Core 설치 대상의 호스트, 미완료 게시 저널에 지정한 호스트를 합칩니다. 내부 메타데이터를 가리키는 저널 값 `installer`는 제외합니다. 설치할 때 `cli.confirm_host_shutdown`은 `hosts.observe_writers`에 해당 호스트와 기록을 쓰는 명령을 조회하면서 데스크톱 앱을 별도 그룹으로 포함하도록 요청합니다. 호스트 어댑터는 Claude와 Codex에만 있습니다. 원장을 이동하거나 이전 사본을 정리할 때는 각 작업에 관련된 호스트의 기록 작성 프로세스를 확인합니다.
+`cli.dispatch`는 동등한 네 호스트(`claude`, `codex`, `antigravity`, `aside`) 전체에서 `(변경·제거 자원 ∪ 활성 저널·원장 이동 의존 자원) ∩ (실행 프로세스·프로필 소비 자원)`을 `hosts.affected_shutdown_hosts`로 계산하여 자원 기반 종료 범위를 결정하며, 내부 저널 값 `installer`는 제외합니다. 무관한 실행 중 앱은 종료 대상으로 삼지 않습니다. `hosts.py`는 관측한 프로세스 `argv`를 `shlex.join()`으로 재조립하지 않고 `hook_definitions.parse_hook_runner_argv(argv)`에 직접 전달합니다. 원장 이동과 정리는 네 호스트 전체에서 자기 작업에 관련된 기록 작성 프로세스를 확인합니다.
 
-`hosts`는 아래 정보를 대조해 데스크톱 앱을 식별합니다. 종료 직전에는 PID와 시작 시각에 더해 macOS 번들 ID 또는 Windows·Linux 실행 파일 경로가 동의 당시와 같은지 확인합니다.
+`hosts`는 후보 신원과 조치 권한을 따로 판정합니다. 어댑터 스크립트는 등록한 설치본 또는 프로젝트 매니페스트의 경로와 파일 지문이 일치해야 합니다. 경로 접미사만으로는 소유권을 인정하지 않습니다. 관측기는 해석한 인자 배열에서 등록 인터프리터·스크립트·프로필·수명 파일과 토큰이 일치할 때만 Aside 참여자를 기록자 검사에서 제외합니다. 소유권을 확인하지 못한 기록기가 있으면 변경이 중단될 수 있습니다. 소유권이 불명확한 보조 프로세스는 자동 종료하지 않습니다.
 
-- Windows에서는 실행 파일 이름과 제품 이름을 대조합니다. `Claude.exe`의 제품 정보로 Claude와 Claude Code를 구분할 수 없으면 자동으로 종료하지 않습니다. Codex의 경우 Windows가 알려 준 패키지 설치 위치 안에 `ChatGPT.exe`와 `codex.exe`가 함께 있는지 확인하고 부모 프로세스와 생성 순서를 대조합니다. 앱이 백엔드를 다시 실행할 수 있으므로 앱부터 종료합니다. 프로세스 핸들을 확보한 뒤 시작 시각과 실행 파일을 확인합니다.
-- Linux에서는 XDG 앱 등록 파일(`.desktop`)의 `Name`과 `Exec`를 읽습니다. `hosts`는 등록된 명령을 실행하지 않고 실행 파일 경로를 `/proc`에서 읽은 경로와 대조합니다. 프로세스 파일 디스크립터를 통해 종료 신호를 보냅니다.
-- macOS에서는 번들 ID와 번들이 선언한 주 실행 파일을 대조합니다. 앱 내부에서 실행한 보조 프로세스는 부모 앱에 묶고 `NSRunningApplication`에 종료를 요청합니다. 부모 앱이 종료된 뒤 남은 보조 프로세스와 별도로 실행한 명령줄 프로그램은 개별 PID로 확인합니다.
+- Windows에서는 실행 파일 경로, `ProductName`, 패키지 루트와 부모로 후보를 분류합니다. `Claude.exe`와 번들 `claude.exe`, Codex 창과 보조 프로세스를 각각 구별합니다. 조치 판정에는 세션, 부모 시작 순서, 인자와 관련 자원을 사용합니다. 설치기는 승인한 각 PID의 프로세스 핸들을 확보하고 조치 직전에 생성 시각을 대조합니다. 데스크톱 앱은 실행 파일 경로를, 강제 종료할 백그라운드 프로세스는 주 창이 없는지 다시 확인합니다.
+- Linux에서는 XDG 앱 등록 파일(`.desktop`)의 `Name`과 `Exec`를 읽고, 등록된 명령을 실행하지 않은 채 `/proc` 경로와 대조하며 프로세스 파일 디스크립터를 통해 종료 신호를 보냅니다.
+- macOS에서는 네 호스트 번들 트리—Codex(`com.openai.codex`, `com.openai.codex.cli`, 심볼릭 링크된 `Spot.app` 실행 파일을 `CFBundleExecutable`과 대조하는 `com.openai.sky.app`, `com.openai.sky.CUAService`), Claude Desktop(`com.anthropic.claudefordesktop`, `com.anthropic.claude-code-url-handler`와 분리), Antigravity(`com.google.antigravity`), Aside(`at.studio.AsideBrowser`)—를 추적하여 번들 보조 프로세스를 부모 앱에 묶고 `NSRunningApplication`으로 종료를 요청하며, 남은 보조 프로세스와 독립 CLI 프로세스는 개별 PID로 확인합니다.
 
 `cli`는 앱에 정상 종료를 요청하고 계속 실행 중인 앱 프로세스만 강제 종료할지 묻습니다. 각 답을 받은 뒤 프로세스 목록을 다시 조회해 대상을 대조합니다. 인스톨러를 실행하는 터미널이 닫힐 수 있으면 종료 요청을 차단합니다. 설치 요청을 실행하는 인스톨러와 호스트별 설치 프로세스는 사용자에게 묻지 않고 다시 확인합니다. `report`는 영문과 한국어 문구를 제공합니다. `terminal`은 이전 입력을 버리고 질문마다 새 답을 읽습니다. 취소, 재확인, 무인 실행은 [설치 안내](../getting-started/installation.md#설치-전-프로그램-종료)가 설명합니다. 게이트웨이 서비스는 별도 절차로 시작하고 종료합니다.
 
@@ -124,40 +130,55 @@ Windows에서는 `install.cmd`가 한 줄에 `install.ps1`을 실행하는 명�
 
 ```mermaid
 flowchart TB
-    REQ["installer.transaction이 게시 요청 하나를 작성하고, 기록이 지정한 참여자와 함께 publish를 호출"]
+    REQ["installer.transaction이 게시 요청 하나를 작성하고, 복합 참여자(게이트웨이 + Aside)와 함께 publish를 호출"]
     JR["publish가 rollbacks/txid/journal.json(prepare)과 기록 사본을 작성"]
-    ST["사본 준비: 설치 위치 옆에 복사본 또는 링크를 생성하고, 복사한 스킬·지원 디렉터리에 소유 표지를 작성하고, 저널에 원래 상태와 준비한 결과를 기록"]
-    BEF["참여자의 before_publish: 서비스 변경 전에 게이트웨이 식별 정보와 이전 실행 상태를 기록하고, 이전에 실행 중이던 서비스를 중지하고 부재를 확인"]
-    PUB["게시: 원래 파일을 rollbacks/txid/로 이동하고, 준비한 결과의 이름을 설치 위치로 변경하고, 기록을 갱신"]
-    AFT["참여자의 after_publish: 이전에 실행 중이던 서비스만 다시 시작하고, 준비를 확인하고, 재시작 시각을 기록"]
-    DONE["게시자가 done을 기록. 설치 후 정리가 교체 원본을 확인"]
-    RS["복원: 소유한 서비스의 부재 확인, 원래 파일과 보관한 기록 복원, 이전 서비스 상태와 준비 확인"]
+    ST["사본 준비: 설치 위치 옆에 복사본 또는 링크를 생성하고(교차 볼륨 대상은 동일 볼륨 .ghost-alice-install-rollback 할당), 복사한 스킬·지원 디렉터리에 소유 표지를 작성하고, 저널에 원래 상태와 준비한 결과를 기록"]
+    BEF["참여자의 before_publish: 게이트웨이와 aside:<profile> 식별 정보 및 이전 실행 상태를 기록하고, 이전에 실행 중이던 서비스를 중지하고 부재를 확인"]
+    PUB["게시: 원래 파일을 rollbacks/txid/(또는 EXDEV 시 동일 볼륨 롤백)로 이동하고, 준비한 결과의 이름을 설치 위치로 변경하고, 기록을 갱신"]
+    AFT["after_publish가 이전에 실행 중이던 서비스의 준비 상태를 확인"]
+    WR{"준비된 기록기가 있는가?"}
+    COM["저널에 committed 저장"]
+    ENABLE["소유권 확인 후 쓰기 허가"]
+    RESUME["게시 대상 검증 및 서비스 재개"]
+    DONE["게시자가 done을 기록. 설치 후 정리가 교체 원본과 빈 교차 볼륨 롤백 폴더를 확인"]
+    RS["복원: recovery_state 체크포인트를 영속화하고, 소유한 서비스 부재 확인, 원래 파일과 보관 기록 복원, 이전 서비스 상태와 준비 확인"]
     RESTORED["저널에 restored 기록. 원래 작업 오류의 종료 코드 유지"]
-    NEXT["다음 잠금 명령: installer.lock이 install_transaction.recover에 게이트웨이 생성 함수를 전달"]
+    NEXT["다음 잠금 명령: installer.lock이 installer.participants.recovery_participants를 install_transaction.recover에 전달"]
     CHECK{"대상·보관 원본·기록된 복구 정보가 유효한가?"}
     HOLD["저널을 미완료로 남기고 원인 보고. 잠금 아래 복구는 명령을 종료 코드 1로 중지"]
-    REQ --> JR --> ST --> BEF --> PUB --> AFT --> DONE
+    REQ --> JR --> ST --> BEF --> PUB --> AFT --> WR
+    WR -->|"없음"| DONE
+    WR -->|"있음"| COM --> ENABLE --> DONE
+    COM -->|"저장 실패 후 저널의 prepare 확인"| RS
+    COM -->|"확정 여부 불명"| HOLD
+    ENABLE -->|"확정 후 실패"| HOLD
     ST -->|"실패"| RS
     BEF -->|"파일 교체 전 실패"| RS
     PUB -->|"실패"| RS
     AFT -->|"실패"| RS
     JR -.->|"프로세스 중지"| NEXT
     NEXT --> CHECK
-    CHECK -->|"예: 저장된 상태로 참여자 재구성"| RS
+    CHECK -->|"유효하고 prepare 상태"| RS
+    CHECK -->|"유효하고 committed 상태"| RESUME --> ENABLE
+    RESUME -->|"실패"| HOLD
     CHECK -->|"대상 불일치 또는 정보 오류·누락: 파일과 서비스 보존"| HOLD
     RS -->|"모든 단계 성공"| RESTORED
     RS -->|"다른 소유자의 서비스, 부재 확인 불가, 파일 복원·준비 확인 실패"| HOLD
 ```
 
-게시는 교체한 자료를 `~/.ghost-alice/rollbacks/<txid>/` 한 곳에만 보관합니다. 원래 파일, 기록 사본, `journal.json`이 그 폴더에 있습니다. 저널은 게시가 교체하는 대상을 기록하고, 대상마다 원래 상태와 준비한 결과를 기록합니다. 파일은 지문, 링크는 가리키는 경로, 폴더는 빈 폴더까지 모두 기록하며 캐시와 생성 파일만 제외합니다. 게이트웨이 참여자는 첫 서비스 변경 전에 트랜잭션의 체크포인트로 기록된 서비스 식별 정보와 관찰한 `was_running` 불리언을 저장합니다. 저널은 무엇이든 변경하기 전에 `prepare`, 파일·기록과 참여자의 `after_publish`가 모두 완료된 뒤 `done`, 파일·기록과 참여자의 `after_restore`가 모두 완료된 뒤에만 `restored`를 기록합니다. 따라서 파일이 돌아와도 서비스 복구가 실패하면 저널은 미완료로 남습니다. 참여자의 오류는 복원 뒤에도 자신의 종료 코드(2, 3, 4, 5)를 유지하며, 복원 단계가 자신의 코드로 실패하면 그 코드를 보고합니다(서비스 복구를 확인하지 못하면 5).
+게시는 교체한 자료를 `~/.ghost-alice/rollbacks/<txid>/`(원래 파일, 기록 사본, `journal.json`)에 보관하며, 대상이 다른 파일시스템 볼륨에 있을 때(`EXDEV` / `st_dev` 불일치)는 볼륨 간 롤백 이동이 원자적으로 유지되도록 대상 옆의 동일 볼륨 형제 디렉터리 `.ghost-alice-install-rollback`(POSIX `0700`)에 할당합니다. 저널은 게시가 교체하는 대상을 기록하고, 대상마다 원래 상태·롤백 위치·준비 결과를 기록합니다. 파일은 지문, 링크는 가리키는 경로, 폴더는 빈 폴더까지 모두 기록하며 캐시와 생성 파일만 제외합니다. 각 참여자(`gateway` 및 프로필별 `aside:<profile>`)는 첫 서비스 변경 전에 트랜잭션 체크포인트로 자신의 식별 정보와 관찰한 `was_running` 불리언을 저장합니다.
+
+저널의 시작 단계는 `prepare`입니다. 이전에 실행 중이던 각 Aside 기록기는 수명 파일에 `pending:<token>`이 있는 동안 PID, 수명 토큰, 원장 위치, 이관 세대를 `.ready`에 기록합니다. 조정자는 저널에 `committed`를 저장한 뒤 준비된 참여자의 `enable_writes()`를 호출합니다. 각 기록기는 한 번 확인할 때 수명 파일을 한 번만 읽어 대기에서 활성으로 바뀌는 순간을 중지로 오인하지 않습니다. 대기 중인 기록기가 없으면 게시가 바로 `done`으로 진행할 수 있습니다. 확정 단계 저장에 실패하면 조정자는 디스크의 단계를 다시 읽습니다. `prepare`를 확인해야만 원래 상태로 복원합니다. 확정 여부를 판별할 수 없으면 파일과 저널을 보존합니다. 링크 게시가 확정됐거나 확정 여부가 불명확하면 복사 방식으로 다시 게시하지 않습니다.
+
+복구 중 `install_transaction.recover`는 저널에 `recovery_state` 체크포인트를 저장하고 기록기 재개 전에 실제 실행 상태를 다시 확인합니다. 게시와 필요한 서비스 전환을 마치면 `done`을 기록하고, 파일·기록·이전 서비스를 모두 복원하면 `restored`를 기록합니다. 복구가 실패하면 저널을 미완료 상태로 남깁니다. 인스톨러는 참여자의 고유 오류 코드를 유지하며 복구 실패에 별도 코드가 있으면 그 코드를 보고합니다.
 
 `install_transaction.Journal.load`는 저널의 지원 스키마·작업 번호·대상 항목·기록 사본 이름·메타데이터 기록·링크 여부를 판정합니다. 이 reader는 인정한 저널을 반환하며, 실패하면 미지원 형식과 조회 불가·잘못된 구조를 구분하는 원인을 담은 오류를 발생시킵니다. 정리·보존·진단 담당자가 이 reader를 사용하며, 각 호출자는 자신이 처리할 단계와 판정 실패가 삭제·보존·보고에 미치는 결과를 결정합니다.
 
 `unfinished`는 실제 저널 디렉터리와 그 단계로 복구 대상을 별도로 고릅니다. 링크인 디렉터리 항목을 따라가지 않고, 링크인 복구 루트를 거부하며, 읽을 수 없거나 링크인 저널 파일은 reader가 복구를 거부하도록 목록에 포함합니다. 루트 부재나 열거 뒤 사라진 항목에는 복구할 작업이 없습니다. 실제 열거·메타데이터 조회 실패는 빈 목록으로 바꾸지 않고 오류로 전달합니다. 완료 정리는 사라진 후보를 열거 뒤 메타데이터 검사에서 부재를 확인한 경우에만 건너뛰며, 접근 오류는 실패로 유지합니다.
 
-교체할 대상이 없는 게시(이미 원본을 가리키는 링크)는 참여자를 호출하지 않습니다. `install_transaction`은 참여자 인터페이스만 압니다(`installer/participant.py`: `before_publish`, `after_publish`, `before_restore`, `after_restore`에 기록 루트, 호스트, 작업 번호, 교체하는 설치 위치와 저널 체크포인트를 전달합니다). 인터페이스는 표준 라이브러리만 가져옵니다. 인스톨러의 잠금 소유자가 `installer/gateway_participant.py`의 복구 참여자 생성 함수를 `install_transaction.recover`에 전달하고, 트랜잭션은 문맥·저장된 참여자 상태·원래 기록을 그 함수에 전달합니다. 게이트웨이 참여자는 게이트웨이 모듈을 가져오고 서비스 정보를 해석하는 유일한 인스톨러 모듈로 유지됩니다.
+교체할 대상이 없으면 참여자를 호출하지 않습니다. 표준 라이브러리만 사용하는 `installer/participant.py`는 동일한 `PublishContext`를 받는 네 가지 콜백을 정의합니다. 이 문맥에는 기록 루트, 호스트, 작업 번호, 교체할 경로와 체크포인트 작성기가 들어 있습니다. 쓰기 허가를 기다리는 기록기는 `stage`와 `enable_writes()`도 제공합니다. 설치 잠금을 보유한 `installer/lock.py`는 복구 조정자에게 `installer.participants.recovery_participants`를 전달합니다. 이 함수는 체크포인트와 해당 설치 기록에서 게이트웨이와 프로필별 Aside 참여자를 재구성합니다. Aside 프로필이 없거나 현재 등록 정보가 체크포인트와 다르면 서비스를 변경하기 전에 복구를 중단합니다. Aside는 서비스 메타데이터와 실행기 해시, OS가 승인한 로그인 루트를 `~/.ghost-alice/adapters/manifest.json` 스키마 v2에 저장합니다. 게이트웨이는 `installed_payload`의 `service` 섹션을 소유합니다.
 
-프로세스가 `done` 전에 중지되면 다음 잠금 명령이 설치 잠금을 보유한 상태에서 게이트웨이 생성 함수를 전달하여 복구를 호출합니다. 확정된 원장 이관은 [고정 명령·정책·원장 데이터](#고정-명령정책원장-데이터)의 재개 절차를 따릅니다. 확정 전 게시의 복구는 모든 대상을 먼저 확인합니다. 설치 위치에는 게시가 남긴 결과나 원래 파일이 있어야 하고, 이동한 원래 파일은 기록한 원래 상태와 일치해야 합니다. 일치하지 않으면 파일·서비스·기록·저널을 변경하지 않습니다. 재구성된 게이트웨이 참여자는 저장한 식별 정보를 원래 설치 기록과 적재된 서비스에 대조하고, 소유를 확인한 후보 서비스가 실행 중이면 중지하며, 트랜잭션이 파일과 기록을 복원하기 전에 부재를 확인합니다. 그다음 `was_running`이 참일 때만 이전 서비스를 시작하고 준비를 확인합니다. 처음부터 중지되어 있던 서비스는 중지 상태를 유지하며, 외부 작업이 그 서비스를 시작했다면 복구는 변경 전에 보류합니다. 새 저널에 게이트웨이 체크포인트가 없으면 게이트웨이 변경은 시작되지 않은 상태입니다. 참여자 복구 정보가 없는 이전 저널도 무관한 대상을 복원할 수 있지만, 대상이 등록된 게이트웨이에 영향을 주면 이전 실행 상태를 알 수 없으므로 검토가 필요합니다. 복구를 마치지 못하면 인스톨러는 명령을 종료 코드 1로 중지하고 인간 사용자가 검토할 저널 폴더를 알리며, 복구 진단은 구조화된 원인을 유지합니다. 다음 명시적 복구는 그 미완료 저널을 사용하며 재시도 반복문은 없습니다. 하위 `install_transaction.py recover --txid <id>` CLI에는 서비스 생성 함수가 없습니다. 이 CLI는 참여자 상태가 명시적으로 비어 있는 저널이나, 보관한 기록으로 서비스가 없음을 확인한 이전 저널만 복원하며, 유효하지 않거나 서비스를 포함한 복구 정보는 변경 전에 거부합니다.
+프로세스가 `done` 전에 중지되면 다음 잠금 명령이 설치 잠금을 보유한 상태에서 복합 복구 팩토리를 전달하여 복구를 호출합니다. 게시가 확정됐으면 복구 조정자는 게시된 바인딩을 확인하고 새 파일과 기록을 유지하면서 서비스를 재개합니다. 확정된 원장 이관은 [고정 명령·정책·원장 데이터](#고정-명령정책원장-데이터)의 9단계 장벽과 재개 절차를 따릅니다. 확정 전 게시의 복구는 모든 대상을 먼저 확인합니다. 설치 위치에는 게시가 남긴 결과나 원래 파일이 있어야 하고, 이동한 원래 파일은 기록한 원래 상태와 일치해야 합니다. 일치하지 않으면 파일·서비스·기록·저널을 변경하지 않습니다. 재구성된 각 참여자는 저장한 식별 정보를 권한 있는 기록과 실행 중 프로세스 상태에 대조하고, 소유를 확인한 후보 서비스가 실행 중이면 중지하며, 트랜잭션이 파일과 기록을 복원하기 전에 부재를 확인하고 각 완료 단계마다 `recovery_state` 체크포인트를 영속화합니다. 그다음 `was_running`이 참일 때만 이전 서비스를 시작하고 준비를 확인합니다. 처음부터 중지되어 있던 서비스는 중지 상태를 유지하며, 외부 작업이 그 서비스를 시작했다면 복구는 변경 전에 보류합니다. 새 저널에 참여자 체크포인트가 없으면 서비스 변경은 시작되지 않은 상태입니다. 참여자 복구 정보가 없는 이전 저널도 무관한 대상을 복원할 수 있지만, 대상이 등록된 서비스에 영향을 주면 이전 실행 상태를 알 수 없으므로 검토가 필요합니다. 복구를 마치지 못하면 인스톨러는 명령을 종료 코드 1로 중지하고 인간 사용자가 검토할 저널 폴더를 알리며, 복구 진단은 구조화된 원인을 유지합니다. 다음 명시적 복구는 그 미완료 저널을 사용하며 재시도 반복문은 없습니다. 하위 `install_transaction.py recover --txid <id>` CLI에는 서비스 생성 함수가 없습니다. 이 CLI는 참여자 상태가 명시적으로 비어 있는 저널이나, 보관한 기록으로 서비스가 없음을 확인한 이전 저널만 복원하며, 유효하지 않거나 서비스를 포함한 복구 정보는 변경 전에 거부합니다.
 
 merge-companion 스냅숏 이후 복사 게시가 완료됐지만 그다음 설치 단계가 실패했다면, 다음 수집은 해당 게시가 기록한 기준값과 파일을 비교합니다. 수집기는 선택한 호스트·대상·설치 위치에 해당하며 상대 파일 경로와 해시가 유효한 더 최근 복사 기록만 채택합니다. 해당 기준값과의 차이는 외부 변경으로 보존합니다. 현재 디스크 내용을 새 기준값으로 인증하거나 전체 설치를 완료로 표시하지 않습니다.
 
@@ -254,16 +275,16 @@ flowchart TD
   LINKS -->|같은 게시 저널에 검증한 A 기준 전달| DONE
   FOLLOW -->|사용자가 이동 요청| STOP["사용자: 기록자 중지; 담당자: 호스트·CLI·서비스 상태 관찰"]
   STOP -->|실행 중이면 대기; 미확인은 조회 불가 안내; 설치 잠금 없음| FOLLOW
-  STOP -->|호스트·CLI 기록자 정지: 잠금 안에서 재확인| GATEWAY["게이트웨이 담당자: /health의 시작 시 원장 경로와 native PID 확인; 등록된 참여자: 해당 서비스 중지"]
-  GATEWAY -->|게이트웨이 담당자가 부재·무관 확인; 필요하면 참여자가 정지 확인| SNAPSHOT["원장 담당자: A와 기존 B 복사"]
-  GATEWAY -->|실제 결합 미확인: 잠금 해제 후 대기| FOLLOW
-  SNAPSHOT -->|검증된 A·B 기준 반환; migrate_ledger가 기록된 B 상태 비교; publish가 교체 식별 정보 확인| DATA["저널: B·모든 결합·A 사용 종료 게시"]
-  DATA -->|저널이 committed와 현재 서비스 식별 정보 기록| READY["설치 결합: 이후 작업이 B 사용"]
-  READY -->|참여자가 확정 뒤 서비스 작업 수행| RESUME["참여자: 게이트웨이 재개 또는 실행 중 서비스 준비 확인"]
-  RESUME -->|준비 확인 성공| DONE["저널: done 기록"]
-  RESUME -->|프로세스 종료 또는 준비 확인 실패| PENDING["저널: committed 유지; B와 새 기록 보존"]
+  STOP -->|호스트·CLI 기록자 정지: 잠금 획득, ledger-migration-barrier.json 게시 후 재확인| GATEWAY["복합 참여자(게이트웨이 /health PID + Aside 기록기): 서비스 중지 및 외부 기록자 부재 확인"]
+  GATEWAY -->|장벽이 A·B 쓰기를 차단한 상태에서 부재 확인| SNAPSHOT["원장 담당자: A와 기존 B 스냅샷"]
+  GATEWAY -->|실제 결합 또는 구형 기록자 미확인: 장벽 해제·잠금 해제 후 대기| FOLLOW
+  SNAPSHOT -->|검증된 A·B 기준; 버전별 페이로드 비교; publish가 교체 식별 정보 확인| DATA["저널: B·4호스트 결합·A 영구 은퇴 게시"]
+  DATA -->|저널이 committed와 참여자별 전환 맵 기록; 확정 후 A 롤백 금지| READY["설치 결합: 이후 작업이 B 사용"]
+  READY -->|장벽 유지 중 재개 대상 참여자를 B 기준 started -> ready 전환| RESUME["ledger-migration-barrier.json 해제 및 B 쓰기 허용 -> write_enabled"]
+  RESUME -->|준비 확인과 장벽 해제 성공| DONE["저널: done 기록"]
+  RESUME -->|프로세스 종료 또는 준비 확인 실패| PENDING["저널: committed 유지; B 보존; resume_incomplete 보고"]
   PENDING -->|다음 잠금 명령이 재개 요청| RESUME
-  DONE -->|cleanup_completed가 호출자가 전달한 원본 정리 정책 적용| REMOVE["installer.transaction.cleanup_record_source: 기준과 관찰한 호스트·게이트웨이 사용 확인 후 A 삭제"]
+  DONE -->|cleanup_completed가 7조건 원본 정리 정책 적용| REMOVE["installer.transaction.cleanup_record_source: 7가지 안전 조건 검증 후 A 삭제"]
   REMOVE -->|A 삭제; 인스톨러가 경로 안내; 호스트 이벤트를 만들지 않음| RESULT["기록 이동 완료; 유지한 설치 보관 자료는 별도 표시"]
   REMOVE -->|파일 변경·추가, 실제 사용 또는 삭제 실패| RETAIN["경로 안내; 저널·남은 A·B·새 기록 보존"]
   RETAIN -->|다음 설치가 기준 지문과 같은 남은 파일만 재시도| REMOVE
@@ -274,7 +295,11 @@ flowchart TD
   READY -->|나중에 호스트가 A를 지정한 옛 요청 전달| REJECT["원장 담당자: 재지정·재생성 없이 A 요청 거부"]
 ```
 
-이관 준비 파일·원래 A 경로·검증된 전체 파일 기준 지문은 기존 게시 저널에 속하며 정리를 위한 데이터베이스나 레지스트리를 추가하지 않습니다. 저널은 기록자 재개 전에 `committed`와 현재 서비스 식별 정보를 함께 기록합니다. 복구 담당자는 게시된 설정과 서비스 소유권을 확인하고 B와 현재 설치 기록을 유지하며, 이전에 실행 중이던 서비스가 없으면 시작하고 이미 실행 중이면 준비만 확인합니다. 준비 확인 실패는 저널을 `committed`로 남기고 재개 성공만 `done`으로 기록합니다. `done` 뒤 호출자는 기록 원본 정리 정책을 `install_transaction.cleanup_completed`에 명시적으로 전달하며, `installer.transaction.cleanup_record_source`가 A 검증과 삭제를 소유합니다. 이 담당자는 A의 사용 종료, 관찰한 호스트·게이트웨이 사용, 검증된 A 기준과 남은 파일의 일치를 확인합니다. 파일 추가·변경, 실제 사용이나 조회 불가는 삭제를 막고 남은 경로와 원인을 표시합니다. B의 DB 파일 존재, 앞선 B 보존 검증, 현재 A와 기준의 대조는 서로 다른 확인이며 이 정리는 현재 B 내용을 다시 검증하지 않습니다. 일부 삭제 뒤 실패해도 B와 새 기록, A 잔여 및 재시도용 정리 근거를 유지합니다. `restored` 저널은 A를 삭제하지 않습니다. 마지막 호스트의 전체 제거도 완료된 이동에 같은 정책을 사용하고 실제 삭제 또는 남은 경로를 표시합니다. 이전 인스톨러가 정리 저널 없이 사용 종료한 A를 남겼다면 `record_move`는 `ledger.verify_moved_source(A,B)`에 원본 보존을 확인하고 검증한 A 상태에 결합된 삭제 기준을 반환하도록 요청합니다. 기존 자료 소유자가 현재 상태의 허용 갱신 의미를 정의하며 원장 담당자는 원본 행 보존 검사를 유지합니다. 링크 처리는 이후 A의 변경을 새 기준으로 채택하지 않고 검증된 기준을 같은 저널 경로로 전달합니다. 인정한 정리 저널이 지정한 원본이 남아 있으면 언인스톨러는 그 저널과 호스트 범위를 활성 `rollbacks` 위치에 유지합니다. `cleanup_completed`가 반환한 뒤에도 원본이 남으면 언인스톨러는 원본과 개별 저널 경로를 표시합니다. 정리 중 예외가 발생하면 원인과 관찰에서 확보한 원본·목적지 경로를 표시하고 보고서에 보존한 복구 자료 루트를 적습니다. 공용 reader가 무관한 저널을 거부했다는 이유로 미완료 정리 근거를 정리 경로 밖에 보관하지 않습니다. 확정 뒤 정리 실패는 B를 되돌리지 않습니다.
+`installer.transaction.migrate_ledger`는 네 호스트와 게이트웨이, 프로필별 Aside 기록기의 원장 이관을 조정합니다. 아홉 단계는 `install.lock` 안에서 미완료 작업 복구, A·B 세대 장벽 게시, 협력 기록자 쓰기 차단, 참여자 중지와 다른 기록자 확인, 스냅숏 생성과 B·검증한 바인딩·A 은퇴 게시, 저널 커밋, B에서 준비 확인, 일치하는 장벽 해제와 쓰기 허용, A 삭제 판정 순서입니다. 영속 저널이 확정 기준입니다. 저널에 `committed`를 기록한 뒤에는 장벽이 오래된 상태이거나 재시작에 실패해도 B를 유지합니다. 복구 시 참여자 세대와 소유권을 확인하고 재개합니다. 재개 실패 시 `resume_incomplete`를 보고합니다. 재개에 성공해야 `done`을 기록합니다.
+
+`cleanup_completed`는 삭제를 `installer.transaction.cleanup_record_source`에 위임합니다. 이 절차는 매 시도마다 일곱 조건을 검사합니다. A가 은퇴 상태여야 합니다. B의 SQLite 무결성과 바인딩·이력을 검증해야 합니다. 설치 호스트와 확인 가능한 프로젝트에 A 참조가 없어야 합니다. 관련 기록자의 상태를 확인해야 합니다. 등록된 게이트웨이와 실행 중인 게이트웨이, 검증한 Aside 기록기에 A 연결이 없어야 합니다. A는 보호한 기준 지문과 일치해야 합니다. 두 루트는 겹치지 않고 기존 신원을 유지해야 합니다. 프로젝트 확인 범위는 설치 기록과 설정, 관측한 기록기에 한정됩니다. 기기 전체의 프로젝트 등록부는 없습니다.
+
+Core의 `verify_moved_source`는 입력·응답·연결·출처와 동반 파일을 포함한 저널 스냅숏을 B와 대조하면서 B에서 허용되는 후속 기록을 보존합니다. 설치기는 A 삭제 전에 삭제 세대를 기록하고 신원과 내용을 다시 대조합니다. 일부만 삭제했다면 그 세대에서 변경 없이 남은 부분만 재시도합니다. 이 증거가 없는 과거 저널은 온전한 원본 근거가 필요합니다. 전체 제거를 포함해 검사 실패 시 재시도용 잔여 파일과 저널을 보존합니다. 정리 과정에서는 B를 되돌리지 않습니다.
 
 원장 담당자는 SQLite 조회가 만든 sidecar와 실제 원본 자료 변경을 구분하면서 검증한 원본 상태에 삭제용 파일 기준을 결합합니다. A 내부를 가리키는 링크는 B의 같은 상대 위치로 연결하고 외부 링크는 같은 외부 목적지를 유지합니다. 새 스냅숏과 이전 이동의 정리는 같은 목적지 계산을 사용합니다. `source_reference`는 사용 종료된 A 내부의 파일 원문을 조회할 때 명시적으로 선택한 고정 B와 설치 설정의 사용 종료 경로를 이용하며 인증된 원래 경로와 지문을 바꾸지 않습니다. 관련 없는 외부 참조나 미등록 경로는 다른 위치로 연결하지 않습니다.
 
@@ -314,9 +339,9 @@ Core는 프롬프트 제출 이벤트에 `on_prompt_submit`을 사용합니다. 
 
 게이트웨이 등록·갱신·분리는 `_shared/context_gateway_*`의 여섯 모듈이 담당합니다. `model`은 요청·관측값·계획·결과와 실행 인터페이스의 자료형을 정의하며 AI 모델을 호출하지 않습니다. `inventory`는 전달받은 플랫폼 어댑터로 서비스 파일을 조회합니다. `plan`은 서비스 파일을 설치 기록의 `service` 섹션과 비교하여 I/O 없이 순서가 정해진 계획을 작성합니다. `transaction`은 계획을 실행하고, commit 단계에서 기록의 `service` 섹션을 작성하며, 역순 복구를 담당합니다. `platform`은 개별 파일·기록·네이티브 서비스 작업을 수행합니다. `install`은 `gateway` 명령 뒤에서 이 모듈들을 연결합니다. `bash install.sh gateway --codex-dir <dir> --ledger-root <dir> --state-dir <dir> --launch-agent <plist>`는 서비스를 등록하거나 갱신하고, `bash install.sh gateway detach --apply`는 등록을 해제하며, `--dry-run`은 검증한 계획을 출력하고 적용 없이 종료합니다.
 
-게이트웨이 등록 명령은 설치 기록에서 최근 게시한 런타임 대상을 조회합니다. launch agent, `state.json`, Codex `config.toml`의 provider 블록과 `state.json` 옆의 사용자 전용 실행기 `Ghost-ALICE Context Gateway`를 작성합니다. 서비스 기록은 앞의 세 파일을 직접 확인하고, 검증된 상태 파일의 `launcher_digest`로 실행기를 확인합니다. launch agent가 지정한 실행기는 `exec`로 선택한 Python을 실행하고 기존 인자를 그대로 전달합니다. 서비스는 게시된 런타임 `_shared`와 동반 스크립트를 실행하므로 Core를 먼저 설치해 주세요. 상태 디렉터리는 심볼릭 링크를 따라간 실제 경로도 런타임 밖에 있어야 합니다.
+게이트웨이 등록 명령은 설치 기록에서 최근 게시한 런타임 대상을 조회하고 현재 실행 중인 Python이 3.14 이상이며 `compression.zstd`가 동작하는지 검사합니다. `runtime_resolver.stable_launch_path`로 `sys.executable`의 실행 경로를 정합니다. 게시를 위해 실행 중인 관리 서비스를 중지하거나 실행기 이관에서 인터프리터를 교체하기 전에 `resolve_python_runtime(consumer='gateway')`로 해당 인터프리터의 자격을 확인합니다. 시스템 경로로 대체하지 않습니다. 자동 이관 시 `state.json`이 심볼릭 링크면 등록 명령을 유지합니다. `service_exec_spec.build_gateway_argv`의 `v2` 8인수(`-I -B -X utf8`) 명세를 쓰는 launch agent, `state.json`, Codex `config.toml`의 provider 블록, 그리고 `state.json` 옆의 사용자 전용 `0700` 실행기 `Ghost-ALICE Context Gateway`(`_shared/macos_launcher.py`, `D-7`)를 작성합니다. `_shared/service_exec_spec.py`는 생성기(`context_gateway_plan.py`), 등록 검증기(`validate_launcher`), 실관측기(`gateway_participant.loaded_service`), 이관 계획기(`launcher_plan`)가 공통 소비하는 단일 버전 실행 명세를 정의하며, 게이트웨이는 `v1` 5인수(`-B`)와 `v2` 8인수(`-I -B -X utf8`)만 허용하고 Aside의 6인수(`-I -B`) 작업은 엄격히 거부합니다. 서비스 기록은 앞의 세 파일을 직접 확인하고, 검증된 상태 파일의 `launcher_digest`로 실행기를 확인합니다. launch agent가 지정한 실행기는 `exec`로 검증된 Python을 실행하고 기존 인자를 그대로 전달합니다. 서비스는 게시된 런타임 `_shared`와 동반 스크립트를 실행하므로 Core를 먼저 설치해 주세요. 상태 디렉터리는 심볼릭 링크를 따라간 실제 경로도 런타임 밖에 있어야 합니다.
 
-`service` 섹션이 없으면 등록 명령은 기존 launch agent, 상태 디렉터리 항목 또는 provider 블록이 있을 때 중단합니다. 갱신 시 포트와 `scope` 값을 유지하고 Python을 직접 실행하던 등록에 실행기를 추가합니다. 파일이 충돌하거나 관리 대상 내용이 바뀌면 서비스를 변경하기 전에 종료합니다(종료 코드 2). 인스톨러는 복구를 위해 다른 서비스 파일과 함께 실행기를 저널에 기록합니다.
+`service` 섹션이 없으면 등록 명령은 기존 launch agent, 상태 디렉터리 항목 또는 provider 블록이 있을 때 중단합니다. 갱신 시 포트와 `scope` 값을 유지하고 구형 `v1` 직접 Python 또는 이전 실행기 등록을 `v2`로 업그레이드합니다. `launcher_digest`는 파일 소유권 증거이지 실행 명세 버전 증거가 아니므로, `launcher_plan()`은 `launcher_digest` 존재와 `parsed.version == "v2"`를 함께 검사한 뒤 업그레이드 필요 여부를 판정하며, 기존 실행기의 `args[0]`을 `python_launcher()`에 다시 넘겨 자기 `exec` 무한 루프에 빠지지 않도록 검증된 `PythonRuntimeBinding`에서 인터프리터를 획득합니다. 파일이 충돌하거나 관리 대상 내용이 바뀌면 서비스를 변경하기 전에 종료합니다(종료 코드 2). 인스톨러는 복구를 위해 다른 서비스 파일과 함께 실행기를 저널에 기록합니다.
 
 macOS에서 Core 설치나 업데이트가 런타임 게시를 마치면 해당 런타임에 등록된 게이트웨이에 같은 전환 절차를 자동 적용합니다. 등록된 게이트웨이가 없거나 다른 런타임을 사용하면 건너뜁니다. `state.json`이 심볼릭 링크이면 인스톨러는 대상 내용이 기록된 지문과 일치하는지 확인하고 실행 명령을 유지합니다. 서비스가 여전히 Python을 직접 실행하면 경고를 표시합니다. `gateway launcher` 명령은 기록된 launch agent와 리스너 상태를 확인하고 Python을 직접 실행하는 작업의 갱신 내용을 미리 보여 줍니다. `--apply`를 붙이면 실행기, 리스너 상태와 launch agent를 저널에 기록하고 서비스 기록을 갱신합니다. 기존 Python 경로를 유지하고 이미 적재된 서비스만 재시작합니다. Codex 설정과 그 지문은 변경하지 않습니다. 실행기 등록을 확인한 뒤 같은 명령을 다시 실행하면 기존 실행 상태가 유지됩니다.
 
@@ -354,11 +379,15 @@ flowchart LR
 
 | 플랫폼 | 설치 항목 |
 | --- | --- |
-| Claude Code | `${CLAUDE_CONFIG_DIR:-~/.claude}/skills/`, `${CLAUDE_CONFIG_DIR:-~/.claude}/CLAUDE.md`, `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`, Claude 명령 래퍼 |
-| Codex | `~/.agents/skills/`, `~/.codex/AGENTS.md`, `~/.codex/ghost-alice-governance.md`, `~/.codex/hooks.json`, `~/.codex/config.toml` |
-| 공용 상태 | `~/.ghost-alice/installed-payload-v2.json` 또는 `~/.ghost-alice/installed-payload-v3.json`, `~/.ghost-alice/rollbacks/`, `~/.ghost-alice/install-state/`, `~/.ghost-alice/git-hooks/`, `~/.ghost-alice/pending-merges/`, `~/.ghost-alice/uninstall-reports/`, `~/.ghost-alice/install/` |
+| Claude Code | `${CLAUDE_CONFIG_DIR:-~/.claude}/skills/`, `${CLAUDE_CONFIG_DIR:-~/.claude}/CLAUDE.md`, `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`(구조화 v2 페이로드 기반 직접 Python `-I -B -X utf8` 훅), Claude 명령 래퍼 |
+| Codex | `~/.agents/skills/`, `~/.codex/AGENTS.md`, `~/.codex/ghost-alice-governance.md`, `~/.codex/hooks.json`(구조화 v2 페이로드 기반 직접 Python `-I -B -X utf8` 훅), `~/.codex/config.toml` |
+| Antigravity | `~/.gemini/config/plugins/ghost-alice/`(`plugin.json`, 직접 Python `-I -B -X utf8` 루트 `hooks.json`, `trigger: always_on`이 설정된 `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`), 기존 `~/.gemini/config/` 호환 파일 및 선택적 옵션 2 프로젝트 어댑터(`.agents/hooks.json`, `.agents/ghost-alice/`); `~/.gemini/config/config.json`은 엄격히 읽기 전용 |
+| Aside | `~/.aside/u/<N>/AGENTS.md` 관리 블록, `~/.aside/u/<N>/skills/ghost-alice/`, OS 승인 로그인 항목(`~/Library/LaunchAgents/org.ghost-alice.aside.<N>.plist` + `Ghost-ALICE Aside N`, `$XDG_CONFIG_HOME/autostart/ghost-alice-aside-<N>.desktop`, 가시 콘솔 창을 유지하는 `SHGetKnownFolderPath(FOLDERID_Startup)/Ghost-ALICE Aside <N>.cmd`) 및 선택적 옵션 2 프로젝트 어댑터; `state.db`/`-wal`/`-shm`은 읽기 전용 |
+| 공용 상태 | `~/.ghost-alice/installed-payload-v2.json` 또는 `~/.ghost-alice/installed-payload-v3.json`, `~/.ghost-alice/adapters/`(`launchers`·`login_roots`를 담은 `manifest.json` v2), `~/.ghost-alice/ledger-migration-barrier.json`(이관 중), `~/.ghost-alice/rollbacks/`(교차 볼륨 `.ghost-alice-install-rollback` 포함), `~/.ghost-alice/install-state/`, `~/.ghost-alice/git-hooks/`, `~/.ghost-alice/pending-merges/`, `~/.ghost-alice/uninstall-reports/`, `~/.ghost-alice/install/` |
 
-Claude Code는 네이티브 스킬 호출과 훅 권한을 제공할 수 있지만, 이 수단은 저장소 밖의 세션에 전역 지침을 전달하는 경로를 대신하지 않습니다. 그래서 인스톨러는 `platforms/claude/CLAUDE.md`의 관리 블록을 Claude 설정 디렉터리에 병합합니다. Codex는 같은 스킬 호출 수단을 제공하지 않으므로, Codex의 별도 부트스트랩과 훅 설정이 필수 게이트를 `SKILL.md` 조회 기록과 훅 입력·출력으로 감사할 수 있게 합니다. 두 전역 규칙 파일은 관리 블록 밖의 글을 보존하며, Ghost-ALICE 표지가 없는 파일은 교체하지 않고 `.ghost-alice-proposed` 제안 파일을 따로 작성합니다.
+Claude Code는 네이티브 스킬 호출과 훅 권한을 제공할 수 있지만, 이 수단은 저장소 밖의 세션에 전역 지침을 전달하는 경로를 대신하지 않습니다. 그래서 인스톨러는 `platforms/claude/CLAUDE.md`의 관리 블록을 Claude 설정 디렉터리에 병합합니다. Codex는 같은 스킬 호출 수단을 제공하지 않으므로, Codex의 별도 부트스트랩과 훅 설정이 필수 게이트를 `SKILL.md` 조회 기록과 훅 입력·출력으로 감사할 수 있게 합니다. Antigravity는 `platforms/antigravity/plugin.py`와 `adapter_plan.py`를 통해 전역 1A 플러그인을 배포하며, 순수 Python 6단계 검증기(`files_present`, `structure_valid`, `config_registered`, `user_enabled`, `surface_loaded`, `hook_executed`)가 `~/.gemini/config/config.json`을 수정하지 않고 검증합니다. Aside는 프로필별 관리 `AGENTS.md` 블록, 스킬, OS 승인 로그인 항목(`FS-2`), `AsideWatcherParticipant` 수명주기 관리를 받습니다. 모든 관리 규칙 파일은 관리 블록 밖의 글을 보존하며, Ghost-ALICE 표지가 없는 Claude·Codex 대상은 교체하지 않고 `.ghost-alice-proposed` 제안 파일을 따로 작성합니다.
+
+`_shared/install_hooks.py`의 훅 소유권 검사는 `_shared/hook_definitions.py`의 3형식 파서를 사용해 명령을 3단계(`verified_owned`, `recognized_legacy`, `candidate`, 그리고 `unowned`)로 분류하므로 마커 부분일치만으로 교체·삭제·Codex 신뢰 부여를 허용하지 않고 `iterm2/cc-status` 같은 비소유 훅을 그대로 보존합니다. 진단 모듈(`install_doctor.py`와 `installer/diagnostics.py`)은 네 호스트 모두에 대해 다섯 가지 독립 검증 상태(`installed`, `configured`, `runtime_started`, `host_adopted`, `recording_verified`)를 대칭 보고합니다.
 
 Codex는 운영체제 형식의 `hooks.json` 경로와 이벤트, 그룹 번호, 핸들러 번호로 훅을 식별합니다. 인스톨러는 이전 경로 키를 옮기고 훅의 비활성화 설정을 유지합니다. 관리 대상 명령을 교체할 때는 저장된 해시가 이전 명령과 일치하는 경우에만 해시를 갱신합니다. 실행 중인 호스트가 이전 등록을 유지할 수 있으므로, 호스트별 재로드 절차를 실행한 뒤 실제 네이티브 콜백으로 적용을 확인합니다. [훅 신뢰와 재로드](../getting-started/troubleshooting.md#네이티브-훅-신뢰와-재로드)를 참고해 주세요. [세션 게이트 참고 사항](../policies/session-gate-matrix.md#참고)은 설치된 바이트와 네이티브 실행을 서로 다른 주장으로 나열합니다.
 
@@ -389,23 +418,27 @@ Codex 훅 편집 코드 `_shared/install_hooks.py`는 공용 문법 패키지 `c
 
 | 변경 유형 | 시작 위치 | 검증 수단 |
 | --- | --- | --- |
-| Python 런타임 감지, PowerShell 7.6 확인, PowerShell 매개변수 이름 또는 로케일 설정 | `install.sh`, `install.ps1`, `install.cmd` | `scripts/tests/test_thin_shells.py`, `scripts/tests/test_install_runtime_detection.py`, 호환성 매트릭스 그룹 |
-| 인스톨러 옵션, 명령 표, 명령 분기 또는 설치 순서 | `_shared/installer/cli.py`, `_shared/installer/auto.py` | `_shared/test_installer_cli.py`, `_shared/test_installer_auto.py`, `_shared/test_installer_checkout.py`, `_shared/test_*_shell.py` 종단 간 테스트 |
+| Python·Node 런타임 해석, 별칭 분류 또는 소비자 능력 분리 | `_shared/runtime_resolver.py`, `_shared/runtime_config.py`, `install.sh`, `install.ps1`, `install.cmd` | `_shared/test_runtime_resolver.py`, `_shared/test_runtime_config.py`, `scripts/tests/test_thin_shells.py`, `scripts/tests/test_install_runtime_detection.py`, 호환성 매트릭스 그룹 |
+| 정규식 0개 바인딩 검증, `-I` 격리 초기화 또는 호스트별 세션 신원 | `_shared/binding_validation.py`, `_shared/session_identity.py`, `_shared/strict_session_log.py` | `_shared/test_binding_validation.py`, `_shared/test_strict_session_log.py` |
+| 인스톨러 옵션, 4호스트 동등 CLI, 옵션 2 `project` CLI, 2단계 프로세스 관측 또는 9단계 `record_move` | `_shared/installer/cli.py`, `_shared/installer/locations.py`, `_shared/installer/hosts.py`, `_shared/installer/transaction.py`, `_shared/installer/record_move.py`, `_shared/ledger_access.py` | `_shared/test_4host_cli_hosts_and_move.py`, `_shared/test_migration_barrier_and_recovery.py`, `_shared/test_installer_cli.py`, `_shared/test_installer_hosts_preservation_diagnostics.py`, `_shared/test_record_move.py` |
+| 사용자·프로젝트 어댑터 6모듈 SRP, Aside 참여자, OS 로그인 루트 또는 Antigravity 1A 플러그인 | `_shared/installer/adapter_{model,inventory,plan,platform,transaction,install}.py`, `_shared/installer/aside_login.py`, `_shared/installer/aside_participant.py`, `_shared/installer/participants.py`, `platforms/antigravity/plugin.py`, `platforms/antigravity/intent.py`, `platforms/aside/sync.py` | `_shared/test_aside_srp_and_participant.py`, `_shared/test_aside_login.py`, `scripts/tests/test_antigravity_plugin_and_intent.py`, `scripts/tests/test_global_adapters.py`, `scripts/tests/test_project_adapters.py` |
+| 게이트웨이 버전 실행 명세 또는 macOS 실행기 이관 | `_shared/service_exec_spec.py`, `_shared/context_gateway_plan.py`, `_shared/context_gateway_install.py`, `_shared/installer/gateway_participant.py` | `_shared/test_gateway_exec_spec.py`, `_shared/test_context_gateway_install.py`, `_shared/test_gateway_participant.py` |
 | 인스톨러 문구 또는 설치 보고서 | `_shared/installer/report.py` | `_shared/test_installer_report.py`, `scripts/tests/test_installer_default_auto.py` |
-| 훅 항목 또는 훅 상태 문구 | `_shared/install_hooks.py` | `_shared.test_install_hooks`, `scripts/check_skill_gate_contract.py` |
-| 훅 ID 또는 호스트 이벤트 이름 | `_shared/hook_definitions.py` | `_shared.test_hook_definitions` |
-| 설치 기록, 지문, 게시 저널 또는 복원 | `_shared/installed_payload.py`, `_shared/content_digest.py`, `_shared/install_transaction.py`, `_shared/installer/transaction.py`, `_shared/installer/lock.py` | `_shared/test_installed_payload.py`, `_shared/test_content_digest.py`, `_shared/test_install_transaction_publish.py`, `_shared/test_install_record_shell.py` |
+| 직접 Python 훅 항목, 3단계 소유권 또는 5대 상태 doctor | `_shared/install_hooks.py`, `_shared/install_doctor.py`, `_shared/hook_profile_gate.py` | `_shared/test_direct_python_hooks.py`, `_shared/test_install_hooks.py`, `_shared/test_install_doctor.py`, `scripts/check_skill_gate_contract.py` |
+| 훅 ID, 3형식 파서, 구조화 v2 페이로드 또는 AST 계층·정규식 0개 가드 | `_shared/hook_definitions.py`, `_shared/test_hook_definitions.py` | `_shared/test_hook_definitions.py`, `_shared/test_hook_definitions_v2.py` |
+| 설치 기록, 지문, 교차 볼륨 롤백 또는 복합 복구 | `_shared/installed_payload.py`, `_shared/content_digest.py`, `_shared/install_transaction.py`, `_shared/installer/transaction.py`, `_shared/installer/lock.py`, `_shared/installer/participants.py` | `_shared/test_installed_payload.py`, `_shared/test_content_digest.py`, `_shared/test_install_transaction_publish.py`, `_shared/test_migration_barrier_and_recovery.py`, `_shared/test_install_record_shell.py` |
 | install-state 또는 제거 동작 | `_shared/install_state_writer.py`, `_shared/uninstall_cleanup.py`, `_shared/installer/lifecycle.py`, `_shared/installer/transaction.py` | `_shared/test_installer_lifecycle.py`, `_shared/test_installer_transaction.py`, install-state 스키마 테스트와 제거 테스트 |
-| 공개 문서 또는 공개 명령 | `README.md`, `docs/`, `index.html` | `scripts/validate_public_surfaces.py`와 `public-surface-contract` 그룹 테스트 |
+| 공개 문서 또는 공개 명령 | `README.md`, `docs/`, `index.html` | `scripts/validate_public_surfaces.py`, `scripts/check_prose_wrapping.py`와 `public-surface-contract` 그룹 테스트 |
 | 플랫폼 호환성 규칙 | `docs/policies/installer-platform-compatibility-matrix.md` | `scripts/run_installer_compat_tests.py --list`와 정책이 지정한 개별 그룹 |
 
 기여자는 구성 요소를 변경할 때 연결된 계약을 확인하고, 호환성 매트릭스가 지정한 담당 테스트에서 그 계약의 회귀 검사를 찾습니다.
 
 ## 추론하지 않을 것
 
-- 훅 파일의 존재만으로 현재 입력·출력 계약과 일치한다고 판단하지 않습니다.
-- 복사된 스킬 디렉터리만으로 플랫폼이 해당 스킬을 호출하거나 감사할 수 있다고 판단하지 않습니다.
-- 설치 점검의 통과만으로 상태 조회·진단·업데이트·병합 대기·제거 절차의 일관성을 판단하지 않습니다.
+- 다섯 가지 진단 상태(`installed`, `configured`, `runtime_started`, `host_adopted`, `recording_verified`)는 각각 적극적 증거가 필요하며 어느 상태도 다음 상태를 보장하지 않습니다.
+- 훅 파일의 존재만으로 현재 입력·출력 계약과 일치하거나 호스트가 채택했다고 판단하지 않습니다.
+- 복사된 스킬 디렉터리나 유효한 Antigravity 1A 플러그인 디렉터리만으로 호스트가 `config.json`에서 활성화·로드·호출했다고 판단하지 않습니다.
+- 설치 점검의 통과만으로 상태 조회·진단·업데이트·병합 대기·원장 이관·제거 절차의 일관성을 판단하지 않습니다.
 - 사용자용 설치 명령은 진입점을 안내하며 내부 구조 설명을 대신하지 않습니다.
 
 ## 전체 이해

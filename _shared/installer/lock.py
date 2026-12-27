@@ -11,7 +11,7 @@ import os
 
 import install_lock
 import install_transaction
-from installer import gateway_participant, locations, report
+from installer import locations, participants, report
 from installer.runner import InstallerExit
 
 def stale_seconds() -> int:
@@ -48,15 +48,15 @@ def acquire(command: str, platform: str, lock_path: Path | None = None, *, inher
 
 
 def restore_unfinished_publishes(root: Path | None = None) -> None:
-    """Restore unfinished publishes under the lock, newest first, using the gateway recovery factory.
-    If recovery or staged-file cleanup raises an error, print the transaction's diagnostic
-    and stop the command with exit 1; acquire() releases the lock before propagating that exit.
+    """Restore unfinished publishes under the lock, newest first, using the composite recovery factory
+    (gateway + Aside watchers). If recovery or staged-file cleanup raises an error, print the transaction's
+    diagnostic and stop the command with exit 1; acquire() releases the lock before propagating that exit.
     """
     root = locations.record_root() if root is None else Path(root)
     try:
         for txid in install_transaction.unfinished(root):
             for line in install_transaction.recover(root, txid,
-                    participant_factory=gateway_participant.recovery_participants):
+                    participant_factory=participants.recovery_participants):
                 print(line)
     except install_transaction.InstallTransactionError as exc:
         report.error(install_transaction.failure_message(exc))

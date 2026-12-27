@@ -30,7 +30,7 @@ class PublishedOwnershipTests(PublishCase):
         dest = self.codex / 'alpha'
         install_transaction.publish(self.request('codex', self.target('alpha', dest, 'copy')))
         recorded = self.record()
-        recorded['targets'][str(dest)]['used_by'] = ['claude']
+        recorded['targets'][dest.as_posix()]['used_by'] = ['claude']
         installed_payload.path(self.ghost).write_text(json.dumps(recorded))
         pending = self.ghost / 'pending-merges/codex'
         baseline, manifest = pending / 'snapshot.json', pending / 'manifest.json'
@@ -70,7 +70,7 @@ class PublishedOwnershipTests(PublishCase):
             ('not-codex', 1), (None, 1), (['codex', None], 1), (['codex', 'future-host'], 0),
         )):
             with self.subTest(hosts=hosts):
-                recorded['targets'][str(dest)]['used_by'] = hosts
+                recorded['targets'][dest.as_posix()]['used_by'] = hosts
                 installed_payload.path(self.ghost).write_text(json.dumps(recorded))
                 pending = self.ghost / f'pending-{index}'
                 manifest = pending / 'manifest.json'
@@ -115,7 +115,7 @@ class PublishedOwnershipTests(PublishCase):
         for invalid_baseline in ({'installed_at': captured_at}, {'baseline': 'migrated'},
                                  {'files': {'new.md': 'not-a-digest'}}):
             with self.subTest(rejected_baseline=invalid_baseline):
-                rejected = {**recorded, str(dest): {**recorded[str(dest)], **invalid_baseline}}
+                rejected = {**recorded, dest.as_posix(): {**recorded[dest.as_posix()], **invalid_baseline}}
                 changes = diff_collector.collect_external_changes(baseline, list(self.codex.rglob('*.md')), self.codex,
                                                                   published_targets=rejected)
                 self.assertIn((str(dest / 'new.md'), 'added'), {(row['path'], row['change_kind']) for row in changes})
@@ -188,7 +188,9 @@ class UnreadableRecoveryTests(unittest.TestCase):
             path = Path(temporary) / 'settings.json'
             path.write_text('{broken')
             output = io.StringIO()
-            with mock.patch.dict(os.environ, installer_env(temporary), clear=True), contextlib.redirect_stdout(output):
+            with mock.patch.dict(os.environ, installer_env(temporary), clear=True), \
+                    mock.patch.object(installer_report, "_state", installer_report.state()), \
+                    contextlib.redirect_stdout(output):
                 installer_report.configure(home=Path(temporary), tty=False)
                 settings = installer_report.run_logged(install_hooks._read_settings, path)
             self.assertEqual(settings, {})

@@ -22,7 +22,7 @@ class CheckoutNameTests(unittest.TestCase):
             provenance = dict(root=str(origin), branch='main', commit='merged-commit', dirty='clean',
                               remote='local-test-remote', ref='refs/heads/main')
             (package.parent / 'version.json').write_text(json.dumps({'source': provenance}))
-            with use_source(package), mock.patch.dict(os.environ, {'HOME': str(home)}):
+            with use_source(package), mock.patch.dict(os.environ, {'HOME': str(home), 'USERPROFILE': str(home)}):
                 self.assertEqual(source.input_record(), provenance)
                 self.assertEqual(source.resolve_source(), source.SourceInfo(origin, 'main', 'merged-commit', 'clean'))
                 self.assertEqual(selection.expand_skill_targets('alpha')[0].path, package / 'alpha')
@@ -44,7 +44,7 @@ class CheckoutNameTests(unittest.TestCase):
             home = root / "home"
             home.mkdir()
             quiet(home)
-            with use_source(fixture), mock.patch.dict(os.environ, {"HOME": str(home)}), \
+            with use_source(fixture), mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}), \
                     mock.patch("installer.runner.run_command", return_value=runner.ToolResult(0)) as run_command:
                 self.assertEqual(selection.expand_skill_targets("alpha"), [selection.Target("alpha", fixture / "alpha")])
                 self.assertEqual(hosts.claude_bootstrap_source(), fixture / "platforms" / "claude" / "CLAUDE.md")

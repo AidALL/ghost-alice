@@ -2,6 +2,6 @@
 
 Apply this block only when the actual host is Antigravity. Paths are relative to the project root.
 
-- Before the first task, read `.agents/ghost-alice/common-governance.md`. Open a needed skill at `.agents/skills/<name>/SKILL.md` if discovery is unavailable.
-- With input recording enabled, use the session receipt and `.agents/skills/session-intent-analyzer/scripts/session_intent_ledger.py` under the shared contract. Confirm the current input against the ledger before recording its interpretation. If the input is absent or mismatched, leave it unwritten.
-- Passive event samples cannot identify a user input. A model invocation can repeat within one input. Stop signals the end of an execution loop, even when background work remains.
+- Read the installed Ghost-ALICE common contract at `.agents/ghost-alice/common-governance.md`, and open required Core skills at `.agents/skills/<name>/SKILL.md` when host discovery does not surface them.
+- When input recording is configured for this project, Antigravity hooks deliver `[session-intent-receipt]` metadata through `injectSteps` and bind the session to `.agents/skills/session-intent-analyzer/scripts/session_intent_ledger.py`.
+- Passive event samples under `.agents/ghost-alice/observations/` do not carry user inputs. `PreInvocation` may fire more than once within a single turn, and `Stop` marks the end of an execution loop even while background tasks or continuations remain active.

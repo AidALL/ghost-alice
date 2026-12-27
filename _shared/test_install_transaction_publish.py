@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import re
 from pathlib import Path, PureWindowsPath
 import shutil
 import stat
@@ -24,6 +25,7 @@ import install_transaction  # noqa: E402
 import installer_assets  # noqa: E402
 import installed_payload  # noqa: E402
 from installer_testing import installer_env  # noqa: E402
+from symlink_testing import fixture_symlink  # noqa: E402
 
 
 class PublishCase(unittest.TestCase):
@@ -110,7 +112,7 @@ class PublishTests(PublishCase):
         (old_root / 'alpha').mkdir(parents=True)
         (old_root / 'alpha/SKILL.md').write_text('old skill')
         old_link = self.claude / 'alpha'
-        old_link.symlink_to(old_root / 'alpha')
+        fixture_symlink(old_link, old_root / 'alpha', target_is_directory=True)
         old_target = dict(target_name='alpha', source_path=str(old_root / 'alpha'), dest_path=str(old_link),
                           install_mode='symlink', target_tree_hash='old-baseline')
         manifest.write_text(json.dumps(dict(platform='claude', source_root=str(old_root), targets=[old_target])))
@@ -135,13 +137,13 @@ class PublishTests(PublishCase):
     def test_a_link_and_its_record_entry_are_published_in_one_step(self):
         dest = self.claude / "alpha"
         txid = install_transaction.publish(self.request("claude", self.target("alpha", dest, "link")))
-        self.assertEqual(os.readlink(dest), str(self.src / "alpha"))
+        self.assertTrue(dest.samefile(self.src / "alpha"))
         record = self.record()
-        entry = record["targets"][str(dest)]
+        entry = record["targets"][dest.as_posix()]
         installed_at = entry.pop("installed_at")
         self.assertEqual(entry, {"name": "alpha", "kind": "skill", "mode": "link", "provider": "core",
                                  "source": str(self.src / "alpha"), "source_commit": "c0ffee", "used_by": ["claude"],
-                                 "link_target": str(self.src / "alpha"), "baseline": "recorded"})
+                                 "link_target": os.readlink(dest), "baseline": "recorded"})
         self.assertEqual(record["source"], {"root": str(self.src), "commit": "c0ffee", "dirty": "clean",
                                             "hooks_path": "hooks"})
         self.assertEqual(record["installer"], {"commit": "c0ffee", "schema_version": 1})
@@ -151,7 +153,7 @@ class PublishTests(PublishCase):
 
     def test_a_link_that_already_points_at_its_source_is_recorded_without_a_replacement(self):
         current = self.claude / "alpha"
-        current.symlink_to(self.src / "alpha", target_is_directory=True)
+        fixture_symlink(current, self.src / "alpha", target_is_directory=True)
         before = os.lstat(current)
         new = self.claude / "beta"
         txid = install_transaction.publish(self.request(
@@ -159,36 +161,47 @@ class PublishTests(PublishCase):
             self.target("beta", new, "link", status="new")))
         after = os.lstat(current)
         self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
-        self.assertEqual(os.readlink(new), str(self.src / "beta"))
+        self.assertTrue(new.samefile(self.src / "beta"))
         targets = self.record()["targets"]
-        self.assertEqual((targets[str(current)]["link_target"], targets[str(current)]["baseline"]),
-                         (str(self.src / "alpha"), "recorded"))
-        self.assertEqual(targets[str(new)]["link_target"], str(self.src / "beta"))
+        self.assertEqual((targets[current.as_posix()]["link_target"], targets[current.as_posix()]["baseline"]),
+                         (os.readlink(current), "recorded"))
+        self.assertEqual(targets[new.as_posix()]["link_target"], os.readlink(new))
         journal = self.journal(txid)
         self.assertEqual(([t["dest"] for t in journal["targets"]], journal["phase"]), ([str(new)], "done"))
 
+    def test_current_windows_link_accepts_only_its_own_extended_target(self):
+        with mock.patch.object(install_transaction, "os", SimpleNamespace(name="nt")), \
+                mock.patch.object(install_transaction, "Path", PureWindowsPath):
+            for raw, source in (
+                    (r'\\?\C:\src\alpha', r'C:\src\alpha'),
+                    (r'\\?\UNC\host\share\alpha', r'\\host\share\alpha')):
+                with self.subTest(raw=raw), mock.patch.object(content_digest, "link_target", return_value=raw):
+                    target = self.target("alpha", self.claude / "alpha", "link", status="current", source=source)
+                    self.assertTrue(install_transaction._links_to_its_source(target))
+                    self.assertFalse(install_transaction._links_to_its_source(dict(target, source=source + "-other")))
+
     def test_a_request_of_current_links_only_replaces_nothing(self):
         current = self.claude / "alpha"
-        current.symlink_to(self.src / "alpha", target_is_directory=True)
+        fixture_symlink(current, self.src / "alpha", target_is_directory=True)
         participant = mock.Mock(spec=["before_publish", "after_publish", "before_restore", "after_restore"])
         txid = install_transaction.publish(self.request("claude", self.target("alpha", current, "link",
                                                                                 status="current")), [participant])
         self.assertEqual(participant.mock_calls, [])
-        self.assertEqual(self.record()["targets"][str(current)]["link_target"], str(self.src / "alpha"))
+        self.assertEqual(self.record()["targets"][current.as_posix()]["link_target"], os.readlink(current))
         self.assertEqual(sorted(p.name for p in (self.ghost / "rollbacks" / txid).iterdir()), ["journal.json"])
 
     def test_a_current_link_that_points_elsewhere_is_replaced(self):
         dest = self.claude / "alpha"
-        dest.symlink_to(self.home / "elsewhere", target_is_directory=True)
+        fixture_symlink(dest, self.home / "elsewhere", target_is_directory=True)
         install_transaction.publish(self.request("claude", self.target("alpha", dest, "link", status="current")))
-        self.assertEqual(os.readlink(dest), str(self.src / "alpha"))
+        self.assertTrue(dest.samefile(self.src / "alpha"))
 
     def test_a_copy_records_the_digest_of_every_copied_file(self):
         dest = self.codex / "_shared"
         install_transaction.publish(self.request("codex", self.target("_shared", dest, "copy", kind="support")))
         self.assertFalse(dest.is_symlink())
         self.assertEqual(sorted(path.name for path in dest.iterdir()), [".ghost-alice-install.json", "SKILL.md"])
-        entry = self.record()["targets"][str(dest)]
+        entry = self.record()["targets"][dest.as_posix()]
         self.assertEqual((entry["mode"], entry["kind"], entry["baseline"]), ("copy", "support", "recorded"))
         self.assertEqual(entry["files"], content_digest.tree(dest))
         self.assertEqual(list(entry["files"]), ["SKILL.md"])
@@ -200,7 +213,7 @@ class PublishTests(PublishCase):
         dest = self.home / ".claude" / "commands" / "noopcmd.md"
         install_transaction.publish(self.request("claude", self.target(
             "noopcmd", dest, "copy", kind="command", provider="addon:noop", source=command)))
-        entry = self.record()["targets"][str(dest)]
+        entry = self.record()["targets"][dest.as_posix()]
         self.assertEqual(entry["files"], {".": content_digest.file_digest(dest)})
         self.assertNotIn("file", entry)
         self.assertEqual(content_digest.compare(entry, dest)["changed"], [])
@@ -214,7 +227,7 @@ class PublishTests(PublishCase):
                                                                            kind="support")))
         self.assertEqual([p.name for p in (self.ghost / "rollbacks").iterdir()], [txid])
         self.assertEqual(sorted(self.record()["targets"]),
-                         sorted(str(self.codex / name) for name in ("alpha", "beta", "_shared")))
+                         sorted((self.codex / name).as_posix() for name in ("alpha", "beta", "_shared")))
         kept = sorted((self.ghost / "rollbacks" / txid).rglob("SKILL.md"))
         self.assertEqual(sorted(p.read_text(encoding="utf-8") for p in kept), ["alpha v1\n", "beta v1\n"])
         # The rollbacks folder of this publish is the only place that keeps replaced files.
@@ -229,7 +242,7 @@ class PublishTests(PublishCase):
         runtime = self.ghost / "runtime" / "current" / "_shared"
         install_transaction.publish(self.request("claude", self.target("_shared", runtime, "copy", kind="runtime")))
         install_transaction.publish(self.request("codex", self.target("_shared", runtime, "copy", kind="runtime")))
-        self.assertEqual(self.record()["targets"][str(runtime)]["used_by"], ["claude", "codex"])
+        self.assertEqual(self.record()["targets"][runtime.as_posix()]["used_by"], ["claude", "codex"])
 
     def test_the_journal_says_prepare_until_files_and_record_are_both_published(self):
         dest = self.codex / "alpha"
@@ -312,7 +325,7 @@ class JournalDiscoveryTests(PublishCase):
         target = protected / 'target'
         target.mkdir(parents=True)
         link = journal.folder.parent / 'unrelated-link'
-        link.symlink_to(target)
+        fixture_symlink(link, target, target_is_directory=True)
         protected.chmod(0)
         try:
             with self.assertRaises(PermissionError):
@@ -329,9 +342,9 @@ class JournalDiscoveryTests(PublishCase):
         root = journal.folder.parent
         external = self.home / 'external-rollbacks'
         root.rename(external)
-        root.symlink_to(external)
+        fixture_symlink(root, external, target_is_directory=True)
         before = (external / journal.txid / 'journal.json').read_bytes()
-        with self.assertRaisesRegex(install_transaction.InstallTransactionError, str(root)) as refused:
+        with self.assertRaisesRegex(install_transaction.InstallTransactionError, re.escape(str(root))) as refused:
             install_transaction.unfinished(self.ghost)
         self.assertEqual(refused.exception.journal_reason, 'linked-publish-root')
         self.assertEqual((external / journal.txid / 'journal.json').read_bytes(), before)
@@ -342,7 +355,7 @@ class JournalDiscoveryTests(PublishCase):
         root = journal.folder.parent
         root.chmod(0)
         try:
-            with self.assertRaisesRegex(install_transaction.InstallTransactionError, str(root)):
+            with self.assertRaisesRegex(install_transaction.InstallTransactionError, re.escape(str(root))):
                 install_transaction.unfinished(self.ghost)
         finally:
             root.chmod(0o700)
@@ -360,7 +373,7 @@ class JournalDiscoveryTests(PublishCase):
             return original_lstat(path, *args, **kwargs)
 
         with mock.patch.object(Path, 'lstat', denied_lstat):
-            with self.assertRaisesRegex(install_transaction.InstallTransactionError, str(inaccessible)):
+            with self.assertRaisesRegex(install_transaction.InstallTransactionError, re.escape(str(inaccessible))):
                 install_transaction.unfinished(self.ghost)
         self.assertEqual(install_transaction.unfinished(self.ghost), [journal.txid])
 
@@ -383,7 +396,7 @@ class JournalDiscoveryTests(PublishCase):
         journal.mark('done')
         file = journal.folder / 'journal.json'
         file.rename(external)
-        file.symlink_to(external)
+        fixture_symlink(file, external)
         before = external.read_bytes()
         self.assertEqual(install_transaction.unfinished(self.ghost), [journal.txid])
         with self.assertRaises(install_transaction.InstallTransactionError) as refused:
@@ -691,8 +704,12 @@ class CompletedCleanupTests(PublishCase):
             return original_lstat(path)
 
         with mock.patch.object(Path, 'iterdir', counted_iterdir), mock.patch.object(Path, 'lstat', denied_lstat):
-            with self.assertRaisesRegex(install_transaction.InstallTransactionError, str(inaccessible)):
+            with self.assertRaises(install_transaction.InstallTransactionError) as caught:
                 install_transaction.cleanup_completed(self.ghost)
+        cause = caught.exception.__cause__
+        self.assertIsInstance(cause, PermissionError)
+        self.assertEqual(cause.filename, str(inaccessible))
+        self.assertIn(str(cause), str(caught.exception))
         self.assertTrue(original.exists())
         self.assertEqual(install_transaction.Journal.load(self.ghost, txid).phase, 'done')
 
@@ -723,7 +740,7 @@ class CompletedCleanupTests(PublishCase):
                 else:
                     journal.data.update(record_copy=installed_payload.FILENAME,
                                         record_files=[installed_payload.FILENAME])
-                    (journal.folder / installed_payload.FILENAME).symlink_to(original / 'only-copy.txt')
+                    fixture_symlink(journal.folder / installed_payload.FILENAME, original / 'only-copy.txt')
                 journal.mark('done')
                 before = content_digest.state(original, include_generated=True)
 
@@ -769,28 +786,27 @@ class CompletedCleanupTests(PublishCase):
             'preparation-name': {'preparation_dir': '../outside'},
         }
         for case, fields in cases.items():
-            with self.subTest(case=case):
+            with self.subTest(case=case), contextlib.ExitStack() as cleanup:
                 original = self.home / ('source-' + case)
                 original.mkdir()
                 (original / 'only-copy.txt').write_text('source to preserve')
                 journal = install_transaction.Journal.begin(self.request('codex'), [])
+                # A denied link fixture must not leave a prepare journal blocking the next case.
+                cleanup.callback(shutil.rmtree, journal.folder)
                 journal.data.update(fields, source_cleanup=dict(path=str(original), destination=str(self.home / 'B'),
                     baseline=content_digest.state(original, include_generated=True)))
                 if case == 'metadata-copy-link':
-                    (journal.folder / 'metadata-0').symlink_to(original / 'only-copy.txt')
+                    fixture_symlink(journal.folder / 'metadata-0', original / 'only-copy.txt')
                 journal.mark('done')
                 before = content_digest.state(original, include_generated=True)
 
                 def remove_source(ghost, removal):
                     shutil.rmtree(removal['path'])
 
-                try:
-                    reasons = install_transaction.cleanup_completed(self.ghost, record_source_cleanup=remove_source)
-                    self.assertEqual(content_digest.state(original, include_generated=True), before)
-                    self.assertTrue((journal.folder / install_transaction.JOURNAL_FILENAME).is_file())
-                    self.assertTrue(any(str(journal.folder) in value for value in reasons), reasons)
-                finally:
-                    shutil.rmtree(journal.folder, ignore_errors=True)
+                reasons = install_transaction.cleanup_completed(self.ghost, record_source_cleanup=remove_source)
+                self.assertEqual(content_digest.state(original, include_generated=True), before)
+                self.assertTrue((journal.folder / install_transaction.JOURNAL_FILENAME).is_file())
+                self.assertTrue(any(str(journal.folder) in value for value in reasons), reasons)
 
     def test_metadata_recovery_and_completed_cleanup_use_saved_metadata(self):
         version = self.home / 'version'
@@ -818,7 +834,7 @@ class CompletedCleanupTests(PublishCase):
                         item = path / excluded
                         item.parent.mkdir(parents=True, exist_ok=True)
                         if excluded.endswith("user-link"):
-                            item.symlink_to(self.src / "alpha")
+                            fixture_symlink(item, self.src / "alpha", target_is_directory=True)
                         else:
                             item.mkdir()
                             (item / "user-data").write_bytes(b"sole user bytes")
@@ -871,7 +887,7 @@ class CompletedCleanupTests(PublishCase):
         self.assertTrue(original.exists())
         self.assertTrue(any("pending-merge-reference" in reason for reason in reasons))
         manifest.unlink()
-        entry = dict(self.record()["targets"][str(self.codex / "alpha")])
+        entry = dict(self.record()["targets"][(self.codex / "alpha").as_posix()])
         entry.update(mode="link", link_target=str(original), source=str(original))
         installed_payload.update(self.ghost, {"targets": {str(self.claude / "alpha"): entry}})
         reasons = install_transaction.cleanup_completed(self.ghost)
@@ -893,7 +909,7 @@ class CompletedCleanupTests(PublishCase):
                 _, original = self.replaced_copy()
                 _, unused = self.replaced_copy(name='beta')
                 live = self.claude / 'consumer'
-                live.symlink_to(original, target_is_directory=True)
+                fixture_symlink(live, original, target_is_directory=True)
                 before = (live / 'SKILL.md').read_bytes()
                 if record_kind == 'inventory':
                     reference = self.ghost / 'install-state/claude.json'
@@ -1176,7 +1192,7 @@ class FailureTests(PublishCase):
         (self.codex / "beta" / "SKILL.md").write_text("edited after the crash\n", encoding="utf-8")
         published = self.snapshot(*self.dests)
         record = installed_payload.path(self.ghost).read_bytes()
-        with self.assertRaisesRegex(install_transaction.InstallTransactionError, str(self.ghost / "rollbacks" / txid)):
+        with self.assertRaisesRegex(install_transaction.InstallTransactionError, re.escape(str(self.ghost / "rollbacks" / txid))):
             install_transaction.recover(self.ghost, txid)
         self.assertEqual(self.snapshot(*self.dests), published)
         self.assertEqual(installed_payload.path(self.ghost).read_bytes(), record)
@@ -1236,7 +1252,7 @@ class FailureTests(PublishCase):
 
     def test_recover_refuses_a_link_added_after_the_publish(self):
         txid = self.crash_after_publish()
-        (self.codex / "beta" / "shortcut").symlink_to(self.home)
+        fixture_symlink(self.codex / "beta" / "shortcut", self.home, target_is_directory=True)
         self.assert_recover_refused(txid)
 
     def test_recover_ignores_caches_written_after_the_publish(self):
@@ -1336,7 +1352,7 @@ class FailureTests(PublishCase):
 class CommandLineTests(PublishCase):
     def run_tool(self, *args):
         return subprocess.run([sys.executable, str(SHARED / "install_transaction.py"), *args], capture_output=True,
-                              text=True, encoding="utf-8", env=dict(os.environ, HOME=str(self.home)), check=False)
+                              text=True, encoding="utf-8", env=dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)), check=False)
 
     def write_request(self, request) -> Path:
         path = self.home / "request.json"

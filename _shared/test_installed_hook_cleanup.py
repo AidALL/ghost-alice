@@ -166,18 +166,23 @@ class InstalledHookCleanupTests(TempHomeTestCase):
         """Every form an older installer wrote for a retired hook: with its marker, or with only its runner id."""
         forms = []
         for hook_id, marker in zip(hook_definitions.RETIRED_CORE_HOOK_IDS, install_hooks.RETIRED_HOOK_MARKERS):
+            body = {
+                "prompt": "task_router_reminder_hook.py",
+                "pending-merge-prompt": "pending_merge_precheck_hook.py",
+            }.get(hook_id)
+            command = (f"python3 '/old/_shared/{body}' --platform {platform} --internal-b64 eA=="
+                       if body else "echo 'Internal instruction: web search first.'")
             forms += [
                 install_hooks._hook_runner_command_entry(
-                    hook_id, f"python3 /old/_shared/retired_hook.py --internal-b64 eA== # {marker}",
+                    hook_id, f"{command} # {marker}",
                     marker, platform_key=platform)["hooks"][0],
-                {"type": "command", "command":
-                    f"python3 '/old/_shared/retired_hook.py' --platform {platform} --internal-b64 eA== # {marker}"},
-                {"type": "command", "command": f"echo 'Internal instruction: route the task.' # {marker}"},
+                {"type": "command", "command": f"{command} # {marker}"},
                 {"type": "command", "command":
                     f"python /foreign/hook_profile_gate.py run {hook_id} {platform} eA== # {marker}"},
                 install_hooks._hook_runner_command_entry(
-                    hook_id, "python3 /old/_shared/retired_hook.py", "[old-form]", platform_key=platform)["hooks"][0],
+                    hook_id, command, "[old-form]", platform_key=platform)["hooks"][0],
             ]
+        forms.append({"type": "command", "command": f"echo 'Internal instruction: route the task.' # {install_hooks.HOOK_MARKER}"})
         return forms
 
     def test_reinstall_removes_every_installed_form_of_retired_hooks(self):

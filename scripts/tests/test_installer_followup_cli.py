@@ -8,7 +8,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import tomllib
 import unittest
@@ -16,15 +15,15 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / '_shared'))
-from installer_testing import checkout_copy, destination_fixture, inject_installer_python, installer_env, run_pty
+from installer_testing import (checkout_copy, destination_fixture, inject_installer_python, installer_env, run_pty,
+                               temporary_installer_home)
 from installer.source import DEFAULT_REMOTE
+from symlink_testing import fixture_symlink
 
 
 class InstallerFollowupCliTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name).resolve()
+        self.root = Path(self.enterContext(temporary_installer_home())).resolve()
         self.source = checkout_copy(self)
         self.home = self.root / 'home'
         self.home.mkdir()
@@ -42,9 +41,9 @@ class InstallerFollowupCliTests(unittest.TestCase):
         self.manifest = self.home / '.ghost-alice/install-state/claude.json'
 
     def run_install(self, *args, platform='claude'):
-        return subprocess.run(['bash', str(self.source / 'install.sh'), *(['--platform', platform] if platform else []),
-                               '--skip-source-health', *args], env=self.env, text=True,
-                              capture_output=True, timeout=90)
+        return subprocess.run(['bash', (self.source / 'install.sh').as_posix(), *(['--platform', platform] if platform else []),
+                               '--skip-source-health', *args], env=self.env, cwd=self.home, text=True,
+                              capture_output=True, timeout=420 if os.name == 'nt' else 90)
 
     def install(self, *args):
         result = self.run_install('task-router', *args)
@@ -239,11 +238,16 @@ class InstallerFollowupCliTests(unittest.TestCase):
         self.assertFalse(any(json.loads(self.settings.read_text())['hooks'].values()))
         self.assertFalse((self.home / '.claude/skills/task-router').exists())
         self.assertEqual(config.read_bytes(), b'{broken')
+        # Inventory keys use forward slashes. Diagnostics also include native Windows paths.
+        prefix = '[WARN] Retained installation item: '
+        suffix = '. Reason: earlier-removal-unresolved'
+        retained = {Path(line.removeprefix(prefix).removesuffix(suffix)) for line in result.stdout.splitlines()
+                    if line.startswith(prefix) and line.endswith(suffix)}
         for path in support:
             self.assertTrue(Path(path).exists(), path)
-            self.assertIn(path, result.stdout)
+            self.assertIn(Path(path), retained)
             self.assertIn('claude', json.loads(payload.read_text())['targets'][path]['used_by'])
-        self.assertIn(str(self.manifest), result.stdout)
+        self.assertIn(self.manifest, retained)
         self.assertIn('core.hooksPath', result.stdout)
         hook = subprocess.run(['git', '-C', str(self.source), 'config', '--local', '--get', 'core.hooksPath'],
                               env=self.env, text=True, capture_output=True)
@@ -408,7 +412,7 @@ Path.unlink = unlink
         failed = remove(argv)
         with self.subTest(stage='locked'):
             self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
-            self.assertIn(str(inventory), failed.stdout)
+            self.assertIn(repr(str(inventory)) if os.name == 'nt' else str(inventory), failed.stdout)
             self.assertIn('saved files and records were restored', failed.stdout)
             self.assertEqual(payload.read_bytes(), original)
             self.assertTrue(all(entry.with_suffix(suffix).is_file() for suffix in ('.cmd', '.ps1')))
@@ -419,7 +423,7 @@ Path.unlink = unlink
             self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
             self.assertFalse(inventory.exists())
             self.assertFalse(any(entry.with_suffix(suffix).exists() for suffix in ('.cmd', '.ps1')))
-            self.assertEqual(json.loads(payload.read_text())['targets'][str(entry)]['used_by'], ['claude'])
+            self.assertEqual(json.loads(payload.read_text())['targets'][entry.as_posix()]['used_by'], ['claude'])
 
         other = remove([part if part != 'codex' else 'claude' for part in argv])
         self.assertEqual(other.returncode, 0, other.stdout + other.stderr)
@@ -622,14 +626,14 @@ addon_uninstall._addon_hook_items = hooks
         target = self.home / '.claude/skills/task-router'
         for locale, invalid, expected in [('en', None, 'list of host names'), ('ko', 'claude', '호스트 이름의 목록')]:
             with self.subTest(locale=locale):
-                record['targets'][str(target)]['used_by'] = invalid
+                record['targets'][target.as_posix()]['used_by'] = invalid
                 detail.write_text(json.dumps(record))
                 before = content_digest.state(self.home, include_generated=True)
                 self.env['GHOST_ALICE_INSTALL_LOCALE'] = locale
                 result = self.run_install('task-router')
                 output = result.stdout + result.stderr
                 self.assertEqual(result.returncode, 1, output)
-                for text in (str(detail), str(target), 'used_by', expected):
+                for text in (str(detail), target.as_posix(), 'used_by', expected):
                     self.assertIn(text, output)
                 self.assertNotIn('Traceback', output)
                 self.assertEqual(content_digest.state(self.home, include_generated=True), before)
@@ -1169,8 +1173,7 @@ gateway._ready = lambda *args: True
         reports = list((self.home / '.ghost-alice/uninstall-reports').glob('*.json'))
         report = json.loads(reports[-1].read_text())
         addon_items = [row for row in report['items']
-                       if row.get('target') == str(self.home / '.claude/skills/noop')
-                       or row.get('path') == str(self.home / '.claude/skills/noop')]
+                       if Path(row.get('target') or row.get('path') or '') == self.home / '.claude/skills/noop']
         self.assertEqual(len(addon_items), 1)
         self.assertEqual(addon_items[0]['action'], 'removed')
 
@@ -1287,14 +1290,15 @@ builtins.open = opened
         target = self.settings.with_name('linked-settings.json')
         self.settings.rename(target)
         target.chmod(0o640)
-        self.settings.symlink_to(target.name)
+        mode = stat.S_IMODE(target.stat().st_mode)
+        fixture_symlink(self.settings, target.name)
         receipt = self.receipt.read_bytes()
         allow = json.loads(target.read_text())['permissions']['allow']
         result, report = self.cleanup()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(self.settings.is_symlink())
         self.assertEqual(os.readlink(self.settings), target.name)
-        self.assertEqual(target.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), mode)
         self.assertEqual(json.loads(target.read_text())['permissions']['allow'], allow)
         self.assertEqual(self.receipt.read_bytes(), receipt)
         self.assertTrue(report['hooks_detached'])

@@ -13,7 +13,6 @@ import json
 import shutil
 import subprocess
 import sys
-import tempfile
 import textwrap
 import unittest
 from pathlib import Path
@@ -23,7 +22,7 @@ from _shared.test_addon_installer import _find_test_bash
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "_shared") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "_shared"))
-from installer_testing import checkout_copy, installer_env  # noqa: E402
+from installer_testing import checkout_copy, installer_env, temporary_installer_home  # noqa: E402
 
 
 def _python_311() -> bool:
@@ -143,7 +142,7 @@ class RemoteAddonSourceLifecycleTest(unittest.TestCase):
         if not _python_311():
             self.skipTest("python 3.11+ required")
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with temporary_installer_home() as tmp:
             root = Path(tmp)
             home = root / "home"
             claude = root / "claude"
@@ -226,7 +225,7 @@ class RemoteAddonSourceLifecycleTest(unittest.TestCase):
         if not _python_311():
             self.skipTest("python 3.11+ required")
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with temporary_installer_home() as tmp:
             root = Path(tmp)
             home = root / "home"
             claude = root / "claude"
@@ -306,7 +305,7 @@ class RemoteAddonSourceLifecycleTest(unittest.TestCase):
         if not _python_311():
             self.skipTest("python 3.11+ required")
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with temporary_installer_home() as tmp:
             root = Path(tmp)
             home = root / "home"
             claude = root / "claude"
@@ -348,7 +347,7 @@ class RemoteAddonSourceLifecycleTest(unittest.TestCase):
         if not _python_311():
             self.skipTest("python 3.11+ required")
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with temporary_installer_home() as tmp:
             root = Path(tmp)
             home = root / "home"
             claude = root / "claude"

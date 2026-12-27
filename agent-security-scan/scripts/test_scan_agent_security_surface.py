@@ -362,7 +362,7 @@ class AgentSecuritySurfaceScannerTests(unittest.TestCase):
         )
         roots = next(row["details"]["filesystem_roots"] for row in report["findings"]
                      if row["rule"] == "mcp-broad-filesystem-root")
-        self.assertEqual(roots, ["/"])
+        self.assertEqual(roots, [str(pathlib.Path("/").resolve())])
 
     def test_hook_executables_are_not_inferred_from_benign_data_arguments(self) -> None:
         repo, home = self.make_roots()

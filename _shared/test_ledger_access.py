@@ -178,12 +178,13 @@ class CoordinatesTests(unittest.TestCase):
                     self.assertEqual(owner, dict(platform=platform, session_id='session-1'))
 
     def test_each_rejection_carries_its_reason(self):
+        root = tempfile.gettempdir()
         cases = {
             'ledger-root-unavailable': dict(GHOST_ALICE_PLATFORM='claude', GHOST_ALICE_SESSION_ID='s'),
-            'owner-mismatch': dict(GHOST_ALICE_SESSION_INTENT_ROOT='/tmp', GHOST_ALICE_PLATFORM='', GHOST_ALICE_SESSION_ID='s'),
+            'owner-mismatch': dict(GHOST_ALICE_SESSION_INTENT_ROOT=root, GHOST_ALICE_PLATFORM='', GHOST_ALICE_SESSION_ID='s'),
         }
-        cases['owner-mismatch (empty session)'] = dict(GHOST_ALICE_SESSION_INTENT_ROOT='/tmp', GHOST_ALICE_PLATFORM='codex', GHOST_ALICE_SESSION_ID='')
-        cases['owner-mismatch (host conflict)'] = dict(GHOST_ALICE_SESSION_INTENT_ROOT='/tmp', GHOST_ALICE_PLATFORM='codex',
+        cases['owner-mismatch (empty session)'] = dict(GHOST_ALICE_SESSION_INTENT_ROOT=root, GHOST_ALICE_PLATFORM='codex', GHOST_ALICE_SESSION_ID='')
+        cases['owner-mismatch (host conflict)'] = dict(GHOST_ALICE_SESSION_INTENT_ROOT=root, GHOST_ALICE_PLATFORM='codex',
                                                        GHOST_ALICE_SESSION_ID='s', CODEX_THREAD_ID='other')
         for name, source in cases.items():
             with self.subTest(case=name):
@@ -194,12 +195,13 @@ class CoordinatesTests(unittest.TestCase):
     def test_an_empty_or_equal_codex_thread_is_not_a_conflict(self):
         for thread in ('', 's'):
             with self.subTest(thread=repr(thread)):
-                source = dict(GHOST_ALICE_SESSION_INTENT_ROOT='/tmp', GHOST_ALICE_PLATFORM='codex',
+                source = dict(GHOST_ALICE_SESSION_INTENT_ROOT=tempfile.gettempdir(), GHOST_ALICE_PLATFORM='codex',
                               GHOST_ALICE_SESSION_ID='s', CODEX_THREAD_ID=thread)
                 self.assertEqual(ledger_access.coordinates(source)[2], dict(platform='codex', session_id='s'))
 
     def test_an_inexact_identity_is_rejected_by_the_ledger_rule(self):
-        source = dict(GHOST_ALICE_SESSION_INTENT_ROOT='/tmp', GHOST_ALICE_PLATFORM='claude', GHOST_ALICE_SESSION_ID='a b')
+        source = dict(GHOST_ALICE_SESSION_INTENT_ROOT=tempfile.gettempdir(), GHOST_ALICE_PLATFORM='claude',
+                      GHOST_ALICE_SESSION_ID='a b')
         with self.assertRaisesRegex(ValueError, 'invalid ledger identity') as caught:
             ledger_access.coordinates(source)
         self.assertNotIsInstance(caught.exception, ledger_access.CoordinateError)
@@ -212,9 +214,11 @@ class SourceEnvironmentTests(unittest.TestCase):
 
     def test_the_native_dir_key_follows_the_platform_and_the_environment_is_copied(self):
         base = dict(HOME='/home/x', GHOST_ALICE_SESSION_ID='old')
-        source = ledger_access.source_environment('claude', 's', root=Path('/r'), native_dir=Path('/n'), environment=base)
-        self.assertEqual(source, dict(HOME='/home/x', GHOST_ALICE_SESSION_INTENT_ROOT='/r', GHOST_ALICE_PLATFORM='claude',
-                                      GHOST_ALICE_SESSION_ID='s', GHOST_ALICE_CLAUDE_DIR='/n'))
+        folder = Path(tempfile.gettempdir())
+        source = ledger_access.source_environment('claude', 's', root=folder / 'r', native_dir=folder / 'n', environment=base)
+        self.assertEqual(source, dict(HOME='/home/x', GHOST_ALICE_SESSION_INTENT_ROOT=str(folder / 'r'),
+                                      GHOST_ALICE_PLATFORM='claude', GHOST_ALICE_SESSION_ID='s',
+                                      GHOST_ALICE_CLAUDE_DIR=str(folder / 'n')))
         self.assertEqual(base['GHOST_ALICE_SESSION_ID'], 'old')
         self.assertIn('GHOST_ALICE_CODEX_DIR', ledger_access.source_environment('codex', 's', root='/r', native_dir='/n'))
         with self.assertRaisesRegex(ValueError, 'native directory adapter'):

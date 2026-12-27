@@ -312,17 +312,21 @@ class ContextGatewayTests(unittest.TestCase):
             f'http://127.0.0.1:{self.server.server_port}{path}', data=body, headers=headers))
 
     def test_a_usage_record_takes_the_usage_log_lock_and_a_stuck_lock_never_drops_the_request(self):
-        # The gateway's threads and processes share the usage log. A lock held past the limit costs the record its
-        # retention rule, recorded as a retention failure, and never the request.
+        # Windows requires a lock to append. POSIX keeps the line without applying retention.
+        # Both record the timeout and forward the request.
         ghost = Path(self.core.fixture.tmp.name) / 'ghost'
         body = json.dumps(self.core.request).encode()
         self.wire.parent.mkdir(parents=True, exist_ok=True)
         with patch.dict('os.environ', {'GHOST_ALICE_GHOST_ROOT': str(ghost)}), \
-                patch.object(file_lock, 'LOCK_WAIT_S', 0.2), file_lock.exclusive(self.wire):
+                patch.object(file_lock, 'LOCK_WAIT_S', 0.2), \
+                file_lock.exclusive(state_retention.lock_path(self.wire), must_lock=True):
             with self.request(body) as reply:
                 self.assertEqual(reply.read(), self.answer)
-        records = [json.loads(line) for line in self.wire.read_text(encoding='utf-8').splitlines()]
-        self.assertTrue(any(record['event'] == 'request-selection' for record in records))
+            if os.name == 'nt':
+                self.assertFalse(self.wire.exists())
+            else:
+                records = [json.loads(line) for line in self.wire.read_text(encoding='utf-8').splitlines()]
+                self.assertTrue(any(record['event'] == 'request-selection' for record in records))
         failures = [json.loads(line) for line in
                     (ghost / 'state-retention-failures.jsonl').read_text(encoding='utf-8').splitlines()]
         self.assertEqual({(failure['policy'], failure['error_type']) for failure in failures},
@@ -1102,10 +1106,11 @@ class GatewayStreamEndTests(unittest.TestCase):
 
             def do_POST(self):
                 self.rfile.read(int(self.headers.get('Content-Length', '0')))
+                # The fixture handles one response. The gateway may stop reading when its own client disconnects.
+                self.close_connection = True
                 if self.path.endswith('/slow-headers'):
                     headers_waiting.set()
                     if not client_closed.wait(5):
-                        self.close_connection = True
                         return
                 if self.path.endswith('/stream') or self.path.endswith('/break'):
                     self.send_response(200)
@@ -1121,9 +1126,8 @@ class GatewayStreamEndTests(unittest.TestCase):
                                 time.sleep(0.02)
                         if self.path.endswith('/stream'):
                             self.wfile.write(b'0\r\n\r\n')
-                    except (BrokenPipeError, ConnectionResetError):
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                         pass  # The gateway stopped reading after its client closed.
-                    self.close_connection = True
                     return
                 body = b'data: {}\n\n'
                 self.send_response(200)
@@ -1159,7 +1163,8 @@ class GatewayStreamEndTests(unittest.TestCase):
         if close_at_once:
             self.assertTrue(self.headers_waiting.wait(5), 'upstream never received the request')
         if close_after_headers or close_at_once:
-            connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+            linger = struct.pack('HH' if os.name == 'nt' else 'ii', 1, 0)
+            connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
         else:
             while connection.recv(65536):
                 pass

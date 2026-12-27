@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import sys
 import tempfile
 import unittest
@@ -22,7 +22,7 @@ class LocationCase(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.home = Path(self.temp.name) / "home"
         self.home.mkdir()
-        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=False)
+        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}, clear=False)
         self.env.start()
         for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GHOST_ALICE_RUNTIME_SHARED_DIR", "GHOST_ALICE_GHOST_ROOT",
                     "GHOST_ALICE_ADDON_SOURCE_CACHE_DIR"):
@@ -58,9 +58,9 @@ class PathTests(LocationCase):
 
     def test_the_commands_follow_the_operating_system(self):
         for folder, posix, windows in (('plain', '{}', '{}'), ('two words', "'{}'", '"{}"')):
-            package = self.home / folder
             for system, quoted, script, command in (('posix', posix, 'install.sh', 'ghost-alice'),
                                                     ('nt', windows, 'install.ps1', 'ghost-alice.ps1')):
+                package = (PurePosixPath('/home/user') if system == 'posix' else PureWindowsPath('C:/Users/user')) / folder
                 with self.subTest(folder=folder, system=system), mock.patch.object(locations.os, 'name', system), \
                         mock.patch.object(locations, 'record_root', return_value=package):
                     shell = 'bash ' if system == 'posix' else 'pwsh -NoProfile -ExecutionPolicy Bypass -File '

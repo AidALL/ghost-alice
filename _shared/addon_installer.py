@@ -26,6 +26,7 @@ import addon_registry
 import hash_utils
 from addon_uninstall import _symlink_safe_remove
 from install_transaction import _create_directory_link
+from source_reference import io_path
 
 
 ADDONS_MANIFEST = "addons-manifest.json"
@@ -139,7 +140,7 @@ def _read_core_version() -> str:
 
 def _iter_top_level_addons(source_root: Path) -> Iterable[tuple[dict[str, Any], Path]]:
     manifest_path = source_root / ADDONS_MANIFEST
-    manifest = read_json_object(manifest_path)
+    manifest = read_json_object(io_path(manifest_path))
     if manifest.get("manifest_version") != 1:
         raise AddonManifestError(f"{manifest_path}: manifest_version must be 1")
     addons = manifest.get("addons")
@@ -196,7 +197,7 @@ def load_addon_targets(
                     f"but installed core is {resolved_core_version} (fail-closed, nothing installed)"
             )
             addon_manifest_path = addon_path / ADDON_MANIFEST
-            addon_manifest = read_json_object(addon_manifest_path)
+            addon_manifest = read_json_object(io_path(addon_manifest_path))
             _reject_retired_manifest_fields(addon_manifest, addon_manifest_path)
             declared_id = _validate_id(
                 _require_string(addon_manifest.get("addon_id"), "addon_id", addon_manifest_path),
@@ -247,7 +248,7 @@ def load_addon_targets(
                     addon_path,
                     _require_string(command.get("source"), "commands[].source", addon_manifest_path),
                     "commands[].source", addon_manifest_path)
-                if not command_src.is_file():
+                if not io_path(command_src).is_file():
                     raise AddonManifestError(f"{addon_manifest_path}: missing command source for {command_name!r}")
                 addon_commands.append((command_name, str(command_src)))
 
@@ -265,7 +266,7 @@ def load_addon_targets(
                     addon_path,
                     _require_string(resource.get("source"), "resources[].source", addon_manifest_path),
                     "resources[].source", addon_manifest_path)
-                if not resource_src.is_file():
+                if not io_path(resource_src).is_file():
                     raise AddonManifestError(f"{addon_manifest_path}: missing resource source for {resource_rel!r}")
                 addon_resources.append((resource_rel, str(resource_src)))
 
@@ -294,7 +295,7 @@ def load_addon_targets(
                     raise AddonManifestError(
                         f"{addon_manifest_path}: hook script must be a contained path, not a shell command: {script_rel!r}")
                 hook_script = _safe_child_path(addon_path, script_rel, "hooks[].script", addon_manifest_path)
-                if not hook_script.is_file():
+                if not io_path(hook_script).is_file():
                     raise AddonManifestError(f"{addon_manifest_path}: missing hook script for {hook_id!r}")
                 addon_hooks.append((hook_id, event, str(hook_script)))
 
@@ -336,7 +337,7 @@ def load_addon_targets(
                     "skills[].skill_dir",
                     addon_manifest_path,
                 )
-                if not (skill_dir / "SKILL.md").is_file():
+                if not io_path(skill_dir / "SKILL.md").is_file():
                     raise AddonManifestError(f"{addon_manifest_path}: missing SKILL.md for {skill_name!r}")
                 seen_names[skill_name] = addon_id
                 targets.append(
@@ -653,7 +654,7 @@ def _same_addon_copy_matches_source(
     """True when a stale sidecar points at an installed copy equal to source."""
     if not recorded_hash or recorded_mode != "copy":
         return False
-    if _detect_install_mode(dest) != "copy" or not source.exists():
+    if _detect_install_mode(dest) != "copy" or not io_path(source).exists():
         return False
     try:
         return hash_utils.hash_target(str(dest), "copy") == hash_utils.hash_target(str(source), "copy")
@@ -834,7 +835,7 @@ def _safe_provision(src: str, base: Path, dest: Path, owned: dict[str, tuple[str
     )
     tmp_path = Path(tmp_name)
     try:
-        with os.fdopen(fd, "wb") as out, open(src, "rb") as inp:
+        with os.fdopen(fd, "wb") as out, io_path(src).open("rb") as inp:
             shutil.copyfileobj(inp, out)
         os.replace(tmp_path, dest)
         tmp_path = None
@@ -912,7 +913,7 @@ def _target_is_missing_or_dangling(path: Path) -> bool:
 
 def _addon_root_source_maps(addon_root: Path, addon_id: str) -> dict[str, dict[str, Path]]:
     manifest_path = addon_root / ADDON_MANIFEST
-    manifest = read_json_object(manifest_path)
+    manifest = read_json_object(io_path(manifest_path))
     declared = _validate_id(
         _require_string(manifest.get("addon_id"), "addon_id", manifest_path),
         "addon_id",
@@ -935,7 +936,7 @@ def _addon_root_source_maps(addon_root: Path, addon_id: str) -> dict[str, dict[s
             "skills[].skill_dir",
             manifest_path,
         )
-        if not (src / "SKILL.md").is_file():
+        if not io_path(src / "SKILL.md").is_file():
             raise AddonManifestError(f"{manifest_path}: missing SKILL.md for {name!r}")
         skills[name] = src
     for command in manifest.get("commands", []) or []:
@@ -949,7 +950,7 @@ def _addon_root_source_maps(addon_root: Path, addon_id: str) -> dict[str, dict[s
             "commands[].source",
             manifest_path,
         )
-        if not src.is_file():
+        if not io_path(src).is_file():
             raise AddonManifestError(f"{manifest_path}: missing command source for {name!r}")
         commands[name] = src
     for resource in manifest.get("resources", []) or []:
@@ -962,7 +963,7 @@ def _addon_root_source_maps(addon_root: Path, addon_id: str) -> dict[str, dict[s
             "resources[].source",
             manifest_path,
         )
-        if not src.is_file():
+        if not io_path(src).is_file():
             raise AddonManifestError(f"{manifest_path}: missing resource source for {rel!r}")
         resources[rel] = src
     return {"skill": skills, "command": commands, "resource": resources}
@@ -977,7 +978,7 @@ def _repair_skill_target(src: Path, dest: Path, install_mode: str) -> str:
             return _create_directory_link(src, dest)
         except OSError:
             pass
-    shutil.copytree(src, dest)
+    shutil.copytree(io_path(src, walk=True), io_path(dest, walk=True))
     return "copy"
 
 

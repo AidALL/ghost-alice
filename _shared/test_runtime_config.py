@@ -466,9 +466,9 @@ class TestNodeRuntimeCandidates(unittest.TestCase):
             runtimes = {"node": str(nodes["path-first"]), "node.exe": str(nodes["path-second"])}
             expected = {
                 "codex": ("override", "repl", "codex", "registered", "path-first"),
-                "claude": ("override", "repl", "registered", "path-first", "codex"),
-                "unknown-host": ("override", "repl", "path-first", "codex"),
-                None: ("override", "repl", "path-first", "codex"),
+                "claude": ("override", "registered", "path-first"),
+                "unknown-host": ("override", "path-first"),
+                None: ("override", "path-first"),
             }
             with (mock.patch.dict(os.environ, env, clear=True),
                   mock.patch("shutil.which", side_effect=lambda name, path=None: runtimes.get(name))):

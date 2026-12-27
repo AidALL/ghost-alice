@@ -13,6 +13,7 @@ import claude_context_adapter as adapter
 import native_transcript
 import source_reference
 import test_native_transcript as shapes
+from symlink_testing import fixture_symlink
 
 
 SESSION = shapes.SESSION
@@ -1514,7 +1515,7 @@ class LocateStagedInputTests(TranscriptFileCase):
         original = cache.snapshot(str(self.path), boundary)
         other = self.path.with_name('replacement.jsonl')
         self.path.rename(other)
-        self.path.symlink_to(other)
+        fixture_symlink(self.path, other)
         for captured in (boundary, legacy):
             with self.subTest(captured=captured):
                 self.assertFalse(original.matches_boundary(captured))
@@ -1524,8 +1525,8 @@ class LocateStagedInputTests(TranscriptFileCase):
 
     def test_path_that_is_a_symlink_loop_is_a_read_failure(self):
         loop, other = self.path.with_name('loop.jsonl'), self.path.with_name('other.jsonl')
-        loop.symlink_to(other)
-        other.symlink_to(loop)
+        fixture_symlink(loop, other)
+        fixture_symlink(other, loop)
         boundary = tail_boundary(loop, b'', 0)
         with self.assertRaises(OSError):
             adapter.TranscriptSnapshot.read(str(loop), boundary)

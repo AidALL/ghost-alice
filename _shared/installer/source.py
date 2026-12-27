@@ -13,7 +13,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import stat
 import sys
@@ -21,11 +20,13 @@ import tempfile
 import contextlib
 from typing import TYPE_CHECKING
 
+from binding_validation import is_sha256_hex, unique_json_object
 import install_transaction
 import installed_payload
 import addon_registry
 import content_digest
 from installer_assets import is_link_or_reparse_point, unrecorded_copy_content
+from source_reference import io_path
 from installer import locations, report, runner, terminal
 from installer.runner import InstallerExit
 
@@ -374,44 +375,89 @@ def _package_files(root: Path, paths) -> list[str]:
     return sorted(names)
 
 
+def _checked_version_prefix_files(folder: Path, prefix: str, *, strict_whole_package: bool = False) -> list[str]:
+    """Check the selected payload, or the entire registered version before project updates."""
+    if not _version_entry_exists(folder, directory=True):
+        raise _missing_version_error(folder)
+    saved = _version_metadata(folder, verify_name=strict_whole_package or is_sha256_hex(folder.name))
+    files = saved['files']
+    scoped = {name: digest for name, digest in files.items() if name.startswith(prefix)}
+    if not scoped:
+        raise ValueError(f'Preserved source file list has no entries under {prefix}: {folder}')
+    missing = _missing_version_entries(folder, files if strict_whole_package else scoped)
+    if missing:
+        raise ValueError(f'Preserved source version is incomplete: {folder / missing[0]}')
+    return sorted(name[len(prefix):] for name in scoped)
+
+
 def _version_source_files(root: Path, *, addon: bool = False) -> list[str]:
     """The saved file list, or declared product paths, independent of Git availability."""
-    versions = (locations.record_root() / 'versions').resolve()
-    if root.is_relative_to(versions):
-        folder = versions / root.relative_to(versions).parts[0]
-        saved = json.loads((folder / 'version.json').read_text(encoding='utf-8'))
-        prefix = root.relative_to(folder).as_posix() + '/'
-        return sorted(name[len(prefix):] for name in saved['files'] if name.startswith(prefix))
+    resolved = Path(root).resolve()
+    versions_link = locations.record_root() / 'versions'
+    versions = versions_link.resolve()
+    if resolved.is_relative_to(versions):
+        if is_link_or_reparse_point(versions_link):
+            raise ValueError(f'Source version root is a link: {versions_link}')
+        parts = resolved.relative_to(versions).parts
+        if not parts:
+            raise ValueError(f'Invalid preserved source package path: {resolved}')
+        folder = versions / parts[0]
+        prefix = resolved.relative_to(folder).as_posix() + '/'
+        return _checked_version_prefix_files(folder, prefix, strict_whole_package=False)
     if addon:
-        manifest = json.loads((root / 'addons-manifest.json').read_text(encoding='utf-8'))
+        manifest = json.loads((resolved / 'addons-manifest.json').read_text(encoding='utf-8'))
         paths = ['addons-manifest.json', *(entry['path'] for entry in manifest['addons'])]
     else:
         from installer.selection import ALL_SKILLS
-        catalog = root / 'skill-catalog/skills.json'
+        catalog = resolved / 'skill-catalog/skills.json'
         roots = json.loads(catalog.read_text(encoding='utf-8')).get('install_roots', ALL_SKILLS) if catalog.is_file() else ALL_SKILLS
         paths = [*roots, '_shared', 'platforms', 'skill-catalog', 'hooks', 'scripts', '.claude/commands',
                  'install.sh', 'install.ps1', 'install.cmd', 'VERSION',
                  *[f'docs/{language}policies/{name}.md' for language in ('', 'ko/')
                    for name in ('evaluator-artifact-contract', 'live-smoke-regression')]]
-    return _package_files(root, paths)
+    return _package_files(resolved, paths)
+
+
+def verified_saved_package_files(root: Path, *, addon: bool = False) -> list[str]:
+    """Return verified package-relative file names, failing closed if any cataloged file is missing, linked, or altered."""
+    resolved = Path(root).resolve()
+    if saved_package(resolved):
+        versions_link = locations.record_root() / 'versions'
+        if is_link_or_reparse_point(versions_link):
+            raise ValueError(f'Source version root is a link: {versions_link}')
+        versions = versions_link.resolve()
+        parts = resolved.relative_to(versions).parts
+        if not parts:
+            raise ValueError(f'Invalid preserved source package path: {resolved}')
+        folder = versions / parts[0]
+        prefix = resolved.relative_to(folder).as_posix() + '/'
+        return _checked_version_prefix_files(folder, prefix, strict_whole_package=True)
+    version_file = resolved.parent / 'version.json'
+    is_core_dir = resolved.name.lower() == 'core' if os.name == 'nt' else resolved.name == 'core'
+    if is_core_dir and os.path.lexists(version_file):
+        folder = resolved.parent
+        return _checked_version_prefix_files(folder, 'core/', strict_whole_package=is_sha256_hex(folder.name))
+    return _version_source_files(resolved, addon=addon)
 
 
 def _version_file_hashes(root: Path, destination: Path | None = None, *, addon: bool = False) -> dict[str, str]:
     """Hash the product files and, when capturing a version, verify their staged copies."""
     files = {}
+    read_root = io_path(root, walk=True)
+    write_root = io_path(destination, walk=True) if destination is not None else None
     for name in _version_source_files(root, addon=addon):
-        original = root / name
-        if not original.resolve().is_relative_to(root):
-            raise ValueError(f'Source entry escapes its package: {original}')
+        original = read_root / name
+        if not original.resolve().is_relative_to(read_root):
+            raise ValueError(f'Source entry escapes its package: {root / name}')
         before = install_transaction._file_hash(original)
-        if destination is not None:
-            copy = destination / name
-            if not copy.resolve().is_relative_to(destination.resolve()):
-                raise ValueError(f'Source entry escapes its package: {original}')
+        if write_root is not None:
+            copy = write_root / name
+            if not copy.resolve().is_relative_to(write_root.resolve()):
+                raise ValueError(f'Source entry escapes its package: {root / name}')
             copy.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(original, copy)
             if before != install_transaction._file_hash(copy) or before != install_transaction._file_hash(original):
-                raise ValueError(f'Source changed while preserving it: {original}')
+                raise ValueError(f'Source changed while preserving it: {root / name}')
         files[name] = before
     if not files:
         raise ValueError(f'No source files found for {root}')
@@ -442,7 +488,7 @@ def _unchanged_version(folder: Path) -> bool:
     """Only an intact source version without extra user files is eligible for pruning."""
     try:
         files = _version_metadata(folder)['files']
-        return (not unrecorded_copy_content(folder, [*files, 'version.json'])
+        return (not unrecorded_copy_content(io_path(folder, walk=True), [*files, 'version.json'])
                 and not _missing_version_entries(folder, files))
     except (OSError, ValueError, KeyError, TypeError):
         return False
@@ -450,7 +496,7 @@ def _unchanged_version(folder: Path) -> bool:
 
 def _version_entry_exists(path: Path, *, directory: bool) -> bool:
     try:
-        info = path.lstat()
+        info = io_path(path).lstat()
     except FileNotFoundError:
         return False
     if (getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
@@ -459,16 +505,21 @@ def _version_entry_exists(path: Path, *, directory: bool) -> bool:
     return True
 
 
-def _version_metadata(folder: Path) -> dict:
+def _version_metadata(folder: Path, *, verify_name: bool = True) -> dict:
     metadata = folder / 'version.json'
     if not _version_entry_exists(metadata, directory=False):
         raise _missing_version_error(metadata)
-    saved = json.loads(metadata.read_text(encoding='utf-8'))
+    saved = json.loads(io_path(metadata).read_text(encoding='utf-8'), object_pairs_hook=unique_json_object)
     files = saved.get('files') if isinstance(saved, dict) else None
-    if (isinstance(files, dict) and files and _version_hash(files) == folder.name
-            and all(isinstance(digest, str) and re.fullmatch('[0-9a-f]{64}', digest) for digest in files.values())):
-        return saved
-    raise ValueError(f'Preserved source file list is missing or has changed: {metadata}')
+    if (not isinstance(files, dict) or not files or not all(map(is_sha256_hex, files.values()))
+            or (verify_name and _version_hash(files) != folder.name)):
+        raise ValueError(f'Preserved source file list is missing or has changed: {metadata}')
+    for name in files:
+        relative = Path(name)
+        if ('\\' in name or relative.anchor or '..' in relative.parts or not relative.parts
+                or relative.as_posix() != name):
+            raise ValueError(f'Invalid preserved source entry in {folder}: {name}')
+    return saved
 
 
 def _has_installer(package: Path) -> bool:
@@ -503,6 +554,8 @@ def _missing_version_entries(folder: Path, files: dict[str, str]) -> list[Path]:
     directories = set()
     regular = {}
     for name, digest in files.items():
+        if not isinstance(name, str) or '\\' in name:
+            raise ValueError(f'Invalid preserved source entry in {folder}: {name}')
         relative = Path(name)
         if relative.anchor or '..' in relative.parts or not relative.parts or relative.as_posix() != name:
             raise ValueError(f'Invalid preserved source entry in {folder}: {name}')
@@ -519,7 +572,7 @@ def _missing_version_entries(folder: Path, files: dict[str, str]) -> list[Path]:
         if not _version_entry_exists(path, directory=relative in directories):
             absent.add(relative)
             missing.append(relative)
-        elif relative in regular and install_transaction._file_hash(path) != regular[relative]:
+        elif relative in regular and install_transaction._file_hash(io_path(path)) != regular[relative]:
             raise ValueError(f'Preserved source version has changed: {path}')
     return missing
 
@@ -664,7 +717,7 @@ def prepare_source(ctx: 'Context', *, provenance: dict | None = None,
             if missing:
                 from retired_assets import _restore_no_replace
                 for relative in missing:
-                    _restore_no_replace(stage / relative, folder / relative)
+                    _restore_no_replace(io_path(stage / relative, walk=True), io_path(folder / relative, walk=True))
         else:
             # The complete file set moves into place; a failed copy never becomes a saved version.
             install_transaction._write_json(stage / 'version.json', saved)
@@ -686,8 +739,8 @@ def finalize_source(ctx: 'Context', folder: Path, platforms: list[str]) -> list[
     for destination, entry in record.get('targets', {}).items():
         if not set(platforms).intersection(entry.get('used_by', [])):
             continue
-        original = Path(entry['source']).resolve()
-        if original.is_relative_to(folder):
+        original = io_path(entry['source'], walk=True).resolve()
+        if original.is_relative_to(io_path(folder, walk=True)):
             # Commands record rendered bytes; their source identifies the bootstrap template.
             expected = entry.get('files') if entry.get('kind') == 'command' else content_digest.tree(original)
             if expected != content_digest.tree(destination):
@@ -741,7 +794,7 @@ def finalize_source(ctx: 'Context', folder: Path, platforms: list[str]) -> list[
             active[obsolete] = set(consumers)
             continue
         try:
-            shutil.rmtree(obsolete)
+            shutil.rmtree(io_path(obsolete, walk=True))
         except OSError as exc:
             raise OSError(f'Source version saved at {folder}; previous version cleanup failed for {obsolete}: {exc}') from exc
     remaining = [path for path in root.iterdir() if path.is_dir() and not path.name.startswith('.')]
@@ -778,6 +831,26 @@ def recorded_core() -> tuple[dict, dict[str, list[str]]]:
     return record, installed_core_selection(record, record_path)
 
 
+def managed_adapter_hosts(home: Path | None = None) -> tuple[str, ...]:
+    """Return installed adapter hosts recorded in `~/.ghost-alice/adapters/manifest.json`."""
+    from installer import adapter_inventory
+    from installer.adapter_model import MANIFEST
+
+    base_home = locations.home() if home is None else Path(home)
+    ghost = base_home / ".ghost-alice" if home is not None else locations.record_root()
+    raw = adapter_inventory.read_external_local(base_home / MANIFEST, ghost)
+    if raw is None:
+        return ()
+    manifest = adapter_inventory.load_manifest(raw, base_home)
+    found: set[str] = set()
+    for item in manifest.get("profiles", ()):
+        if item == "antigravity":
+            found.add("antigravity")
+        elif isinstance(item, str) and item.startswith("aside:"):
+            found.add("aside")
+    return tuple(host for host in locations.PROJECT_ADAPTER_PLATFORMS if host in found)
+
+
 def for_platform(choices: dict, platform: str | None) -> dict:
     if platform is None:
         return choices
@@ -785,15 +858,41 @@ def for_platform(choices: dict, platform: str | None) -> dict:
 
 
 def reinstall_selection(package: Path | None, *, core: tuple[dict, dict] | None = None,
-                        platform: str | None = None) -> dict | None:
-    """Update (no package) selects installed skills. A saved package also resumes its own unfinished choices."""
+                        platform: str | None = None, managed_adapters: tuple[str, ...] | list[str] | None = None) -> dict | None:
+    """Update (no package) selects installed skills or managed adapters. A saved package also resumes its own unfinished choices."""
     from installer.selection import ALL_SKILLS, leaf_names, skills_to_reinstall
     if package is not None and not saved_package(package):
         return None
     record, installed = core if core is not None else recorded_core()
+    if platform in locations.PROJECT_ADAPTER_PLATFORMS:
+        managed = tuple(managed_adapters) if managed_adapters is not None else managed_adapter_hosts()
+        if package is None:
+            if platform in managed:
+                return {platform: []}
+            raise ValueError(f'Update found no installed {platform} adapter to update')
+        saved = json.loads((package.parent / 'version.json').read_text())
+        active = record.get('installer', {}).get('active_root')
+        pending_choice = (
+            saved.get('status') == 'candidate'
+            and active
+            and _same_folder(Path(active), package)
+            and platform in (saved.get('selections') or {})
+        )
+        if platform in managed or pending_choice:
+            return {platform: []}
+        return None
+    has_adapters = locations.install_state_path("adapters").is_file()
+    if not has_adapters and platform is None:
+        if managed_adapters is not None:
+            has_adapters = bool(managed_adapters)
+        else:
+            try:
+                has_adapters = bool(managed_adapter_hosts())
+            except (OSError, ValueError):
+                has_adapters = False
     # A user-wide install can start with only Aside or Antigravity. Include newly
     # initialized hosts on the next default update without widening a skill selection.
-    if platform is None and locations.install_state_path("adapters").is_file():
+    if platform is None and has_adapters:
         installed = dict(installed)
         for host in locations.detect_present_platforms():
             installed.setdefault(host, list(ALL_SKILLS))
@@ -811,7 +910,7 @@ def reinstall_selection(package: Path | None, *, core: tuple[dict, dict] | None 
         for host, names in (saved.get('selections') or {}).items():
             selected[host] = leaf_names([*selected.get(host, ()), *names])
     if not selected:
-        if platform is None and locations.install_state_path("adapters").is_file():
+        if platform is None and has_adapters:
             return {}
         raise ValueError('This saved package has no recorded Core selection; name the host and skills to reinstall')
     selected_for_host = for_platform(selected, platform)

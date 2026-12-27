@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from importlib.util import resolve_name
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ RUNTIME_MODULES = (
     "agent_visibility_policy", "work_impact_projection", "completion_check_validator",
     "context_lifecycle", "response_context_use", "claude_context_adapter", "native_transcript", "source_lookup",
     "context_gateway", "codex_transcript_adapter", "transcript_adapters",
+    "platforms.antigravity.observe", "platforms.antigravity.intent", "platforms.aside.sync",
 )
 INSTALLER_MODULES = (
     "install_hooks", "addon_installer", "addon_uninstall", "addon_registry", "addon_migration",
@@ -39,7 +41,12 @@ GATEWAY_MODULES = ("context_gateway_install", "context_gateway_plan", "context_g
 # The install-record writer uses the existing publication journal for format promotion;
 # reading the record does not import or invoke that installation transaction.
 SHARED_MODULES = {
+    "antigravity_observation": set(),
     "codex_config_toml": {"_vendor"},
+    "binding_validation": {"install_destination"},
+    "runtime_resolver": {"codex_config_toml", "install_destination"},
+    "service_exec_spec": set(),
+    "session_identity": set(),
     "hook_definitions": set(),
     "install_lock": {"file_lock"},
     "content_digest": set(),
@@ -49,34 +56,117 @@ SHARED_MODULES = {
     "file_lock": set(),
     "pending_manifest": {"atomic_write", "file_lock", "install_destination"},
 }
+REPO_ROOT = SHARED.parent
+PHASE_A_ZERO_REGEX_FILES = (
+    SHARED / "binding_validation.py",
+    SHARED / "runtime_resolver.py",
+    SHARED / "service_exec_spec.py",
+    SHARED / "hook_definitions.py",
+    SHARED / "hook_profile_gate.py",
+    SHARED / "session_identity.py",
+    SHARED / "strict_session_log.py",
+    SHARED / "context_gateway_plan.py",
+    SHARED / "install_hooks.py",
+    SHARED / "install_doctor.py",
+    SHARED / "installer" / "aside_login.py",
+    SHARED / "installer" / "adapters.py",
+    SHARED / "installer" / "adapter_model.py",
+    SHARED / "installer" / "adapter_inventory.py",
+    SHARED / "installer" / "adapter_plan.py",
+    SHARED / "installer" / "hosts.py",
+    REPO_ROOT / "platforms" / "antigravity" / "plugin.py",
+    REPO_ROOT / "platforms" / "antigravity" / "project.py",
+    REPO_ROOT / "platforms" / "antigravity" / "intent.py",
+    REPO_ROOT / "platforms" / "aside" / "sync.py",
+)
 # The installer package (`_shared/installer/*.py`) is the installer layer too; it runs
 # the entry points above as child processes and imports none of the runtime.
 INSTALLER_PACKAGE_FILES = tuple(sorted((SHARED / "installer").glob("*.py")))
+PLATFORM_RENDERERS = tuple(REPO_ROOT / "platforms" / "antigravity" / file for file in ("plugin.py", "project.py"))
+
+
+def _import_targets(source: str, package: str = ""):
+    """Include module imports inside functions and submodules named in from-imports."""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield alias.name, node.lineno
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level and package:
+                module = resolve_name("." * node.level + module, package)
+            if module:
+                yield module, node.lineno
+                for alias in node.names:
+                    yield f"{module}.{alias.name}", node.lineno
 
 
 def _imported_modules(path: Path) -> list[tuple[str, int]]:
-    """Every module name a file imports, at module level or inside a function."""
-    found = []
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8", errors="replace"))):
-        if isinstance(node, ast.Import):
-            found.extend((alias.name.split(".")[0], node.lineno) for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            found.append((node.module.split(".")[0], node.lineno))
-    return found
+    return [(name.split(".")[0], line) for name, line in _import_targets(path.read_text(encoding="utf-8"))]
+
+
+def _layer_violations(paths, forbidden):
+    violations = []
+    for path in paths:
+        relative = path.relative_to(REPO_ROOT)
+        package = ".".join(relative.parent.parts)
+        for name, line in _import_targets(path.read_text(encoding="utf-8"), package):
+            target = name.removeprefix("_shared.")
+            if target in forbidden or target.split(".")[0] in forbidden:
+                violations.append(f"{relative}:{line} -> {target}")
+    return violations
 
 
 class LayerRuleTests(unittest.TestCase):
+    def test_import_targets_include_qualified_aliased_and_relative_runtime_imports(self):
+        for source in (
+            "import platforms.antigravity.observe as observer",
+            "from platforms.antigravity import observe as observer",
+            "from platforms.antigravity.observe import SUPPORTED_EVENTS",
+            "from .observe import SUPPORTED_EVENTS",
+            "from . import observe",
+        ):
+            with self.subTest(source=source):
+                self.assertIn(("platforms.antigravity.observe", 1), list(_import_targets(source, "platforms.antigravity")))
+
     def test_runtime_modules_do_not_import_installer_modules(self):
-        violations = [f"{name}:{line} -> {target}" for name in RUNTIME_MODULES if (SHARED / f"{name}.py").is_file()
-                      for target, line in _imported_modules(SHARED / f"{name}.py") if target in INSTALLER_MODULES]
-        self.assertEqual(violations, [])
+        files = [SHARED / f"{name}.py" for name in RUNTIME_MODULES if (SHARED / f"{name}.py").is_file()]
+        self.assertEqual(_layer_violations(files, INSTALLER_MODULES), [])
 
     def test_installer_modules_do_not_import_runtime_modules(self):
         files = [SHARED / f"{name}.py" for name in INSTALLER_MODULES if (SHARED / f"{name}.py").is_file()]
         files.extend(INSTALLER_PACKAGE_FILES)
-        violations = [f"{path.relative_to(SHARED)}:{line} -> {target}" for path in files
-                      for target, line in _imported_modules(path) if target in RUNTIME_MODULES]
-        self.assertEqual(violations, [])
+        files.extend(PLATFORM_RENDERERS)
+        self.assertEqual(_layer_violations(files, RUNTIME_MODULES), [])
+
+    def test_project_installer_loads_no_runtime_observer(self):
+        proc = subprocess.run(
+            [sys.executable, "-I", "-B", "-c",
+             "import sys\n"
+             "sys.path.insert(0, sys.argv[1])\n"
+             "from installer.adapter_transaction import _antigravity_project_modules\n"
+             "_antigravity_project_modules()\n"
+             "print('platforms.antigravity.observe' in sys.modules)", str(SHARED)],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "False")
+
+    def test_incomplete_observer_ignores_unrelated_schema_and_stays_passive(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            observer = root / ".agents/ghost-alice/observe.py"
+            observer.parent.mkdir(parents=True)
+            observer.write_bytes((REPO_ROOT / "platforms/antigravity/observe.py").read_bytes())
+            (root / "antigravity_observation.py").write_text("raise AssertionError('unrelated')", encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-X", "utf8", str(observer)],
+                cwd=root, env=dict(os.environ, PYTHONPATH=folder), capture_output=True, timeout=10,
+                input=b'{"hookEventName":"SessionStart"}',
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), b"{}")
+            self.assertFalse((observer.parent / "observations").exists())
 
     def test_installer_package_shadows_no_standard_library_name(self):
         # `python _shared/installer/cli.py` puts the package directory first on sys.path, so a module named like
@@ -119,6 +209,43 @@ class LayerRuleTests(unittest.TestCase):
 
     def test_no_module_is_both_shared_and_in_a_layer(self):
         self.assertEqual(set(SHARED_MODULES) & (set(RUNTIME_MODULES) | set(INSTALLER_MODULES)), set())
+
+    def test_installer_package_never_imports_scripts_or_project_adapters(self):
+        violations = [
+            f"{path.relative_to(SHARED)}:{line} -> {target}"
+            for path in INSTALLER_PACKAGE_FILES
+            for target, line in _imported_modules(path)
+            if target in {"scripts", "project_adapters"}
+        ]
+        self.assertEqual(violations, [])
+
+    def test_adapter_plan_imports_no_impure_io_or_subprocess_modules(self):
+        plan_path = SHARED / "installer" / "adapter_plan.py"
+        forbidden = {"os", "subprocess", "shutil", "tempfile", "atomic_write", "scripts"}
+        violations = [
+            f"adapter_plan.py:{line} -> {target}"
+            for target, line in _imported_modules(plan_path)
+            if target in forbidden
+        ]
+        self.assertEqual(violations, [])
+
+    def test_platform_adapters_never_import_installer_modules(self):
+        adapter_files = (
+            *PLATFORM_RENDERERS,
+            REPO_ROOT / "platforms" / "antigravity" / "observe.py",
+            REPO_ROOT / "platforms" / "antigravity" / "intent.py",
+            REPO_ROOT / "platforms" / "aside" / "sync.py",
+        )
+        self.assertEqual(_layer_violations(adapter_files, INSTALLER_MODULES), [])
+
+    def test_phase_a_zero_regex_modules_do_not_import_re(self):
+        violations = [
+            f"{path.relative_to(REPO_ROOT)}:{line}"
+            for path in PHASE_A_ZERO_REGEX_FILES
+            for target, line in _imported_modules(path)
+            if target == "re"
+        ]
+        self.assertEqual(violations, [])
 
 
 class HookNameTests(unittest.TestCase):

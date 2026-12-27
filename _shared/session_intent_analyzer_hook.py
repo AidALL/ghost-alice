@@ -10,6 +10,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+_SHARED_DIR = str(Path(__file__).resolve().parent)
+if _SHARED_DIR not in sys.path:
+    sys.path.insert(0, _SHARED_DIR)
 
 import ledger_access
 import install_destination

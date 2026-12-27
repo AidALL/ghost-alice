@@ -149,6 +149,7 @@ class RecordMoveTests(unittest.TestCase):
                 (['python3', '/runtime/completion_assessment.py', 'record-response'], 'could not check')):
             with self.subTest(argv=argv), \
                     mock.patch.object(record_move.hosts.sys, 'platform', 'darwin'), \
+                    mock.patch.object(record_move.hosts.os, 'getuid', return_value=1000, create=True), \
                     mock.patch.object(record_move.hosts.runner, 'run_command', return_value=ToolResult(0,
                         '10 1 /Applications/Codex.app/Contents/MacOS/Codex\n11 1 /usr/bin/python3\n')), \
                     mock.patch.object(record_move.hosts, '_process_argv', return_value=argv):

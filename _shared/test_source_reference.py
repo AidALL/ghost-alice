@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 import source_reference
+from symlink_testing import fixture_symlink
 
 
 class CanonicalFormAndDigestTest(unittest.TestCase):
@@ -204,7 +205,7 @@ class RelocatedFileReferenceTest(unittest.TestCase):
 
     def test_original_locator_through_surviving_ancestor_alias_reads_moved_file(self):
         alias = self.home / 'alias'
-        alias.symlink_to(self.home, target_is_directory=True)
+        fixture_symlink(alias, self.home, target_is_directory=True)
         reference = source_reference.reference_source(str(alias / 'A/evidence/proof.txt'))
         shutil.rmtree(self.old)
         self.assertEqual(source_reference.source_text(reference, storage_root=self.current), 'original proof\n')

@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import install_destination
 from installer_assets import write_ownership_marker
 from installer_testing import destination_fixture, installer_env
+from symlink_testing import fixture_symlink
 import retired_assets
 import uninstall_cleanup
 
@@ -171,7 +172,7 @@ class RetirementTests(unittest.TestCase):
         old = self.root / 'old-checkout/jailbreak-detector'
         old.parent.mkdir()
         asset = self.skills / 'jailbreak-detector'
-        asset.symlink_to(old)
+        fixture_symlink(asset, old, target_is_directory=True)
         self.assertEqual(self.retire(asset)['action'], 'preserved')
         manifest = self.ghost / 'install-state/codex.json'
         manifest.parent.mkdir(parents=True)
@@ -198,7 +199,7 @@ class RetirementTests(unittest.TestCase):
         target = self.source / asset.name
         target.mkdir()
         (target / 'SKILL.md').write_bytes(b'checkout')
-        asset.symlink_to('../source/jailbreak-detector', target_is_directory=True)
+        fixture_symlink(asset, Path('../source/jailbreak-detector'), target_is_directory=True)
         self.assertEqual(self.retire(asset)['action'], 'retired-managed')
         self.assertFalse(asset.is_symlink())
         self.assertEqual((target / 'SKILL.md').read_bytes(), b'checkout')
@@ -209,7 +210,7 @@ class RetirementTests(unittest.TestCase):
         folder = self.ghost / 'deprecated-skill-backups'
         backup = folder / ('a' * 32) / 'jailbreak-detector'
         backup.parent.mkdir(parents=True)
-        backup.symlink_to(self.source / backup.name)
+        fixture_symlink(backup, self.source / backup.name, target_is_directory=True)
         events = self.ghost / 'install-state/codex-events.jsonl'
         events.parent.mkdir()
         events.write_text(json.dumps(dict(action='retired-managed', phase='moved',
@@ -217,7 +218,7 @@ class RetirementTests(unittest.TestCase):
             backup_path=str(backup), link_target=str(backup.readlink()))) + '\n')
         unrelated = folder / ('b' * 32) / backup.name
         unrelated.parent.mkdir()
-        unrelated.symlink_to(self.root / 'private')
+        fixture_symlink(unrelated, self.root / 'private', target_is_directory=True)
         for host in ('claude', 'codex'):
             rows = uninstall_cleanup.cleanup_obsolete_copies(
                 root=self.ghost, platform=host, completed=[], after_verified_install=True)
@@ -230,13 +231,17 @@ class RetirementTests(unittest.TestCase):
         folder = self.ghost / 'deprecated-skill-backups'
         folder.mkdir(parents=True)
         link = folder / 'session-intent-guard-20260101T120000Z'
-        link.symlink_to(self.root / 'unknown')
+        linked = False
+        with self.subTest(fixture='unattributed dated link'):
+            fixture_symlink(link, self.root / 'unknown', target_is_directory=True)
+            linked = True
         changed = self.asset('harness-security-scan', modified=True)
         saved = changed.rename(folder / 'harness-security-scan-20260101T120000Z')
         rows = uninstall_cleanup.cleanup_obsolete_copies(
             root=self.ghost, platform='codex', completed=[], after_verified_install=True)
-        self.assertEqual([item['action'] for item in rows], ['preserved', 'preserved'])
-        self.assertTrue(link.is_symlink())
+        self.assertEqual([item['action'] for item in rows], ['preserved'] * (2 if linked else 1))
+        if linked:
+            self.assertTrue(link.is_symlink())
         self.assertEqual((saved / 'SKILL.md').read_text(), 'user change\n')
 
     def test_retry_removes_only_the_empty_retirement_folder(self):
@@ -332,7 +337,13 @@ class RetirementTests(unittest.TestCase):
         asset = self.asset()
         (asset / '__pycache__').mkdir()
         (asset / '__pycache__/private.txt').write_text('keep\n')
-        (asset / 'external').symlink_to(self.root / 'not-owned')
+        link_target = None
+        with self.subTest(fixture='external link'):
+            fixture_symlink(asset / 'external', self.root / 'not-owned')
+            link_target = os.readlink(asset / 'external')
+        if link_target is None:
+            # Trigger review even without link privileges so resume still checks the excluded file.
+            (asset / 'external').write_bytes(b'user content')
         original = retired_assets._rename_path
         def moved_then_stop(source, destination):
             original(source, destination)
@@ -346,7 +357,10 @@ class RetirementTests(unittest.TestCase):
         result = self.retire(asset)
         self.assertEqual(result['action'], 'retired-incomplete')
         self.assertIn('changed', result['reason'])
-        self.assertEqual(os.readlink(backup / 'external'), str(self.root / 'not-owned'))
+        if link_target is not None:
+            self.assertEqual(os.readlink(backup / 'external'), link_target)
+        else:
+            self.assertEqual((backup / 'external').read_bytes(), b'user content')
         self.release.assert_not_called()
 
     def test_shared_discovery_path_keeps_files_and_reports_incomplete_retirement(self):
@@ -480,7 +494,8 @@ class RetirementTests(unittest.TestCase):
                 private = asset / relative
                 private.parent.mkdir(parents=True)
                 if private.name == 'private-link':
-                    private.symlink_to('../private-document')
+                    fixture_symlink(private, Path('../private-document'))
+                    link_target = os.readlink(private)
                 else:
                     private.write_bytes(b'only user copy\n')
                 result = self.retire(asset)
@@ -490,7 +505,7 @@ class RetirementTests(unittest.TestCase):
                 self.assertEqual(result['ownership'], 'externally-modified-managed')
                 self.assertTrue(any(entry['backup_path'] == str(backup) for entry in self.entries()))
                 if private.name == 'private-link':
-                    self.assertEqual(os.readlink(backup / relative), '../private-document')
+                    self.assertEqual(os.readlink(backup / relative), link_target)
                 else:
                     self.assertEqual((backup / relative).read_bytes(), b'only user copy\n')
 

@@ -2,10 +2,9 @@
 
 Apply this block only when the actual host is Aside. Paths are relative to the project root.
 
-- Before the first task, read `.agents/ghost-alice/common-governance.md`, the shared contract.
-- This project supplies instructions, skills and a local reader. The operator can select a single task or enable observation of new tasks in this project. These instructions do not start a watcher.
-- When the operator supplies the exact current task ID and numeric profile for recording, request the open input receipt via `python -B .agents/ghost-alice/aside_sync.py --profile PROFILE --session-id TASK_ID --receipt`. Use only the returned coordinates for this turn. If the task or receipt is unavailable, leave the binding unresolved. Never select a task by recency.
-- If the operator instead provides a one-turn exchange folder, read its `receipt.json` and verify the task ID. Use this mode only for a single normal execution unit with one user-supplied criterion and no remaining items. Write `selection.json` with exactly six strings (`input_event_id` copied from the receipt, `current_goal`, `work_unit_id`, `criterion`, `boundary_ref`, `reason`). Confirm the same input and `ready` in `result.json` before claiming registration. Never search for exchange folders.
-- If a needed skill is missing from automatic discovery, read `.agents/skills/<name>/SKILL.md` directly.
-- Without an actual receipt from this session, do not infer that a record was saved, a hook ran or approval was granted.
-- Limit these instructions to this project. They make no claims about the Aside account or general chats.
+- Read `.agents/ghost-alice/common-governance.md` before actionable work; it owns the shared contract.
+- This project installs instructions, skills, and a local Aside reader; these instructions never start a watcher.
+- When the operator supplies an exact current task ID and canonical numeric profile for recording, request the open input receipt via `python -I -B -X utf8 .agents/ghost-alice/aside_sync.py --profile PROFILE --session-id TASK_ID --receipt` and use only the returned coordinates for this turn.
+- If the operator provides a one-turn exchange folder, read its `receipt.json`, verify the task ID, write `selection.json` with the six required strings (`input_event_id` copied from the receipt, `current_goal`, `work_unit_id`, `criterion`, `boundary_ref`, `reason`), and verify `result.json` reports the same input and `ready`.
+- If a required skill is not auto-discovered, read `.agents/skills/<name>/SKILL.md` directly.
+- Limit these host instructions to this project; they make no claims about the Aside account or general chats.

@@ -48,6 +48,29 @@ def _create_windows_junction(test_case: unittest.TestCase, source: Path, link: P
 
 
 class ResolutionTest(unittest.TestCase):
+    def test_deep_saved_addon_resolves_and_provisions_without_rewriting_source_paths(self):
+        from source_reference import io_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            package = root / "versions" / ("a" * 100) / "addons" / ("b" * 100)
+            self.assertGreater(len(str(package / "addons/rich/commands/richcmd.md")), 260)
+            try:
+                shutil.copytree(RICH, io_path(package, walk=True))
+                target, = ai.load_addon_targets([package], platform="claude")
+                addon = package / "addons/rich"
+                self.assertEqual(target.addon_root, addon)
+                maps = ai._addon_root_source_maps(addon, "rich")
+                for kind, name, relative in (("command", "richcmd", "commands/richcmd.md"),
+                                             ("resource", "ref.txt", "resources/ref.txt")):
+                    with self.subTest(kind=kind):
+                        src = maps[kind][name]
+                        self.assertEqual(src, addon / relative)
+                        ai._safe_provision(str(src), root, root / name, {})
+                        self.assertEqual((root / name).read_bytes(), (RICH / "addons/rich" / relative).read_bytes())
+            finally:
+                shutil.rmtree(io_path(root / "versions", walk=True))
+
     def test_commands_and_resources_resolve_onto_target(self):
         targets = ai.load_addon_targets([RICH], platform="claude")
         target = next(t for t in targets if t.name == "richskill")

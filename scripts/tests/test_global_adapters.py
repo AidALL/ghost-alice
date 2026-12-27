@@ -16,14 +16,16 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "_shared"))
 from installer import adapters, locations, selection, source
-from installer_testing import checkout_copy, installer_env, select_windows_installer_python
+from installer_testing import checkout_copy, installer_env, installer_observations, select_windows_installer_python
 from scripts.tests.test_aside_profile import SCHEMA, USER, PROMPT, REPLY
 from scripts.tests.test_ag_reply import PROMPT as AG_PROMPT, user, reply
 
 
 class Profiles(unittest.TestCase):
     def setUp(self):
+        self.enterContext(installer_observations())
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, XDG_CONFIG_HOME=str(self.home / ".config")))
         self.enterContext(patch.object(locations, "home", return_value=self.home))
         self.ag = self.home / ".gemini/config"
         self.ag.mkdir(parents=True)
@@ -115,10 +117,10 @@ class Profiles(unittest.TestCase):
             item = self.home / f"Library/LaunchAgents/org.ghost-alice.aside.{profile}.plist"
             args = plistlib.loads(item.read_bytes())["ProgramArguments"]
             launcher = self.runtime / f"bin/Ghost-ALICE Aside {profile}"
-            self.assertEqual(args[:4], [str(launcher), "-I", "-B", str(self.home / adapters.READER)])
+            self.assertEqual(args[:6], [str(launcher), "-I", "-B", "-X", "utf8", str(self.home / adapters.READER)])
             self.assertEqual(launcher.stat().st_mode & 0o777, 0o700)
-            probe = [args[0], "-I", "-B", "-c", "import json, sys; print(json.dumps(sys.argv[1:]))", *args[3:]]
-            self.assertEqual(json.loads(subprocess.check_output(probe)), args[3:])
+            probe = [args[0], "-I", "-B", "-X", "utf8", "-c", "import json, sys; print(json.dumps(sys.argv[1:]))", *args[5:]]
+            self.assertEqual(json.loads(subprocess.check_output(probe)), args[5:])
         adapters.sync("repair")
         adapters.sync("uninstall")
         self.assertFalse(self.runtime.exists())
@@ -243,7 +245,7 @@ class FullInstaller(unittest.TestCase):
         env = installer_env(home)
         env.update(GIT_ALLOW_PROTOCOL="file", GHOST_ALICE_INSTALL_LOCALE="en")
         if os.name == "nt":
-            select_windows_installer_python(self, env)
+            select_windows_installer_python(self, env, observe_watcher=True)
         if native:
             (home / ".claude").mkdir()
             (home / ".codex").mkdir()
@@ -265,7 +267,7 @@ class FullInstaller(unittest.TestCase):
                        ["bash", str(script) + ("" if installed else ".sh")])
             result = subprocess.run([*command, *args],
                                     env=env, cwd=repo, stdin=subprocess.DEVNULL, capture_output=True,
-                                    encoding="utf-8", errors="replace", timeout=180)
+                                    encoding="utf-8", errors="replace", timeout=420 if os.name == "nt" else 180)
             self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-2500:])
             return result.stdout + result.stderr
 
@@ -306,8 +308,11 @@ class FullInstaller(unittest.TestCase):
                             ("Stop", [user(0), reply(1, "test reply")])):
             if rows:
                 transcript.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in rows))
+            event_payload = dict(payload, hookEventName=event)
+            if event == "Stop":
+                event_payload.update(terminationReason="NO_TOOL_CALL", fullyIdle=True, continuationActive=False)
             result = subprocess.run(handlers[event][0]["command"], shell=True, env=env, cwd=project,
-                                    input=json.dumps(dict(payload, hookEventName=event)).encode(),
+                                    input=json.dumps(event_payload).encode(),
                                     capture_output=True, check=True, timeout=15)
             if event == "SessionStart":
                 self.assertIn("injectSteps", json.loads(result.stdout))

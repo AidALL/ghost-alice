@@ -7,49 +7,37 @@ import sys
 import tempfile
 
 
-INVOCATION_EVENTS = ("PreInvocation", "PostInvocation")
-SUPPORTED_EVENTS = ("SessionStart", *INVOCATION_EVENTS, "PreToolUse", "PostToolUse", "Stop")
-STOP_REASONS = frozenset({
-    "NO_TOOL_CALL", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED",
-    "ERROR", "USER_CANCELED", "TERMINAL_STEP_TYPE", "TERMINAL_CUSTOM_HOOK", "INJECTED_RESPONSE",
-})
 MAX_INPUT = 1024 * 1024
 
 
-def normalize_event(payload: object) -> dict | None:
-    if not isinstance(payload, dict):
-        return None
-    event = payload.get("hookEventName")
-    if not isinstance(event, str) or event not in SUPPORTED_EVENTS:
-        return None
-    record = {"event": event}
-    if event in INVOCATION_EVENTS:
-        invocation = payload.get("invocationNum")
-        if type(invocation) is int and invocation >= 0:
-            record["invocation"] = invocation
-    elif event == "Stop":
-        reason = payload.get("terminationReason")
-        record["reason"] = reason if isinstance(reason, str) and reason in STOP_REASONS else "UNKNOWN"
-        if isinstance(payload.get("fullyIdle"), bool):
-            record["fullyIdle"] = payload["fullyIdle"]
-    return record
+def _local_schema_dir() -> Path:
+    """Find the shipped schema under isolated Python, independent of the working directory."""
+    base = Path(__file__).absolute().parent
+    if base.name == "antigravity" and base.parent.name == "platforms":
+        root = base.parent.parent
+    else:
+        root = base.parent / "skills"
+    shared = root / "_shared"
+    for folder in (base.parent, base, root, shared):
+        info = folder.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ImportError("Invalid observation schema directory")
+    info = (shared / "antigravity_observation.py").lstat()
+    if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ImportError("Invalid observation schema")
+    return shared
 
 
-def is_sample(data: bytes, event: str) -> bool:
-    """Recognize only the exact output of this observer before replacing or cleaning up a file."""
+if __name__ == "__main__":
     try:
-        sample = json.loads(data)
-        if not isinstance(sample, dict):
-            return False
-        normalized = normalize_event({
-            "hookEventName": event,
-            "terminationReason": sample.get("reason"),
-            "invocationNum": sample.get("invocation"),
-            "fullyIdle": sample.get("fullyIdle"),
-        })
-        return data == json.dumps(normalized).encode("ascii") + b"\n"
-    except (ValueError, RecursionError):
-        return False
+        sys.path.insert(0, str(_local_schema_dir()))
+        from antigravity_observation import encode_sample, is_sample, normalize_event
+    except (ImportError, OSError, SyntaxError):
+        # An incomplete project installation must not interrupt the host.
+        print("{}")
+        raise SystemExit(0)
+else:
+    from _shared.antigravity_observation import encode_sample, is_sample, normalize_event
 
 
 def save(record: dict) -> None:
@@ -80,7 +68,7 @@ def save(record: dict) -> None:
     temp = Path(handle.name)
     try:
         with handle:
-            handle.write(json.dumps(record).encode("ascii") + b"\n")
+            handle.write(encode_sample(record))
         os.replace(temp, target)
     finally:
         temp.unlink(missing_ok=True)

@@ -41,6 +41,9 @@ class AsideProfile(unittest.TestCase):
         adapters = self.home / '.ghost-alice/adapters'
         script = adapters / 'bin/aside_sync.py'
         script.parent.mkdir(parents=True)
+        (adapters.parent / 'config.json').write_text(json.dumps({
+            'install_locations': {'aside': {'ghost_root': str(adapters.parent), 'ledger_root': str(self.ledger)}}
+        }), encoding='utf-8')
         shutil.copyfile(ROOT / 'platforms/aside/sync.py', script)
         for name in ('_shared', 'session-intent-analyzer/scripts'):
             shutil.copytree(ROOT / name, adapters / 'skills' / name,

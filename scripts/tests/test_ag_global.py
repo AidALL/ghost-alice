@@ -28,7 +28,7 @@ class GlobalAntigravity(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.script = install(self.home / ".ghost-alice/adapters/bin")
-        self.ledger = self.home / "ledger"
+        self.ledger = self.home / ".ghost-alice/session-intent"
         self.project = self.home / "첫 프로젝트"
         self.project.mkdir()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_", "GHOST_ALICE_"))}
@@ -51,6 +51,8 @@ class GlobalAntigravity(unittest.TestCase):
         if not project_hook:
             command.append("--global")
         data = dict(payload, hookEventName=event, **changes)
+        if event == "Stop":
+            data.setdefault("continuationActive", False)
         process = subprocess.run(command, env=self.env, cwd=self.project, input=json.dumps(data).encode(),
                                  capture_output=True, check=True)
         self.assertEqual(process.stderr, b"")
@@ -68,6 +70,19 @@ class GlobalAntigravity(unittest.TestCase):
         with closing(sqlite3.connect(database, uri=True)) as db:
             return db.execute("SELECT input_event_id, input_text FROM core_input_texts WHERE session_id=? "
                               "ORDER BY event_sequence", (payload["conversationId"],)).fetchall()
+
+    def test_global_reader_rejects_foreign_ledger_and_honors_registered_location(self):
+        payload = self.conversation(self.project)
+        self.write(payload, user(0))
+        other = self.home / "another"
+        self.env["GHOST_ALICE_SESSION_INTENT_ROOT"] = str(other)
+        self.assertEqual(self.invoke(payload), {})
+        self.assertFalse(other.exists())
+        config = self.home / ".ghost-alice/config.json"
+        config.write_text(json.dumps({"install_locations": {"antigravity": {"ledger_root": str(other)}}}),
+                          encoding="utf-8")
+        self.assertIn("injectSteps", self.invoke(payload))
+        self.assertTrue((other / "ghost-state.sqlite3").is_file())
 
     def test_one_hook_handles_unrelated_projects_and_standalone_conversations(self):
         other = self.home / "another"
@@ -97,7 +112,7 @@ class GlobalAntigravity(unittest.TestCase):
         self.assertFalse((self.project / ".agents").exists())
         self.assertFalse((other / ".agents/ghost-alice").exists())
 
-    def test_project_and_global_delivery_share_turn_identity_and_recover_only_bound_history(self):
+    def test_project_and_global_delivery_share_turn_identity_and_confirm_only_same_turn(self):
         local = install(self.project / ".agents/ghost-alice")
         payload = self.conversation(self.project)
         earlier = [user(0), reply(1, "unbound"), user(2)]
@@ -108,15 +123,15 @@ class GlobalAntigravity(unittest.TestCase):
         self.invoke(payload)
         self.assertEqual(self.invoke(payload, project_hook=local), {})
         self.write(payload, *earlier, reply(3, "first"), user(4), reply(5, "second"))
-        self.invoke(payload, "Stop")
-        self.invoke(payload, "Stop", project_hook=local)
+        self.invoke(payload, "Stop", terminationReason="NO_TOOL_CALL", fullyIdle=True)
+        self.invoke(payload, "Stop", project_hook=local, terminationReason="NO_TOOL_CALL", fullyIdle=True)
         traces = self.traces(payload)
-        self.assertEqual([(t["turn_id"], t["text"]) for t in traces], [("2", "first"), ("4", "second")])
-        self.assertEqual(len({t["observed_input_id"] for t in traces}), 2)
+        self.assertEqual([(t["turn_id"], t["text"]) for t in traces], [("4", "second")])
+        self.assertEqual(len(self.inputs(payload)), 2)
         self.write(payload, *earlier)
         self.assertEqual(self.invoke(payload), {})
         self.assertEqual(self.traces(payload), traces)
-        self.assertEqual(self.inputs(payload), [(t["observed_input_id"], PROMPT) for t in traces])
+        self.assertEqual(self.inputs(payload)[-1], (traces[0]["observed_input_id"], PROMPT))
 
     def test_session_start_without_transcript_and_invalid_stop(self):
         payload = self.conversation()

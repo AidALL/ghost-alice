@@ -15,6 +15,7 @@ import json
 import os
 import sqlite3
 import sys
+import shutil
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -27,6 +28,9 @@ import install_doctor
 import addon_registry as reg
 import hash_utils
 import runtime_config
+
+
+DIRECTORY_READ_ERROR = "PermissionError" if os.name == "nt" else "IsADirectoryError"
 
 
 def _make_node_executable(node: Path) -> None:
@@ -263,7 +267,7 @@ class NodeRuntimeStatusTest(unittest.TestCase):
         self.assertIn("missing", detail)
         self.assertNotIn(str(codex_home_node), detail)
 
-    def test_active_registration_precedes_explicit_env_and_codex_config(self) -> None:
+    def test_explicit_env_precedes_active_registration_and_codex_config(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             env_node = root / "env" / "node"
@@ -308,8 +312,8 @@ class NodeRuntimeStatusTest(unittest.TestCase):
                 )
 
         self.assertEqual(status, install_doctor.STATUS_OK)
-        self.assertIn(f"runtime-config:claude:{registered_node.resolve()}", detail)
-        self.assertNotIn(str(env_node), detail)
+        self.assertIn(f"env:{env_node.resolve()}", detail)
+        self.assertNotIn(str(registered_node), detail)
         self.assertNotIn(str(codex_node), detail)
 
     def test_codex_config_is_used_when_active_registration_is_absent(self) -> None:
@@ -402,7 +406,7 @@ class NodeRuntimeStatusTest(unittest.TestCase):
                     self.assertEqual(status, install_doctor.STATUS_ERROR)
                     self.assertIn("missing", detail)
 
-    def test_invalid_higher_priority_fallback_skips_to_lower_valid_source(self) -> None:
+    def test_invalid_explicit_node_blocks_fallback_but_path_can_skip_invalid_candidates(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             invalid = root / "python"
@@ -488,10 +492,10 @@ class NodeRuntimeStatusTest(unittest.TestCase):
 
         self.assertEqual(path_to_env_status, install_doctor.STATUS_OK)
         self.assertIn(f"env:{env_node.resolve()}", path_to_env_detail)
-        self.assertEqual(env_to_env_status, install_doctor.STATUS_OK)
-        self.assertIn(f"env:{repl_node.resolve()}", env_to_env_detail)
-        self.assertEqual(env_to_codex_status, install_doctor.STATUS_OK)
-        self.assertIn(f"codex-config:{codex_node.resolve()}", env_to_codex_detail)
+        self.assertEqual(env_to_env_status, install_doctor.STATUS_ERROR)
+        self.assertIn("GHOST_ALICE_NODE", env_to_env_detail)
+        self.assertEqual(env_to_codex_status, install_doctor.STATUS_ERROR)
+        self.assertIn("GHOST_ALICE_NODE", env_to_codex_detail)
         self.assertEqual(path_to_path_status, install_doctor.STATUS_OK)
         self.assertEqual(which.call_args_list, [mock.call("node"), mock.call("node.exe")])
 
@@ -680,9 +684,9 @@ class NodeRuntimeRunPathCase(unittest.TestCase):
                 return_value=str(path_node) if path_node is not None else None,
             ),
             mock.patch.object(
-                install_doctor,
-                "_configured_node_runtime_from_codex_config",
-                return_value=codex_node,
+                install_doctor.runtime_resolver,
+                "_read_codex_node_path_value",
+                return_value=str(codex_node) if codex_node is not None else None,
             ),
             mock.patch.dict(
                 install_doctor.os.environ,
@@ -909,7 +913,7 @@ class NodeRuntimeRunPathTest(NodeRuntimeRunPathCase):
         self.assertIn("node-runtime: missing", output)
         self.assertNotIn(str(other_node), output)
 
-    def test_valid_active_registration_is_authoritative_over_all_fallbacks(self) -> None:
+    def test_valid_registration_beats_automatic_candidates_and_yields_to_explicit_env(self) -> None:
         registered_node = self._runtime("node", directory="registered")
         fallback_nodes = {
             "path": self._runtime("node", directory="path-fallback"),
@@ -923,11 +927,12 @@ class NodeRuntimeRunPathTest(NodeRuntimeRunPathCase):
             with self.subTest(source=source):
                 result, output = self._run("claude", **kwargs)
                 self.assertEqual(result, 0, output)
-                self.assertIn(
-                    f"node-runtime: ok (runtime-config:claude:{registered_node}",
-                    output,
-                )
-                self.assertNotIn(str(fallback_node), output)
+                if source == "env":
+                    self.assertIn(f"node-runtime: ok (env:{fallback_node}", output)
+                    self.assertNotIn(str(registered_node), output)
+                else:
+                    self.assertIn(f"node-runtime: ok (runtime-config:claude:{registered_node}", output)
+                    self.assertNotIn(str(fallback_node), output)
 
     def test_invalid_active_registrations_are_not_masked_by_any_fallback(self) -> None:
         non_node = self._runtime("python")
@@ -992,27 +997,39 @@ class NodeRuntimeRunPathTest(NodeRuntimeRunPathCase):
             "codex": self._runtime("node.exe", directory="codex-fallback"),
         }
         cases = (
-            ("config-absent", None, "path", "node-runtime: ok"),
-            ("empty-registration", {}, "env", "node-runtime: ok (env:"),
+            ("config-absent", "claude", None, "path", 0, "node-runtime: ok"),
+            ("empty-registration", "claude", {}, "env", 0, "node-runtime: ok (env:"),
+            # EQ-04: Codex uses its own codex-config fallback when its registration is absent,
+            # while Claude never bleeds into Codex's config.toml Node runtime.
             (
-                "other-platform-only",
+                "other-platform-only-codex",
+                "codex",
+                {"claude": str(self._runtime("node", directory="other-platform-claude"))},
+                "codex",
+                0,
+                "node-runtime: ok (codex-config:",
+            ),
+            (
+                "other-platform-only-claude-isolated",
+                "claude",
                 {"codex": str(self._runtime("node", directory="other-platform"))},
                 "codex",
-                "node-runtime: ok (codex-config:",
+                1,
+                "node-runtime: missing",
             ),
         )
 
-        for case_name, registrations, source, expected_detail in cases:
+        for case_name, target_platform, registrations, source, expected_rc, expected_detail in cases:
             with self.subTest(case=case_name):
                 if registrations is None:
                     self.config_path.unlink(missing_ok=True)
                 else:
                     self._write_runtime_config(registrations)
                 result, output = self._run(
-                    "claude",
+                    target_platform,
                     **{f"{source}_node": fallback_nodes[source]},
                 )
-                self.assertEqual(result, 0, output)
+                self.assertEqual(result, expected_rc, output)
                 self.assertIn(expected_detail, output)
 
     def test_malformed_or_unreadable_config_is_not_masked_by_path(self) -> None:
@@ -1329,10 +1346,10 @@ class HookDiagnosticDoctorTest(NodeRuntimeRunPathCase):
     def test_an_unreadable_log_is_reported(self):
         (self.session_logs / "claude" / "s-dir" / "strict-hook-output.jsonl").mkdir(parents=True)
         self.assertEqual(install_doctor._hook_diagnostic_lines(self.session_logs),
-                         ["hook-rejections: unavailable (IsADirectoryError claude/s-dir)",
-                          "hook-failures: unavailable (IsADirectoryError claude/s-dir)"])
+                         [f"hook-rejections: unavailable ({DIRECTORY_READ_ERROR} claude/s-dir)",
+                          f"hook-failures: unavailable ({DIRECTORY_READ_ERROR} claude/s-dir)"])
         _, output = self._run("claude", strict=False)
-        self.assertIn("hook-rejections: unavailable (IsADirectoryError claude/s-dir)", output)
+        self.assertIn(f"hook-rejections: unavailable ({DIRECTORY_READ_ERROR} claude/s-dir)", output)
 
     def test_a_log_whose_marked_row_is_not_json_is_counted_as_unreadable_beside_the_readable_ones(self):
         self._log("claude", "s-ok", [self._row("claude", "s-ok", ts=self._stamp(days_ago=1))])
@@ -1457,7 +1474,7 @@ class IntakeDegradeDoctorTest(NodeRuntimeRunPathCase):
                 self.assertIn("intake-hook-degraded: 1", output)
                 self.assertIn("codex/good: ledger-write-failed", output)
                 self.assertIn("codex/bad: unreadable", output)
-                self.assertIn("codex/unreadable: unreadable (IsADirectoryError)", output)
+                self.assertIn(f"codex/unreadable: unreadable ({DIRECTORY_READ_ERROR})", output)
                 self.assertEqual(bad.read_text(encoding="utf-8"), content)
                 self.assertTrue(good.is_file())
 
@@ -1572,7 +1589,7 @@ class RuntimeCoreAuditTest(unittest.TestCase):
 
     def test_runtime_core_audit_accepts_runtime_hook_config(self):
         self._write_runtime_files()
-        command = f'"{sys.executable}" "{(self.runtime / "hook_profile_gate.py").as_posix()}" run session-intent x # [session-intent-analyzer]'
+        command = self._legacy_intake_command(self.runtime / "hook_profile_gate.py")
         self.config.write_text(json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [{"command": command}]}]}}),
                                encoding="utf-8")
 
@@ -1581,6 +1598,12 @@ class RuntimeCoreAuditTest(unittest.TestCase):
         self.assertEqual(status, install_doctor.STATUS_OK)
         self.assertTrue(any(f["reason"] == "runtime-core-referenced" for f in findings))
         self.assertTrue(any(f["reason"] == "golden-pass" for f in findings))
+
+    def _legacy_intake_command(self, runner: Path) -> str:
+        import base64
+        inner = f'__GHOST_ALICE_HOOK_PYTHON__ "{self.runtime / "session_intent_analyzer_hook.py"}"'
+        payload = base64.urlsafe_b64encode(inner.encode("utf-8")).decode("ascii")
+        return f'"{sys.executable}" "{runner.as_posix()}" run session-intent {payload} # [session-intent-analyzer]'
 
     def test_runtime_hook_audit_does_not_decode_unrelated_base64_message(self):
         import base64
@@ -1603,7 +1626,7 @@ class RuntimeCoreAuditTest(unittest.TestCase):
     def test_runtime_core_audit_rejects_platform_shared_hook_config(self):
         self._write_runtime_files()
         stale_runner = self.root / ".agents" / "skills" / "_shared" / "hook_profile_gate.py"
-        command = f'"{sys.executable}" "{stale_runner.as_posix()}" run session-intent x # [session-intent-analyzer]'
+        command = self._legacy_intake_command(stale_runner)
         self.config.write_text(json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [{"command": command}]}]}}),
                                encoding="utf-8")
 
@@ -1745,6 +1768,21 @@ Path.write_text = wrong_parent
             install_doctor._runtime_session_intent_golden_status(
                 self.runtime, "claude", hook_commands=[command]),
             (install_doctor.STATUS_ERROR, "session-intent-binding-missing-or-ambiguous"))
+
+    def test_golden_reconciles_inside_a_deep_saved_package(self):
+        from source_reference import io_path
+
+        # A saved installer under the compatibility runner has a 164-character prefix.
+        folder = self.root.resolve() / ('p' * max(1, 163 - len(str(self.root.resolve()))))
+        folder.mkdir()
+        try:
+            self.assertGreaterEqual(len(str(folder)), 164)
+            result = install_doctor._runtime_session_intent_golden_status(
+                Path(__file__).resolve().parent, 'claude', repo_root=folder)
+            self.assertEqual(result, (install_doctor.STATUS_OK, 'golden-pass'))
+            self.assertEqual(list((folder / '.tmp/runs').iterdir()), [])
+        finally:
+            shutil.rmtree(io_path(folder, walk=True))
 
     def test_session_intent_golden_uses_repo_local_child_temp(self):
         source_shared = Path(__file__).resolve().parent

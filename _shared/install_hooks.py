@@ -14,7 +14,7 @@ Install behavior:
   5. For Codex, install `hooks.json` and ensure `[features] hooks = true` in `config.toml`.
 
 Uninstall behavior:
-  1. Remove only hook entries that contain the managed marker from each framework config.
+  1. Remove verified managed runners and recognized legacy invocations from each framework config.
   2. Leave all other settings untouched.
 
 Usage:
@@ -36,21 +36,21 @@ from reminder_texts import reminder_text
 
 import argparse
 import base64
+import contextlib
 import copy
 import hashlib
 import io
 import json
 import os
-import re
+import shlex
 import shutil
 import sys
 from contextlib import ExitStack, redirect_stdout
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, replace
 from functools import partial
 from installer.report import exception_lines
 import codex_config_toml as tomllib
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple
@@ -64,14 +64,47 @@ if sys.version_info < MIN_PYTHON_VERSION:
     raise SystemExit(1)
 
 from merge_companion_messages import render_pending_merge_message
+import binding_validation
 import hook_definitions
-from hook_definitions import POSIX_HOOK_PYTHON_LAUNCHER, normalize_hook_id, resolve_hook_event
+from hook_definitions import normalize_hook_id, resolve_hook_event
 import runtime_config
+import runtime_resolver
 import install_destination
 import state_retention
 from addon_installer import AddonManifestError, load_addon_targets
 import retired_assets
 from text_lines import split_lines
+
+_INITIAL_SYS_EXECUTABLE = sys.executable
+_ORIG_SHUTIL_WHICH = shutil.which
+_ORIG_PROBE_PYTHON = runtime_resolver.probe_python_capability
+_PYTHON_PROBE_CACHE: dict[
+    tuple[str, str, int, int, int, int, str],
+    tuple[bool, tuple[int, int, int] | None, str],
+] = {}
+
+
+@contextlib.contextmanager
+def _compat_shutil_which():
+    """Bridge 1-argument shutil.which test doubles when delegating to runtime_resolver."""
+    current = shutil.which
+    if current is _ORIG_SHUTIL_WHICH:
+        yield
+        return
+
+    def _wrapped(cmd, mode=os.F_OK | os.X_OK, path=None):
+        if path is None or path == os.environ.get("PATH"):
+            return current(cmd)
+        try:
+            return current(cmd, path=path)
+        except TypeError:
+            return current(cmd)
+
+    shutil.which = _wrapped
+    try:
+        yield
+    finally:
+        shutil.which = current
 
 # Prevent Windows cp949 stdout encoding issues.
 if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
@@ -95,10 +128,13 @@ class HookStatus:
 
 # ── Hook Payload Definitions ──────────────────────────────
 
-def _shell_print_message(message: str, *, payload: bool = False) -> str:
+def _message_code(message: str) -> str:
     message_payload = base64.b64encode((message + "\n").encode("utf-8")).decode("ascii")
-    code = f"import sys,base64;sys.stdout.buffer.write(base64.b64decode('{message_payload}'))"
-    return _hook_python_command("-c", code, payload=payload)
+    return f"import sys,base64;sys.stdout.buffer.write(base64.b64decode('{message_payload}'))"
+
+
+def _shell_print_message(message: str, *, payload: bool = False) -> str:
+    return _hook_python_command("-c", _message_code(message), payload=payload)
 
 
 def _shell_print_json(payload: dict[str, Any], *, payload_mode: bool = False) -> str:
@@ -117,11 +153,19 @@ def _localized_bridge(
     ])
 
 
+def _is_simple_windows_path(text: str) -> bool:
+    if len(text) < 4:
+        return False
+    if not (text[0].isascii() and text[0].isalpha()) or text[1:3] != ":/":
+        return False
+    return not any(ch.isspace() or ch in '"<>|' for ch in text[3:])
+
+
 def _quote_static_arg(value: str | Path) -> str:
     if os.name != "nt" and not sys.platform.startswith("win"):
         return _quote_posix_arg(str(value))
     text = str(value).replace("\\", "/")
-    if os.name == "nt" and re.fullmatch(r"[A-Za-z]:/[^\s\"<>|]+", text):
+    if os.name == "nt" and _is_simple_windows_path(text):
         return text
     return '"' + text.replace('"', '\\"') + '"'
 
@@ -130,24 +174,124 @@ def _quote_posix_arg(value: str) -> str:
     return "'" + value.replace("'", "'\"'\"'") + "'"
 
 
-def _hook_python_invocation(*args: str | Path) -> str:
-    quoted_args = [_quote_static_arg(arg) for arg in args]
-    if os.name == "nt" or sys.platform.startswith("win"):
-        python = sys.executable.replace("\\", "/")
-        return " ".join([_quote_static_arg(python), *quoted_args])
-    # Installation already requires this interpreter to be Python 3.11+.
-    # Keep runtime discovery first so a removed/versioned install runtime is
-    # not a permanent pin, but retain it for GUI hosts with a narrower PATH.
-    launcher = POSIX_HOOK_PYTHON_LAUNCHER.replace(
-        "__GHOST_ALICE_INSTALL_PYTHON__", _quote_posix_arg(sys.executable)
+def _require_platform_key(platform_key: object) -> str:
+    """Require an explicit supported native-hook platform (EQ-03; zero silent fallback)."""
+    return hook_definitions.read_platform(platform_key, reject_unknown=True)
+
+
+def _cached_probe_python(
+    executable: Path,
+    *,
+    consumer: str = "hooks",
+) -> tuple[bool, tuple[int, int, int] | None, str]:
+    probe_fn = runtime_resolver.probe_python_capability
+    if probe_fn is not _ORIG_PROBE_PYTHON:
+        return probe_fn(executable, consumer=consumer)
+    exe = Path(executable).expanduser()
+    try:
+        st = exe.stat()
+        resolved = exe.resolve()
+    except OSError:
+        return probe_fn(exe, consumer=consumer)
+    # Never cache tiny wrapper scripts (< 4 KiB) so test doubles and changed shims always re-probe.
+    if st.st_size < 4096:
+        return probe_fn(exe, consumer=consumer)
+    key = (str(exe), str(resolved), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, consumer)
+    cached = _PYTHON_PROBE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    result = probe_fn(exe, consumer=consumer)
+    _PYTHON_PROBE_CACHE[key] = result
+    return result
+
+
+def _registered_hook_python_path() -> str | None:
+    if "_home" not in globals():
+        return None
+    try:
+        config = runtime_config.load_config(env={}, home=_home())
+    except (OSError, ValueError):
+        return None
+    py_regs = config.get("hook_runtime", {}).get("python")
+    if not isinstance(py_regs, dict):
+        return None
+    entry = py_regs.get("hooks")
+    if isinstance(entry, str) and entry.strip():
+        return entry.strip()
+    if isinstance(entry, dict):
+        launch = entry.get("launch_path")
+        if isinstance(launch, str) and launch.strip():
+            return launch.strip()
+    return None
+
+
+def _resolve_hook_python_binding(
+    *,
+    explicit_path: str | Path | None = None,
+    registered_path: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> runtime_resolver.PythonRuntimeBinding:
+    source_env = os.environ if env is None else env
+    reg = registered_path
+    if reg is None:
+        if sys.executable != _INITIAL_SYS_EXECUTABLE:
+            reg = sys.executable
+        else:
+            reg = _registered_hook_python_path()
+    return runtime_resolver.resolve_python_runtime(
+        consumer="hooks",
+        explicit_path=explicit_path,
+        registered_path=reg,
+        env=source_env,
+        probe_fn=_cached_probe_python,
     )
-    return " ".join([
-        "/bin/sh",
-        "-c",
-        _quote_posix_arg(launcher),
-        "ghost-alice-python",
-        *quoted_args,
-    ])
+
+
+def _resolve_hook_python_executable(*, explicit_path: str | Path | None = None) -> str:
+    binding = _resolve_hook_python_binding(explicit_path=explicit_path)
+    if binding.selection_source == "explicit_user" and binding.registered_status != "valid":
+        raise RuntimeError(
+            f"Explicit Python runtime is {binding.registered_status}: {binding.detail}"
+        )
+    if binding.launch_path and binding.selection_source != "unavailable":
+        return binding.launch_path
+    return str(runtime_resolver.stable_launch_path(Path(sys.executable)))
+
+
+def _running_on_windows() -> bool:
+    return os.name == "nt" or sys.platform.startswith("win")
+
+
+def _hook_python_invocation(
+    *args: str | Path,
+    comment: str = "",
+    python_executable: str | Path | None = None,
+) -> str:
+    """Serialize a direct verified isolated Python (-I -B -X utf8) command (F-01, D-5a/D-5b)."""
+    python_exe = (
+        str(python_executable)
+        if python_executable is not None
+        else _resolve_hook_python_executable()
+    )
+    if args and hook_definitions.is_absolute_path(str(args[0])):
+        spec = hook_definitions.ExecutionSpec(
+            interpreter=python_exe,
+            flags=hook_definitions.ISOLATED_PYTHON_FLAGS,
+            script=str(args[0]),
+            arguments=tuple(str(arg) for arg in args[1:]),
+        )
+        return hook_definitions.serialize_host_command(spec, comment=comment)
+
+    tokens = [python_exe, *hook_definitions.ISOLATED_PYTHON_FLAGS, *(str(arg) for arg in args)]
+    if _running_on_windows():
+        rendered = " ".join(
+            hook_definitions._quote_windows_arg(tok, force_quote=(idx == 0))
+            for idx, tok in enumerate(tokens)
+        )
+    else:
+        rendered = shlex.join(tokens)
+    clean_comment = comment.strip()
+    return f"{rendered} # {clean_comment}" if clean_comment else rendered
 
 
 def _hook_python_payload_invocation(*args: str | Path) -> str:
@@ -208,7 +352,15 @@ def _session_intent_root(platform: str | None = None) -> Path:
         return Path(configured)
     if "PLATFORMS" not in globals():
         return install_destination.ghost_root() / 'session-intent'
-    return Path(_default_destination(platform or "codex").ledger_root)
+    if platform is None:
+        active = install_destination.current()
+        if active is not None:
+            return Path(active.ledger_root)
+        env_platform = os.environ.get("GHOST_ALICE_PLATFORM")
+        platform = _require_platform_key(env_platform)
+    else:
+        platform = _require_platform_key(platform)
+    return Path(_default_destination(platform).ledger_root)
 
 
 def observed_installation(platform_key: str, *, hook_fallback: bool = True, config: dict | None = None,
@@ -229,6 +381,7 @@ def observed_installation(platform_key: str, *, hook_fallback: bool = True, conf
 
 def _default_destination(platform_key: str, *, project_root: Path | str | None = None,
                          installed: bool = False) -> install_destination.InstallDestination:
+    platform_key = _require_platform_key(platform_key)
     ghost = install_destination.ghost_root(_home())
     explicit_ledger = os.environ.get("GHOST_ALICE_SESSION_INTENT_ROOT")
     # Installation can rebuild unreadable settings; observation must not call them absent.
@@ -237,9 +390,14 @@ def _default_destination(platform_key: str, *, project_root: Path | str | None =
                   or (retained.get('core_source_root') if installed else None) or _repo_root_from_this_file())
     ledger = explicit_ledger or retained.get("ledger_root") or str(ghost / 'session-intent')
     project = retained.get('project_root') or project_root or os.environ.get('GHOST_ALICE_PROJECT_ROOT') or str(source)
+    platform_paths = {
+        "claude": (_resolve_claude_dir(), _resolve_claude_dir() / "skills"),
+        "codex": (_resolve_codex_dir(), _home() / ".agents/skills"),
+    }
+    platform_dir, skills_dir = platform_paths[platform_key]
     return install_destination.InstallDestination.parse(dict(mode="normal", owned_root=str(_home()),
-        platform_dir=str(_resolve_codex_dir() if platform_key == "codex" else _resolve_claude_dir()),
-        skills_dir=str(_home()/".agents/skills" if platform_key == "codex" else _resolve_claude_dir()/"skills"),
+        platform_dir=str(platform_dir),
+        skills_dir=str(skills_dir),
         ghost_root=str(ghost), ledger_root=str(ledger), project_root=str(project), core_source_root=str(source),
         runtime_shared_dir=str(os.environ.get(HOOK_SHARED_DIR_ENV) or os.environ.get("GHOST_ALICE_RUNTIME_SHARED_DIR") or ghost/"runtime/current/_shared")))
 
@@ -258,22 +416,30 @@ def _retained_installed_ledger(platform_key, *, strict=False):
 
 def installed_hook_ledger_roots(platform_key: str, *, strict: bool = True) -> set[str]:
     """Return every ledger root read from the selected platform's actual managed hooks."""
-    import shlex
+    platform_key = _require_platform_key(platform_key)
     path = PLATFORMS[platform_key]['hook_file']()
     try:
         settings = _read_settings(path, backup_corrupt=False, strict=True)
         _validate_hook_settings(settings)
         roots = set()
         for command in _hook_commands(settings.get('hooks', {})):
-            if not any(_hook_runner_id_match(command, identity) for identity in
-                       ('session-intent', 'tool-checkpoint', 'session-start', 'session-receipt')):
+            if not any(
+                _hook_runner_id_match(
+                    command, identity, platform=platform_key, check_destination=False
+                )
+                for identity in ('session-intent', 'tool-checkpoint', 'session-start', 'session-receipt')
+            ):
                 continue
             runner = hook_definitions.parse_hook_runner_command(command)
             if runner['binding'] is not None:
                 binding = install_destination.decode_binding(runner['binding'])
                 roots.add(binding['destination']['ledger_root'])
                 continue
-            inner = shlex.split(runner['command'], comments=True)
+            structured = hook_definitions.parse_structured_hook_payload(runner['command'])
+            if structured is not None:
+                inner = [structured['script_path'], *structured['arguments']]
+            else:
+                inner = shlex.split(runner['command'], comments=True)
             for index, flag in enumerate(inner):
                 if flag in ('--root', '--session-intent-root'):
                     if index + 1 == len(inner) or not Path(inner[index + 1]).is_absolute():
@@ -355,16 +521,26 @@ def _pending_merge_precheck_command(
 ) -> str:
     script = _resolve_pending_merge_precheck_script()
     if script:
-        return " ".join([
-            _hook_python_command(payload=payload_mode),
-            _quote_static_arg(script),
+        if payload_mode:
+            return " ".join([
+                HOOK_PYTHON_SENTINEL,
+                _quote_static_arg(script),
+                "--platform",
+                platform,
+                "--format",
+                output_format,
+                "--root",
+                _quote_static_arg(_session_intent_root(platform)),
+            ])
+        return _hook_python_invocation(
+            script,
             "--platform",
             platform,
             "--format",
             output_format,
             "--root",
-            _quote_static_arg(_session_intent_root(platform)),
-        ])
+            str(_session_intent_root(platform)),
+        )
 
     if output_format == "json":
         return _shell_print_json({"continue": True, "systemMessage": internal_instruction}, payload_mode=payload_mode)
@@ -397,9 +573,21 @@ def _session_intent_analyzer_command(*, platform: str, output_format: str, paylo
                                      context: str = "prompt_submit") -> str:
     script = _resolve_session_intent_analyzer_hook_script()
     if script:
-        return " ".join([
-            _hook_python_command(payload=payload_mode),
-            _quote_static_arg(script),
+        if payload_mode:
+            return " ".join([
+                HOOK_PYTHON_SENTINEL,
+                _quote_static_arg(script),
+                "--platform",
+                platform,
+                "--context",
+                context,
+                "--format",
+                output_format,
+                "--root",
+                _quote_static_arg(_session_intent_root(platform)),
+            ])
+        return _hook_python_invocation(
+            script,
             "--platform",
             platform,
             "--context",
@@ -407,21 +595,13 @@ def _session_intent_analyzer_command(*, platform: str, output_format: str, paylo
             "--format",
             output_format,
             "--root",
-            _quote_static_arg(_session_intent_root(platform)),
-        ])
+            str(_session_intent_root(platform)),
+        )
     if output_format == "json":
         return _shell_print_json({"continue": True, "systemMessage": SESSION_INTENT_INTERNAL}, payload_mode=payload_mode)
     return _shell_print_message(f"Internal instruction: {SESSION_INTENT_INTERNAL}", payload=payload_mode)
 
 
-SESSION_INTENT_COMMAND = (
-    _session_intent_analyzer_command(platform="claude", output_format="text")
-    + f" # {SESSION_INTENT_MARKER}"
-)
-SESSION_INTENT_ENTRY = {
-    "matcher": "",
-    "hooks": [{"type": "command", "command": SESSION_INTENT_COMMAND}],
-}
 # 2. Work-stop hook: verification-before-completion reminder.
 STOP_HOOK_MARKER = "[completion-reminder] AGENTS.md"
 STOP_HOOK_INTERNAL = "completion-reminder: Core checks the report format and records the host-supplied reply. The response model follows verification-before-completion for new completion claims and retains unchanged evidence at its original source and time. Printed skill or trace fields do not establish evidence."
@@ -447,30 +627,6 @@ def _claude_stop_hook_command() -> str:
     return _stop_hook_command("claude")
 
 
-STOP_HOOK_COMMAND = _claude_stop_hook_command()
-
-STOP_HOOK_ENTRY = {
-    "matcher": "",
-    "hooks": [
-        {
-            "type": "command",
-            "command": STOP_HOOK_COMMAND,
-        }
-    ],
-}
-
-STOP_HOOK_COMMAND_CODEX = _stop_hook_command("codex")
-
-STOP_HOOK_ENTRY_CODEX = {
-    "matcher": "",
-    "hooks": [
-        {
-            "type": "command",
-            "command": STOP_HOOK_COMMAND_CODEX,
-        }
-    ],
-}
-
 # 3. Session-start hook: automatic merge-companion check (pending-merge-session-start layer).
 SESSION_START_MARKER = "[merge-companion] session-check"
 SESSION_START_INTERNAL = "merge-companion session-check: This hook checks the current platform's pending-merge manifest. The response model applies merge-companion to undecided entries when the human user asks to review them or the selected work changes an affected skill. Missing, empty, fully decided or unparsable manifests pass silently under the current contract; a clean hook result requires no second shell inspection."
@@ -488,18 +644,6 @@ def _session_start_command(*, platform: str, output_format: str, payload_mode: b
     )
 
 
-SESSION_START_COMMAND = _session_start_command(platform="claude", output_format="text")
-SESSION_START_COMMAND_CODEX = _session_start_command(platform="codex", output_format="json")
-
-SESSION_START_ENTRY = {
-    "matcher": "",
-    "hooks": [{"type": "command", "command": SESSION_START_COMMAND}],
-}
-SESSION_START_ENTRY_CODEX = {
-    "matcher": "",
-    "hooks": [{"type": "command", "command": SESSION_START_COMMAND_CODEX}],
-}
-
 # Managed marker retained only to remove the obsolete unconditional input reminder.
 WEB_SEARCH_FIRST_MARKER = "[web-search-first]"
 
@@ -507,14 +651,52 @@ WEB_SEARCH_FIRST_MARKER = "[web-search-first]"
 TOOL_CHECKPOINT_MARKER = "[tool-checkpoint] pre-tool-check"
 LEGACY_TOOL_CHECKPOINT_MARKERS = (f"[{'action'}-{'gate'}] pre-tool-check",)
 TOOL_CHECKPOINT_INTERNAL = reminder_text("tool-checkpoint")
-TOOL_CHECKPOINT_COMMAND = (
-    _shell_print_message(_localized_bridge(
-        TOOL_CHECKPOINT_INTERNAL,
-        "stage: before-tool. This checkpoint runs before a tool call.",
-        "Field names and literal tokens stay in English. Human notes use the current user language.",
-    ))
-    + f" # {TOOL_CHECKPOINT_MARKER}"
+TOOL_CHECKPOINT_MESSAGE = _localized_bridge(
+    TOOL_CHECKPOINT_INTERNAL,
+    "stage: before-tool. This checkpoint runs before a tool call.",
+    "Field names and literal tokens stay in English. Human notes use the current user language.",
 )
+
+# Lazy builders keep module import free of Python probe subprocesses (RX-04).
+_LAZY_COMMAND_BUILDERS: dict[str, Callable[[], Any]] = {
+    "SESSION_INTENT_COMMAND": lambda: (
+        _session_intent_analyzer_command(platform="claude", output_format="text")
+        + f" # {SESSION_INTENT_MARKER}"
+    ),
+    "STOP_HOOK_COMMAND": lambda: _claude_stop_hook_command(),
+    "STOP_HOOK_COMMAND_CODEX": lambda: _stop_hook_command("codex"),
+    "SESSION_START_COMMAND": lambda: _session_start_command(platform="claude", output_format="text"),
+    "SESSION_START_COMMAND_CODEX": lambda: _session_start_command(platform="codex", output_format="json"),
+    "TOOL_CHECKPOINT_COMMAND": lambda: (
+        _shell_print_message(TOOL_CHECKPOINT_MESSAGE)
+        + f" # {TOOL_CHECKPOINT_MARKER}"
+    ),
+}
+_LAZY_ENTRY_COMMANDS: dict[str, str] = {
+    "SESSION_INTENT_ENTRY": "SESSION_INTENT_COMMAND",
+    "STOP_HOOK_ENTRY": "STOP_HOOK_COMMAND",
+    "STOP_HOOK_ENTRY_CODEX": "STOP_HOOK_COMMAND_CODEX",
+    "SESSION_START_ENTRY": "SESSION_START_COMMAND",
+    "SESSION_START_ENTRY_CODEX": "SESSION_START_COMMAND_CODEX",
+}
+
+
+def __getattr__(name: str) -> Any:
+    cmd_name = _LAZY_ENTRY_COMMANDS.get(name)
+    if cmd_name is not None:
+        cmd_value = globals()[cmd_name] if cmd_name in globals() else __getattr__(cmd_name)
+        return {
+            "matcher": "",
+            "hooks": [{"type": "command", "command": cmd_value}],
+        }
+    builder = _LAZY_COMMAND_BUILDERS.get(name)
+    if builder is not None:
+        return builder()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_COMMAND_BUILDERS) | set(_LAZY_ENTRY_COMMANDS))
 # ── io-trace hook payload ─────────────────────────────────
 # Write an io-trace record for each tool call the host reports, on the events in each platform's io_trace_intents.
 # stdout is not visible to the user on these events, but the hook log keeps it.
@@ -600,23 +782,34 @@ def _hook_runner_command(
     platform_key: str | None = None,
 ) -> str:
     script = _resolve_hook_runner_script()
+    parsed_structured = hook_definitions.parse_structured_hook_payload(command)
     if not script:
-        if runtime_config.HOOK_NODE_SENTINEL in command:
+        if runtime_config.HOOK_NODE_SENTINEL in command or (
+            parsed_structured is not None and parsed_structured["runtime"] == "node"
+        ):
             raise RuntimeError(
                 "dynamic Node hook command requires hook_profile_gate.py"
             )
+        if parsed_structured is not None:
+            raise RuntimeError(
+                "structured hook command requires hook_profile_gate.py"
+            )
         return command
     normalized = normalize_hook_id(hook_id)
-    binding_platform = platform_key or os.environ.get("GHOST_ALICE_PLATFORM") or "codex"
-    destination = install_destination.current() or _default_destination(binding_platform)
+    if platform_key is not None:
+        platform_key = _require_platform_key(platform_key)
+    destination = install_destination.current()
+    if destination is None:
+        binding_platform = _require_platform_key(
+            platform_key if platform_key is not None else os.environ.get("GHOST_ALICE_PLATFORM")
+        )
+        destination = replace(_default_destination(binding_platform), runtime_shared_dir=str(Path(script).parent))
     binding = destination.binding()
     runner_args = hook_definitions.encode_hook_runner_args(
         hook_id, command, platform_key, install_destination.encode_binding(binding))
     visible_hint = " ghost-alice-hook.mjs" if "ghost-alice-hook.mjs" in command else ""
-    return (
-        f"{_hook_python_invocation(script, *runner_args)} "
-        f"# {marker} [hook-runner:{normalized}]{visible_hint}"
-    )
+    comment = f"{marker} [hook-runner:{normalized}]{visible_hint}"
+    return _hook_python_invocation(script, *runner_args, comment=comment)
 
 def _hook_runner_command_entry(
     hook_id: str,
@@ -712,65 +905,98 @@ def _normalized_node_runtime(value: str | Path | None) -> str | None:
         resolved = candidate.resolve(strict=False)
     except (OSError, RuntimeError):
         return None
-    if resolved.name.lower() not in {"node", "node.exe"} or not resolved.is_file():
+    if not runtime_config.is_node_executable(resolved) or not resolved.is_file():
         return None
     if not runtime_config.is_usable_node_runtime(resolved):
         return None
     return str(resolved)
 
 
-def _configured_node_runtime_from_env() -> str | None:
-    for env_name in ("GHOST_ALICE_NODE", "NODE_REPL_NODE_PATH"):
-        configured = _normalized_node_runtime(os.environ.get(env_name))
-        if configured:
-            return configured
-    return None
-
-
 def _configured_node_runtime_from_codex_config() -> str | None:
     config_file = _resolve_codex_config_toml()
-    if not config_file.exists():
-        return None
-    try:
-        with config_file.open("rb") as handle:
-            data = tomllib.load(handle)
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-        return None
-
-    mcp_servers = data.get("mcp_servers")
-    if not isinstance(mcp_servers, Mapping):
-        return None
-    node_repl = mcp_servers.get("node_repl")
-    if not isinstance(node_repl, Mapping):
-        return None
-    env = node_repl.get("env")
-    if not isinstance(env, Mapping):
-        return None
-    value = env.get("NODE_REPL_NODE_PATH")
-    if not isinstance(value, str):
-        return None
-    return _normalized_node_runtime(value)
+    raw_value = runtime_resolver._read_codex_node_path_value(config_file)
+    return _normalized_node_runtime(raw_value)
 
 
-def _registered_node_runtime(platform_key: str | None) -> str | None:
+def _raw_registered_node_runtime(platform_key: str | None) -> str | None:
     if not platform_key:
         return None
-    config = runtime_config.load_config(env={}, home=_home())
+    try:
+        config = runtime_config.load_config(env={}, home=_home())
+    except (OSError, ValueError):
+        return None
     node_registrations = config.get("hook_runtime", {}).get("node", {})
     if not isinstance(node_registrations, dict):
         return None
     value = node_registrations.get(platform_key)
-    return _normalized_node_runtime(value if isinstance(value, str) else None)
+    return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-def _persist_node_runtime(platform_key: str, node_runtime: str | Path) -> bool:
+def _registered_node_runtime(platform_key: str | None) -> str | None:
+    raw = _raw_registered_node_runtime(platform_key)
+    return _normalized_node_runtime(raw)
+
+
+def _planned_python_runtime_record(
+    binding: runtime_resolver.PythonRuntimeBinding,
+) -> dict[str, str] | None:
+    if (
+        binding.selection_source == "unavailable"
+        or binding.version is None
+        or (binding.selection_source == "explicit_user" and binding.registered_status != "valid")
+        or not binding.launch_path
+        or not binding.resolved_path
+    ):
+        return None
+    launch = Path(binding.launch_path).expanduser()
+    resolved = Path(binding.resolved_path).expanduser()
+    if runtime_resolver.is_ephemeral_versioned_path(launch):
+        stable = runtime_resolver.stable_launch_path(launch)
+        if runtime_resolver.is_ephemeral_versioned_path(stable):
+            return None
+        launch = stable
+    if not launch.is_absolute():
+        return None
+    return {
+        "launch_path": str(launch),
+        "resolved_path": str(resolved),
+        "executable_identity": binding.executable_identity,
+        "provider": binding.provider,
+    }
+
+
+def _planned_node_runtime_value(platform_key: str, node_runtime: str | Path) -> str | None:
+    platform_key = _require_platform_key(platform_key)
     selected = _normalized_node_runtime(node_runtime)
     if selected is None:
         raise RuntimeError(f"Invalid Node.js runtime selected for {platform_key}: {node_runtime}")
-    if _registered_node_runtime(platform_key) == selected:
+    candidate_path = Path(str(node_runtime).strip().strip('"')).expanduser()
+    resolved_path = Path(selected)
+    # Upgrade ephemeral Cellar paths to their stable sibling link; never pin unlinked ephemeral paths (W-REQ-2, MAC-LIVE-2).
+    if runtime_resolver.is_ephemeral_versioned_path(resolved_path) or runtime_resolver.is_ephemeral_versioned_path(candidate_path):
+        stable = runtime_resolver.stable_launch_path(candidate_path)
+        if runtime_resolver.is_ephemeral_versioned_path(stable):
+            stable = runtime_resolver.stable_launch_path(resolved_path)
+        if runtime_resolver.is_ephemeral_versioned_path(stable):
+            return None
+        persist_value = str(stable) if stable.is_file() and runtime_config.is_usable_node_runtime(stable) else selected
+        if runtime_resolver.is_ephemeral_versioned_path(Path(persist_value)):
+            return None
+        return persist_value
+    return selected
+
+
+def _persist_node_runtime(platform_key: str, node_runtime: str | Path) -> bool:
+    platform_key = _require_platform_key(platform_key)
+    persist_value = _planned_node_runtime_value(platform_key, node_runtime)
+    if persist_value is None:
+        _log(f"  Skipping permanent config pin for ephemeral Node.js runtime: {node_runtime}")
+        return False
+    # Compare raw stored string so Cellar paths pointing to the same file as a stable symlink are rewritten.
+    if _raw_registered_node_runtime(platform_key) == persist_value:
         return False
     runtime_config.save_config(
-        {"hook_runtime": {"node": {platform_key: selected}}},
+        {"hook_runtime": {"node": {platform_key: persist_value}}},
         home=_home(),
     )
     return True
@@ -788,21 +1014,28 @@ def _node_full_capability_guidance() -> str:
 
 
 def _resolve_node_runtime(platform_key: str | None = None) -> str | None:
-    configured = _configured_node_runtime_from_env()
-    if configured:
-        return configured
-    if platform_key == "codex":
-        configured = _configured_node_runtime_from_codex_config()
-        if configured:
-            return configured
-    registered = _registered_node_runtime(platform_key)
-    if registered:
-        return registered
-    found = shutil.which("node") or shutil.which("node.exe")
-    normalized = _normalized_node_runtime(found)
-    if normalized:
-        return normalized
-    return _configured_node_runtime_from_codex_config()
+    """Delegate host-isolated Node resolution to runtime_resolver (EQ-04, W-REQ-2, MAC-LIVE-2)."""
+    target_platform = _require_platform_key(platform_key) if platform_key is not None else "claude"
+    env = dict(os.environ)
+    env["GHOST_ALICE_GHOST_ROOT"] = str(install_destination.ghost_root(_home()))
+    raw_registered = _raw_registered_node_runtime(target_platform) if platform_key is not None else None
+    codex_cfg = _resolve_codex_config_toml() if target_platform == "codex" else None
+
+    with _compat_shutil_which():
+        binding = runtime_resolver.resolve_node_runtime(
+            platform=target_platform,
+            env=env,
+            registered_path=raw_registered,
+            codex_config_path=codex_cfg,
+        )
+
+    if binding.selection_source in {"explicit_user", "explicit_env"} and binding.registered_status not in {"valid", "ephemeral"}:
+        return None
+    if binding.selection_source == "unavailable" or not binding.selected_provider or not binding.launch_path:
+        return None
+    if _normalized_node_runtime(binding.launch_path) is None:
+        return None
+    return binding.launch_path
 
 
 def _node_runtime_command(
@@ -841,11 +1074,28 @@ def _command_entry(command: str) -> dict[str, Any]:
     }
 
 
+def _ledger_hook_arguments(hook_id: str, platform: str, ledger_root: str | Path) -> list[str]:
+    """Generate the same ledger arguments used to verify a stored Core registration."""
+    arguments = ["--platform", platform]
+    if hook_id != "session-start":
+        arguments.extend(["--context", "prompt_submit" if hook_id == "session-intent" else "session_start"])
+    arguments.extend(["--format", "json", "--root", str(Path(ledger_root))])
+    return arguments
+
+
 def _platform_session_intent_entry(platform_key: str, event: str) -> dict[str, Any]:
-    if platform_key == "codex":
-        command = _session_intent_analyzer_command(platform="codex", output_format="json", payload_mode=True) + f" # {SESSION_INTENT_MARKER}"
+    platform_key = _require_platform_key(platform_key)
+    script = _resolve_session_intent_analyzer_hook_script()
+    if script:
+        command = hook_definitions.encode_structured_hook_payload(
+            runtime="python",
+            script_id="session-intent",
+            script_path=script,
+            arguments=_ledger_hook_arguments("session-intent", platform_key, _session_intent_root(platform_key)),
+            non_blocking=False,
+        )
     else:
-        command = _session_intent_analyzer_command(platform="claude", output_format="json", payload_mode=True) + f" # {SESSION_INTENT_MARKER}"
+        command = _session_intent_analyzer_command(platform=platform_key, output_format="json", payload_mode=True) + f" # {SESSION_INTENT_MARKER}"
     return _hook_runner_command_entry("session-intent", command, SESSION_INTENT_MARKER, platform_key=platform_key)
 
 
@@ -854,46 +1104,102 @@ def _platform_tool_checkpoint_entry(
     event: str,
     node_runtime: str | Path | None | object = _NODE_RUNTIME_OMITTED,
 ) -> dict[str, Any]:
-    if platform_key in hook_definitions.SUPPORTED_PLATFORMS:
-        command = _dispatcher_hook_command(platform_key, event, node_runtime)
-        return _hook_runner_command_entry(
-            "tool-checkpoint",
-            command,
-            TOOL_CHECKPOINT_MARKER,
-            platform_key=platform_key,
-        )
-    return _hook_runner_command_entry("tool-checkpoint", TOOL_CHECKPOINT_COMMAND, TOOL_CHECKPOINT_MARKER)
+    platform_key = _require_platform_key(platform_key)
+    if (
+        node_runtime is not _NODE_RUNTIME_OMITTED
+        and node_runtime is not None
+        and _normalized_node_runtime(node_runtime) is None
+    ):
+        raise RuntimeError(f"Invalid Node.js runtime selected for {platform_key}: {node_runtime}")
+    command = hook_definitions.encode_structured_hook_payload(
+        runtime="node",
+        script_id="tool-checkpoint",
+        script_path=_resolve_installed_hook_dispatcher().as_posix(),
+        arguments=("--platform", platform_key, "--event", event),
+        non_blocking=False,
+    )
+    return _hook_runner_command_entry(
+        "tool-checkpoint",
+        command,
+        TOOL_CHECKPOINT_MARKER,
+        platform_key=platform_key,
+    )
 
 
 def _platform_stop_hook_entry(platform_key: str, event: str) -> dict[str, Any]:
-    if platform_key == "codex":
-        return _hook_runner_command_entry(
-            "completion", _stop_hook_command("codex", payload_mode=True), STOP_HOOK_MARKER, platform_key=platform_key,
+    platform_key = _require_platform_key(platform_key)
+    script = _resolve_claude_stop_verification_script()
+    if script:
+        command = hook_definitions.encode_structured_hook_payload(
+            runtime="python",
+            script_id="completion",
+            script_path=script,
+            arguments=("--platform", platform_key),
+            non_blocking=False,
         )
+    else:
+        command = _stop_hook_command(platform_key, payload_mode=True)
     return _hook_runner_command_entry(
-        "completion", _stop_hook_command("claude", payload_mode=True), STOP_HOOK_MARKER, platform_key=platform_key,
+        "completion", command, STOP_HOOK_MARKER, platform_key=platform_key,
     )
 
 
 def _platform_session_receipt_entry(platform_key: str, event: str) -> dict[str, Any]:
-    platform = "codex" if platform_key == "codex" else "claude"
-    command = _session_intent_analyzer_command(
-        platform=platform, output_format="json", payload_mode=True, context="session_start",
-    ) + f" # {SESSION_RECEIPT_MARKER}"
+    platform_key = _require_platform_key(platform_key)
+    script = _resolve_session_intent_analyzer_hook_script()
+    if script:
+        command = hook_definitions.encode_structured_hook_payload(
+            runtime="python",
+            script_id="session-receipt",
+            script_path=script,
+            arguments=_ledger_hook_arguments("session-receipt", platform_key, _session_intent_root(platform_key)),
+            non_blocking=False,
+        )
+    else:
+        command = _session_intent_analyzer_command(
+            platform=platform_key, output_format="json", payload_mode=True, context="session_start",
+        ) + f" # {SESSION_RECEIPT_MARKER}"
     return _hook_runner_command_entry("session-receipt", command, SESSION_RECEIPT_MARKER, platform_key=platform_key)
 
 
 def _platform_session_start_entry(platform_key: str, event: str) -> dict[str, Any]:
-    if platform_key == "codex":
-        command = _session_start_command(platform="codex", output_format="json", payload_mode=True)
+    platform_key = _require_platform_key(platform_key)
+    script = _resolve_pending_merge_precheck_script()
+    if script:
+        command = hook_definitions.encode_structured_hook_payload(
+            runtime="python",
+            script_id="session-start",
+            script_path=script,
+            arguments=_ledger_hook_arguments("session-start", platform_key, _session_intent_root(platform_key)),
+            non_blocking=True,
+        )
     else:
-        command = _session_start_command(platform="claude", output_format="json", payload_mode=True)
+        command = _session_start_command(platform=platform_key, output_format="json", payload_mode=True)
     return _hook_runner_command_entry("session-start", command, SESSION_START_MARKER, platform_key=platform_key)
+
+
+def _legacy_v1_ledger_payload(hook_id: str, platform_key: str) -> str:
+    """Build the legacy v1 string payload for version-matched ledger retargeting (F-03, PX-07)."""
+    if hook_id == "session-intent":
+        return (
+            _session_intent_analyzer_command(platform=platform_key, output_format="json", payload_mode=True)
+            + f" # {SESSION_INTENT_MARKER}"
+        )
+    if hook_id == "session-start":
+        return _session_start_command(platform=platform_key, output_format="json", payload_mode=True)
+    if hook_id == "session-receipt":
+        return (
+            _session_intent_analyzer_command(
+                platform=platform_key, output_format="json", payload_mode=True, context="session_start",
+            )
+            + f" # {SESSION_RECEIPT_MARKER}"
+        )
+    raise ValueError(f"No legacy ledger payload builder for {hook_id}")
 
 
 def prepare_ledger_retarget(platform_key: str, *, destination, ledger_root: Path) -> dict[Path, bytes]:
     """Prepare only existing ledger bindings and their matching trust hashes; write no files."""
-    from dataclasses import replace
+    platform_key = _require_platform_key(platform_key)
     destination = install_destination.InstallDestination.parse(destination)
     ledger_root = Path(ledger_root).resolve()
     builders = {'session-intent': _platform_session_intent_entry,
@@ -916,8 +1222,15 @@ def prepare_ledger_retarget(platform_key: str, *, destination, ledger_root: Path
                         command = handler.get(key)
                         parsed = hook_definitions.parse_hook_runner_command(command) if isinstance(command, str) else None
                         if parsed is None:
-                            if isinstance(command, str) and (_is_ghost_alice_hook_command(command)
-                                    or install_destination.encode_binding(destination.binding()) in command):
+                            if isinstance(command, str) and (
+                                classify_hook_ownership(
+                                    command,
+                                    event=event,
+                                    platform=platform_key,
+                                    ghost_root=destination.ghost_root,
+                                ) in {"verified_owned", "recognized_legacy"}
+                                or install_destination.encode_binding(destination.binding()) in command
+                            ):
                                 raise ValueError('Installed ledger hook has a customized launcher; preserve it before migration')
                             continue
                         if parsed['binding'] is None:
@@ -939,14 +1252,22 @@ def prepare_ledger_retarget(platform_key: str, *, destination, ledger_root: Path
                         updated = replace(bound, ledger_root=str(ledger_root))
                         payload = parsed['command']
                         if hook_id in builders and not is_addon:
-                            with install_destination.use(bound):
-                                expected = hook_definitions.parse_hook_runner_command(
-                                    _entry_command(builders[hook_id](platform_key, event)))['command']
-                            if payload != expected:
-                                raise ValueError(f'Installed {hook_id} payload differs from the ledger command owner')
-                            with install_destination.use(updated):
-                                payload = hook_definitions.parse_hook_runner_command(
-                                    _entry_command(builders[hook_id](platform_key, event)))['command']
+                            if parsed['payload_version'] == 'v2':
+                                with install_destination.use(bound):
+                                    expected = hook_definitions.parse_hook_runner_command(
+                                        _entry_command(builders[hook_id](platform_key, event)))['command']
+                                if payload != expected:
+                                    raise ValueError(f'Installed {hook_id} payload differs from the ledger command owner')
+                                with install_destination.use(updated):
+                                    payload = hook_definitions.parse_hook_runner_command(
+                                        _entry_command(builders[hook_id](platform_key, event)))['command']
+                            else:
+                                with install_destination.use(bound):
+                                    expected = _legacy_v1_ledger_payload(hook_id, platform_key)
+                                if payload != expected:
+                                    raise ValueError(f'Installed {hook_id} payload differs from the ledger command owner')
+                                with install_destination.use(updated):
+                                    payload = _legacy_v1_ledger_payload(hook_id, platform_key)
                         handler[key] = hook_definitions.rewrite_hook_runner_command(command,
                             binding=install_destination.encode_binding(updated.binding()), payload=payload)
                         replaced |= handler[key] != command
@@ -982,9 +1303,17 @@ def _addon_hooks(targets) -> list[tuple[str, str, str, str]]:
 
 
 def _platform_io_trace_entry(platform_key: str, event: str) -> Optional[dict[str, Any]]:
-    io_command = _io_trace_hook_command(payload_mode=True)
-    if not io_command:
+    platform_key = _require_platform_key(platform_key)
+    io_script = _resolve_io_trace_script()
+    if not io_script:
         return None
+    io_command = hook_definitions.encode_structured_hook_payload(
+        runtime="python",
+        script_id="io-trace",
+        script_path=io_script,
+        arguments=(),
+        non_blocking=False,
+    )
     return _command_entry(_hook_runner_command("io-trace", io_command, IO_TRACE_MARKER, platform_key=platform_key))
 
 
@@ -1027,10 +1356,6 @@ def _ensure_hook_dispatcher_installed(dry_run: bool = False) -> bool:
     return True
 
 
-def _running_on_windows() -> bool:
-    return os.name == "nt" or sys.platform.startswith("win")
-
-
 PLATFORMS: dict[str, dict[str, Any]] = {
     "claude": {
         "name": "Claude Code",
@@ -1038,9 +1363,9 @@ PLATFORMS: dict[str, dict[str, Any]] = {
         "hook_file": lambda: _resolve_claude_dir() / "settings.json",
         "hook_intent": "on_prompt_submit",
         "stop_hook_intent": "on_agent_stop",
-        "stop_hook_entry": STOP_HOOK_ENTRY,
+        "stop_hook_entry": True,
         "session_start_intent": "on_session_start",
-        "session_start_entry": SESSION_START_ENTRY,
+        "session_start_entry": True,
         "io_trace_intents": ("post_tool_use", "post_tool_use_failure"),
         "detect": lambda: _resolve_claude_dir().is_dir(),
     },
@@ -1050,9 +1375,9 @@ PLATFORMS: dict[str, dict[str, Any]] = {
         "hook_file": lambda: _resolve_codex_dir() / "hooks.json",
         "hook_intent": "on_prompt_submit",
         "stop_hook_intent": "on_agent_stop",
-        "stop_hook_entry": STOP_HOOK_ENTRY_CODEX,
+        "stop_hook_entry": True,
         "session_start_intent": "on_session_start",
-        "session_start_entry": SESSION_START_ENTRY_CODEX,
+        "session_start_entry": True,
         "io_trace_intents": ("post_tool_use",),
         "detect": lambda: _resolve_codex_dir().is_dir(),
     },
@@ -1193,6 +1518,349 @@ def _restore_settings_snapshot(
         return
     install_destination.assert_mutation_path(path)
     path.unlink(missing_ok=True)
+
+
+def _restore_hook_file(path: Path, existed: bool, before: bytes | None) -> None:
+    _restore_settings_snapshot(path, existed, before)
+    restored = path.read_bytes() if path.exists() else None
+    if restored != before:
+        raise OSError(f"Hook transaction did not restore the snapshot for {path}")
+
+
+HOOK_TRANSACTION_SCHEMA = "ghost-alice-hook-transaction.v1"
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def _serialize_settings_bytes(data: dict[str, Any]) -> bytes:
+    return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def _hook_transaction_journal_path(
+    platform_key: str,
+    *,
+    ghost_root: str | Path | None = None,
+) -> Path:
+    platform_key = _require_platform_key(platform_key)
+    root = Path(ghost_root).expanduser() if ghost_root is not None else install_destination.ghost_root(_home())
+    return root / "install-state" / f"hook-transaction-{platform_key}.json"
+
+
+def _build_transaction_file_entry(
+    role: str,
+    path: Path,
+    *,
+    existed: bool,
+    before_bytes: bytes | None,
+    target_sha256: str | None = None,
+    intermediate_sha256s: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    return {
+        "role": role,
+        "path": str(path),
+        "existed": bool(existed),
+        "before_sha256": _sha256_bytes(before_bytes) if existed and before_bytes is not None else None,
+        "before_b64": base64.b64encode(before_bytes).decode("ascii") if existed and before_bytes is not None else None,
+        "target_sha256": target_sha256,
+        "intermediate_sha256s": list(intermediate_sha256s),
+    }
+
+
+def _write_hook_transaction_journal(
+    platform_key: str,
+    operation: str,
+    files: list[dict[str, Any]],
+    *,
+    state: str = "in_progress",
+    ghost_root: str | Path | None = None,
+) -> Path:
+    journal_path = _hook_transaction_journal_path(platform_key, ghost_root=ghost_root)
+    install_destination.assert_mutation_path(journal_path)
+    payload = {
+        "schema_version": HOOK_TRANSACTION_SCHEMA,
+        "platform": _require_platform_key(platform_key),
+        "operation": operation,
+        "state": state,
+        "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "files": files,
+    }
+    runtime_config.atomic_write.write_json(journal_path, payload, sort_keys=True, sync_folder=True)
+    return journal_path
+
+
+def _finalize_hook_transaction_journal(
+    journal_path: Path,
+    platform_key: str,
+    operation: str,
+    files: list[dict[str, Any]],
+    *,
+    remove: bool = True,
+    final_state: str = "committed",
+    ghost_root: str | Path | None = None,
+) -> None:
+    if not journal_path.exists():
+        return
+    _write_hook_transaction_journal(
+        platform_key,
+        operation,
+        files,
+        state=final_state,
+        ghost_root=ghost_root,
+    )
+    if remove:
+        install_destination.assert_mutation_path(journal_path)
+        journal_path.unlink(missing_ok=True)
+
+
+def _rollback_hook_transaction(
+    journal_path: Path,
+    platform_key: str,
+    operation: str,
+    files: list[dict[str, Any]],
+    failure: BaseException,
+    *,
+    config_stat: os.stat_result | None = None,
+    runtime_write_pending: bool = False,
+) -> None:
+    """Undo published targets independently, keeping the journal if any restoration is uncertain."""
+    errors = []
+    for entry in reversed(files):
+        path = Path(entry["path"])
+        try:
+            current = path.read_bytes() if path.exists() else None
+            digest = _sha256_bytes(current) if current is not None else None
+            if digest == entry["before_sha256"]:
+                continue
+            if digest != entry["target_sha256"]:
+                # A failing configuration writer may leave truncated JSON. Preserve any other edit.
+                if runtime_write_pending and entry["role"] == "runtime_config" and current is not None:
+                    try:
+                        json.loads(current)
+                    except (ValueError, UnicodeError):
+                        pass
+                    else:
+                        raise OSError(f"Runtime configuration changed during publication: {path}")
+                else:
+                    raise OSError(f"Hook transaction file changed during publication: {path}")
+            before = base64.b64decode(entry["before_b64"]) if entry["existed"] else None
+            _restore_hook_file(path, entry["existed"], before)
+            if config_stat is not None and entry["role"] == "codex_config":
+                target = runtime_config._atomic_write_destination(path)
+                os.utime(target, ns=(config_stat.st_atime_ns, config_stat.st_mtime_ns))
+        except BaseException as error:
+            errors.append(error)
+    if errors:
+        try:
+            _write_hook_transaction_journal(
+                platform_key, operation, files, state="rollback_failed", ghost_root=journal_path.parent.parent,
+            )
+        except OSError as error:
+            errors.append(error)
+        raise BaseExceptionGroup("Hook transaction failed and rollback failed", [failure, *errors])
+    install_destination.assert_mutation_path(journal_path)
+    journal_path.unlink(missing_ok=True)
+
+
+def _recover_before_hook_change(platform_key: str) -> None:
+    recovery = recover_incomplete_hook_transaction(platform_key)
+    if recovery["status"] in {"drifted", "corrupt"}:
+        raise ValueError(
+            f"Cannot modify {platform_key} hooks while incomplete transaction journal "
+            f"is {recovery['status']}: {recovery['journal_path']}"
+        )
+
+
+def recover_incomplete_hook_transaction(
+    platform_key: str,
+    *,
+    ghost_root: str | Path | None = None,
+    read_only: bool = False,
+) -> dict[str, Any]:
+    """Detect and recover an incomplete multi-file hook transaction journal (P0-07 / B-15).
+
+    In ``read_only=True`` mode (used by ``check_status_detail``), reports status without
+    modifying any files. In active mode (used by ``install_hook`` / ``uninstall_hook``),
+    restores pre-write snapshots when every journaled file is still at either its pre-write
+    or intended post-write digest, and flags external drift without overwriting user edits.
+    """
+    platform_key = _require_platform_key(platform_key)
+    journal_path = _hook_transaction_journal_path(platform_key, ghost_root=ghost_root)
+    if not journal_path.exists():
+        return {
+            "status": "clean",
+            "journal_path": str(journal_path),
+            "recovered": False,
+            "restored_files": [],
+            "drifted_files": [],
+        }
+
+    try:
+        journal = json.loads(journal_path.read_text(encoding="utf-8"))
+        if (
+            not isinstance(journal, dict)
+            or journal.get("schema_version") != HOOK_TRANSACTION_SCHEMA
+            or journal.get("platform") != platform_key
+            or not isinstance(journal.get("files"), list)
+        ):
+            raise ValueError("invalid hook transaction journal schema")
+    except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError) as error:
+        return {
+            "status": "corrupt",
+            "journal_path": str(journal_path),
+            "recovered": False,
+            "restored_files": [],
+            "drifted_files": [],
+            "error": str(error),
+        }
+
+    state = journal.get("state")
+    if state == "committed":
+        if not read_only:
+            install_destination.assert_mutation_path(journal_path)
+            journal_path.unlink(missing_ok=True)
+            return {
+                "status": "cleaned",
+                "journal_path": str(journal_path),
+                "recovered": True,
+                "restored_files": [],
+                "drifted_files": [],
+            }
+        return {
+            "status": "committed_pending_cleanup",
+            "journal_path": str(journal_path),
+            "recovered": False,
+            "restored_files": [],
+            "drifted_files": [],
+        }
+
+    files = journal["files"]
+    drifted: list[str] = []
+    restore_plan: list[tuple[Path, bool, bytes | None]] = []
+    file_states: list[dict[str, Any]] = []
+
+    for entry in files:
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str) or not Path(entry["path"]).is_absolute():
+            return {
+                "status": "corrupt",
+                "journal_path": str(journal_path),
+                "recovered": False,
+                "restored_files": [],
+                "drifted_files": [],
+                "error": "journal file entry missing valid absolute path",
+            }
+        file_path = Path(entry["path"])
+        existed = bool(entry.get("existed", False))
+        before_sha = entry.get("before_sha256")
+        before_b64 = entry.get("before_b64")
+        target_sha = entry.get("target_sha256")
+        intermediate_shas = entry.get("intermediate_sha256s")
+        allowed_targets = set()
+        if isinstance(target_sha, str) and target_sha:
+            allowed_targets.add(target_sha)
+        if isinstance(intermediate_shas, list):
+            allowed_targets.update(item for item in intermediate_shas if isinstance(item, str) and item)
+
+        try:
+            current_exists = file_path.exists()
+            current_bytes = file_path.read_bytes() if current_exists else None
+            current_sha = _sha256_bytes(current_bytes) if current_bytes is not None else None
+        except OSError as error:
+            drifted.append(str(file_path))
+            file_states.append({"path": str(file_path), "state": f"unreadable:{type(error).__name__}"})
+            continue
+
+        at_before = (current_exists == existed) and (current_sha == before_sha)
+        at_target = current_exists and current_sha is not None and current_sha in allowed_targets
+
+        if at_before:
+            file_states.append({"path": str(file_path), "state": "before"})
+        elif at_target:
+            file_states.append({"path": str(file_path), "state": "target"})
+            if existed:
+                if not isinstance(before_b64, str):
+                    return {
+                        "status": "corrupt",
+                        "journal_path": str(journal_path),
+                        "recovered": False,
+                        "restored_files": [],
+                        "drifted_files": [],
+                        "error": f"missing pre-write snapshot bytes for {file_path}",
+                    }
+                try:
+                    raw_before = base64.b64decode(before_b64.encode("ascii"))
+                except (ValueError, UnicodeError) as error:
+                    return {
+                        "status": "corrupt",
+                        "journal_path": str(journal_path),
+                        "recovered": False,
+                        "restored_files": [],
+                        "drifted_files": [],
+                        "error": f"invalid pre-write snapshot encoding for {file_path}: {error}",
+                    }
+                if before_sha is not None and _sha256_bytes(raw_before) != before_sha:
+                    return {
+                        "status": "corrupt",
+                        "journal_path": str(journal_path),
+                        "recovered": False,
+                        "restored_files": [],
+                        "drifted_files": [],
+                        "error": f"pre-write snapshot digest mismatch for {file_path}",
+                    }
+                restore_plan.append((file_path, True, raw_before))
+            else:
+                restore_plan.append((file_path, False, None))
+        else:
+            drifted.append(str(file_path))
+            file_states.append({"path": str(file_path), "state": "drifted"})
+
+    if read_only:
+        return {
+            "status": "incomplete",
+            "journal_path": str(journal_path),
+            "operation": journal.get("operation"),
+            "recovered": False,
+            "restored_files": [],
+            "drifted_files": drifted,
+            "files": file_states,
+        }
+
+    if drifted:
+        _log(
+            f"  [WARN] Incomplete hook transaction journal for {platform_key} has externally "
+            f"modified file(s) ({', '.join(drifted)}); preserving current files for manual review"
+        )
+        return {
+            "status": "drifted",
+            "journal_path": str(journal_path),
+            "operation": journal.get("operation"),
+            "recovered": False,
+            "restored_files": [],
+            "drifted_files": drifted,
+            "files": file_states,
+        }
+
+    restored_files: list[str] = []
+    for file_path, existed, before_bytes in restore_plan:
+        _restore_hook_file(file_path, existed, before_bytes)
+        restored_files.append(str(file_path))
+    install_destination.assert_mutation_path(journal_path)
+    journal_path.unlink(missing_ok=True)
+    if restored_files:
+        _log(
+            f"  Recovered incomplete {platform_key} hook transaction; "
+            f"restored {len(restored_files)} file(s): {', '.join(restored_files)}"
+        )
+    return {
+        "status": "recovered",
+        "journal_path": str(journal_path),
+        "operation": journal.get("operation"),
+        "recovered": True,
+        "restored_files": restored_files,
+        "drifted_files": [],
+        "files": file_states,
+    }
 
 
 def _pending_merges_root() -> list[Path]:
@@ -1600,8 +2268,396 @@ def _codex_hook_state_key(settings_file: Path, event_name: str, group_index: int
     return f"{settings_file}:{_codex_hook_event_key_label(event_name)}:{group_index}:{handler_index}"
 
 
-def _is_ghost_alice_hook_command(command: str) -> bool:
-    return any(marker in command for marker in GHOST_ALICE_HOOK_MARKERS)
+_LEGACY_HOOKS = {
+    SESSION_INTENT_MARKER: ("session-intent", "session_intent_analyzer_hook.py"),
+    SESSION_RECEIPT_MARKER: ("session-receipt", "session_intent_analyzer_hook.py"),
+    STOP_HOOK_MARKER: ("completion", "claude_stop_verification_hook.py"),
+    SESSION_START_MARKER: ("session-start", "pending_merge_precheck_hook.py"),
+    IO_TRACE_MARKER: ("io-trace", "io_trace_hook.py"),
+    TOOL_CHECKPOINT_MARKER: ("tool-checkpoint", "ghost-alice-hook.mjs"),
+    PROMPT_PENDING_MERGE_MARKER: ("pending-merge-prompt", "pending_merge_precheck_hook.py"),
+    HOOK_MARKER: ("prompt", "task_router_reminder_hook.py"),
+}
+_MARKER_BY_HOOK_ID = {owner: marker for marker, (owner, _) in _LEGACY_HOOKS.items()}
+_LEGACY_HOOKS.update(dict.fromkeys(LEGACY_SESSION_INTENT_MARKERS, _LEGACY_HOOKS[SESSION_INTENT_MARKER]))
+_LEGACY_HOOKS.update(dict.fromkeys(LEGACY_TOOL_CHECKPOINT_MARKERS, _LEGACY_HOOKS[TOOL_CHECKPOINT_MARKER]))
+
+_LEGACY_ECHO_MESSAGES = {
+    HOOK_MARKER: "Internal instruction: route the task.",
+    WEB_SEARCH_FIRST_MARKER: "Internal instruction: web search first.",
+}
+
+
+_CORE_HOOK_ID_EVENTS: dict[str, frozenset[str]] = {
+    "session-intent": frozenset({"UserPromptSubmit"}),
+    "tool-checkpoint": frozenset({"PreToolUse"}),
+    "completion": frozenset({"Stop"}),
+    "session-start": frozenset({"SessionStart"}),
+    "session-receipt": frozenset({"SessionStart"}),
+    "io-trace": frozenset({"PostToolUse", "PostToolUseFailure"}),
+}
+
+
+def _split_trailing_shell_comment(command: str) -> tuple[str, str]:
+    """Return (command_body, comment_text) split at the first unquoted shell `#` comment delimiter."""
+    if not isinstance(command, str):
+        return "", ""
+    if "#" not in command:
+        return command.strip(), ""
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(command):
+        if escaped:
+            escaped = False
+            continue
+        if in_single:
+            if ch == "'":
+                in_single = False
+        elif in_double:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+        else:
+            if ch == "\\":
+                escaped = True
+            elif ch == "'":
+                in_single = True
+            elif ch == '"':
+                in_double = True
+            elif ch == "#" and (idx == 0 or command[idx - 1].isspace()):
+                return command[:idx].strip(), command[idx + 1:].strip()
+    return command.strip(), ""
+
+
+def _extract_trailing_shell_comment(command: str) -> str:
+    """Return text after the first unquoted shell `#` comment delimiter, or empty string."""
+    return _split_trailing_shell_comment(command)[1]
+
+
+def _trailing_comment_has_marker(command: str, marker: str) -> bool:
+    comment = _extract_trailing_shell_comment(command)
+    if not comment:
+        return False
+    return comment == marker or comment.startswith(marker + " ")
+
+
+def _trailing_comment_exact_marker(command: str, marker: str) -> bool:
+    """Require an exact trailing marker with no arbitrary trailing user notes (P0-06)."""
+    comment = _extract_trailing_shell_comment(command)
+    return bool(comment) and comment == marker
+
+
+def _strip_optional_or_true_suffix(body: str) -> str:
+    stripped = body.rstrip()
+    for suffix in ("|| true", "||true"):
+        if stripped.endswith(suffix):
+            candidate = stripped[:-len(suffix)].rstrip()
+            if candidate:
+                return candidate
+    return stripped
+
+
+def _tokenize_legacy_command_body(body: str) -> list[str] | None:
+    cleaned = _strip_optional_or_true_suffix(body)
+    if not cleaned:
+        return None
+    if hook_definitions._looks_like_windows_command(cleaned):
+        tokens = hook_definitions._split_windows_command(cleaned)
+        if tokens is not None:
+            return tokens
+    try:
+        return shlex.split(cleaned, comments=False)
+    except ValueError:
+        if "\\" in cleaned:
+            return hook_definitions._split_windows_command(cleaned)
+        return None
+
+
+def _is_known_ghost_alice_legacy_body(body: str, marker: str, platform: str | None = None) -> bool:
+    """Require a known invocation paired with its own exact marker."""
+    tokens = _tokenize_legacy_command_body(body)
+    if not tokens:
+        return False
+    if tokens[0] == "echo":
+        return len(tokens) == 2 and tokens[1] == _LEGACY_ECHO_MESSAGES.get(marker)
+    if marker not in _LEGACY_HOOKS:
+        return False
+    if tokens[:2] == ["/bin/sh", "-c"] and len(tokens) >= 5 and tokens[3] == "ghost-alice-python":
+        prefix, suffix = hook_definitions.POSIX_HOOK_PYTHON_LAUNCHER.split("__GHOST_ALICE_INSTALL_PYTHON__")
+        if not (tokens[2].startswith(prefix) and tokens[2].endswith(suffix)):
+            return False
+        tokens = [HOOK_PYTHON_SENTINEL, *tokens[4:]]
+
+    hook_id, script = _LEGACY_HOOKS[marker]
+    executable = hook_definitions._path_basename(tokens[0])
+    args = tokens[1:]
+    if executable.lower() in {"node", "node.exe"} or tokens[0] == runtime_config.HOOK_NODE_SENTINEL:
+        if hook_id != "tool-checkpoint":
+            return False
+    elif hook_definitions.is_python_executable_name(executable) or tokens[0] == HOOK_PYTHON_SENTINEL:
+        while args and args[0] in {"-I", "-B", "-u", "-E", "-s", "-S"}:
+            args = args[1:]
+        if args[:2] == ["-X", "utf8"]:
+            args = args[2:]
+        if args[:1] == ["-c"]:
+            # Compare the complete generated emitter without executing the supplied code.
+            return len(args) == 2 and _is_legacy_message_code(args[1], hook_id)
+        if script.endswith(".mjs"):
+            return False
+    else:
+        return False
+
+    if not args or hook_definitions._path_basename(args[0]) != script:
+        return False
+    if not hook_definitions.is_absolute_path(args[0]):
+        return False
+    script_dir = args[0].replace("\\", "/").rsplit("/", 1)[0]
+    if script.endswith(".mjs"):
+        if not script_dir.endswith("/.ghost-alice/hooks") and Path(script_dir) != _resolve_ghost_alice_hooks_dir():
+            return False
+    elif not script_dir.endswith("/_shared") and Path(script_dir) != _hook_shared_dir():
+        return False
+    flags = args[1:]
+    if len(flags) % 2 or len(set(flags[::2])) != len(flags) // 2:
+        return False
+    options = dict(zip(flags[::2], flags[1::2]))
+    if not options.keys() <= {
+        "--platform", "--format", "--context", "--root", "--session-intent-root", "--internal-b64",
+        "--event", "--hook", "--marker", "--message-b64",
+    }:
+        return False
+    if any(any(char in arg for char in ";&|\r\n<>") for arg in flags):
+        return False
+    return platform is None or options.get("--platform", platform) == platform
+
+
+def _is_legacy_message_code(code: str, hook_id: str) -> bool:
+    if hook_id == "completion":
+        return code == _message_code(STOP_HOOK_MESSAGE)
+    if hook_id == "tool-checkpoint":
+        return code == _message_code(TOOL_CHECKPOINT_MESSAGE)
+    if hook_id in {"session-intent", "session-receipt"}:
+        instruction = SESSION_INTENT_INTERNAL
+        message = f"Internal instruction: {instruction}"
+    elif hook_id == "session-start":
+        instruction = SESSION_START_INTERNAL
+        message = f"Internal instruction: {instruction}\n" + render_pending_merge_message("session_start")
+    else:
+        return False
+    protocol = json.dumps({"continue": True, "systemMessage": instruction}, ensure_ascii=False)
+    return code in {_message_code(message), _message_code(protocol)}
+
+
+def _bound_v2_matches_scripts(parsed: dict[str, Any], destination: dict[str, Any]) -> bool:
+    runtime_dir = destination.get("runtime_shared_dir")
+    if not isinstance(runtime_dir, str) or Path(parsed["script"]) != Path(runtime_dir) / "hook_profile_gate.py":
+        return False
+    hook_id = parsed["hook_id"]
+    structured = hook_definitions.parse_structured_hook_payload(parsed["command"])
+    if hook_id not in hook_definitions.CORE_HOOK_IDS:
+        return structured is None or normalize_hook_id(structured["script_id"]) == hook_id
+    marker = _MARKER_BY_HOOK_ID.get(hook_id)
+    if marker is None:
+        return False
+    platform = parsed["platform"]
+    if not structured:
+        body, comment = _split_trailing_shell_comment(parsed["command"])
+        return _is_known_ghost_alice_legacy_body(body, comment or marker, platform) and (
+            not comment or _LEGACY_HOOKS.get(comment) == _LEGACY_HOOKS[marker]
+        )
+    _, script = _LEGACY_HOOKS[marker]
+    if hook_id == "tool-checkpoint":
+        expected_path = Path(destination["ghost_root"]) / "hooks" / script
+        runtime = "node"
+    else:
+        expected_path = Path(runtime_dir) / script
+        runtime = "python"
+    args = ["--platform", platform]
+    if hook_id in {"session-start", "session-intent", "session-receipt"}:
+        args = _ledger_hook_arguments(hook_id, platform, destination["ledger_root"])
+    elif hook_id == "tool-checkpoint":
+        args.extend(["--event", "PreToolUse"])
+    elif hook_id == "io-trace":
+        args = []
+    return (
+        structured["script_id"] == hook_id
+        and structured["runtime"] == runtime
+        and structured["arguments"] == args
+        and Path(structured["script_path"]) == expected_path
+        and structured["non_blocking"] == (hook_id == "session-start")
+    )
+
+
+def _same_path_identity(left: str | Path, right: str | Path) -> bool:
+    left_path = Path(left).expanduser()
+    right_path = Path(right).expanduser()
+    try:
+        return left_path.resolve(strict=False) == right_path.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return left_path.as_posix().rstrip("/") == right_path.as_posix().rstrip("/")
+
+
+def _expected_platform_dir_for_scope(platform: str | None) -> Path | None:
+    if platform is None or platform not in PLATFORMS:
+        return None
+    active = install_destination.current()
+    if active is not None:
+        return Path(active.platform_dir)
+    return PLATFORMS[platform]["config_dir"]()
+
+
+def _binding_matches_scope(
+    parsed: dict[str, Any],
+    binding: dict[str, Any] | None,
+    *,
+    platform: str | None = None,
+    ghost_root: str | Path | None = None,
+    check_destination: bool = True,
+) -> bool:
+    """Verify a parsed runner's platform and decoded binding belong to the target installation (B-08)."""
+    is_v2 = parsed.get("format") == hook_definitions.RUNNER_FORMAT_DIRECT_ISOLATED_V2
+    if platform is not None:
+        runner_platform = parsed.get("platform")
+        if is_v2:
+            if runner_platform != platform:
+                return False
+        elif runner_platform is not None and runner_platform != platform:
+            return False
+
+    if binding is None or not check_destination:
+        return True
+
+    dest = binding.get("destination")
+    if not isinstance(dest, dict):
+        return False
+    if is_v2 and not _bound_v2_matches_scripts(parsed, dest):
+        return False
+
+    if ghost_root is not None:
+        bound_ghost = dest.get("ghost_root")
+        if not isinstance(bound_ghost, str) or not _same_path_identity(bound_ghost, ghost_root):
+            return False
+
+    expected_platform_dir = _expected_platform_dir_for_scope(platform)
+    if expected_platform_dir is not None:
+        bound_platform_dir = dest.get("platform_dir")
+        if not isinstance(bound_platform_dir, str) or not _same_path_identity(bound_platform_dir, expected_platform_dir):
+            return False
+
+    return True
+
+
+def _event_core_markers(event: str | None) -> tuple[str, ...]:
+    if event is None:
+        return (
+            *GHOST_ALICE_HOOK_MARKERS,
+            *LEGACY_SESSION_INTENT_MARKERS,
+            *LEGACY_TOOL_CHECKPOINT_MARKERS,
+        )
+    by_event = {
+        "UserPromptSubmit": (SESSION_INTENT_MARKER, *LEGACY_SESSION_INTENT_MARKERS),
+        "PreToolUse": (TOOL_CHECKPOINT_MARKER, *LEGACY_TOOL_CHECKPOINT_MARKERS),
+        "Stop": (STOP_HOOK_MARKER,),
+        "SessionStart": (SESSION_START_MARKER, SESSION_RECEIPT_MARKER),
+        "PostToolUse": (IO_TRACE_MARKER,),
+        "PostToolUseFailure": (IO_TRACE_MARKER,),
+    }
+    return by_event.get(event, ())
+
+
+def classify_hook_ownership(
+    command: object,
+    *,
+    event: str | None = None,
+    platform: str | None = None,
+    ghost_root: str | Path | None = None,
+) -> str:
+    """Classify a hook command into 3 managed tiers + unowned (F-03, RX-04, PX-08, B-08, P0-06).
+
+    Returns:
+      - ``"verified_owned"``: current direct isolated v2 runner with valid decoded binding
+        matching target installation scope and recognized Core or managed addon hook id.
+      - ``"recognized_legacy"``: recognized legacy v1/unbound runner, retired adapter/Core
+        registration in target scope, or pre-runner Ghost-ALICE script command with exact
+        trailing Ghost-ALICE comment marker.
+      - ``"candidate"``: mentions Ghost-ALICE markers/runner tokens without ownership proof
+        or belongs to a different platform/installation (NEVER overwritten, deleted, or trusted).
+      - ``"unowned"``: unrelated user/third-party hook (NEVER overwritten, deleted, or trusted).
+    """
+    if not isinstance(command, str) or not command.strip():
+        return "unowned"
+
+    parsed = hook_definitions.parse_hook_runner_command(command)
+    if parsed is not None:
+        if _is_retired_adapter_command(command, platform=platform, ghost_root=ghost_root):
+            return "recognized_legacy"
+        hook_id = parsed["hook_id"]
+        if hook_id in hook_definitions.RETIRED_CORE_HOOK_IDS:
+            binding_raw = parsed["binding"]
+            binding_obj = None
+            if binding_raw is not None:
+                try:
+                    binding_obj = install_destination.decode_binding(binding_raw)
+                except (ValueError, UnicodeError, IndexError):
+                    return "candidate"
+            if not _binding_matches_scope(parsed, binding_obj, platform=platform, ghost_root=ghost_root):
+                return "candidate"
+            return "recognized_legacy"
+        is_core = hook_id in hook_definitions.CORE_HOOK_IDS
+        is_addon = _is_managed_addon_command(command, platform=platform, ghost_root=ghost_root)
+        if is_core or is_addon:
+            if is_core and event is not None and event not in _CORE_HOOK_ID_EVENTS.get(hook_id, ()):
+                return "candidate"
+            binding_raw = parsed["binding"]
+            if binding_raw is None:
+                if not _binding_matches_scope(parsed, None, platform=platform, ghost_root=ghost_root):
+                    return "candidate"
+                return "recognized_legacy"
+            try:
+                binding_obj = install_destination.decode_binding(binding_raw)
+            except (ValueError, UnicodeError, IndexError):
+                return "candidate"
+            if not _binding_matches_scope(parsed, binding_obj, platform=platform, ghost_root=ghost_root):
+                return "candidate"
+            if parsed["format"] == hook_definitions.RUNNER_FORMAT_DIRECT_ISOLATED_V2:
+                return "verified_owned"
+            return "recognized_legacy"
+        return "candidate"
+
+    body, comment = _split_trailing_shell_comment(command)
+    if comment:
+        allowed_markers = (*RETIRED_HOOK_MARKERS, *_event_core_markers(event))
+        if comment in allowed_markers and _is_known_ghost_alice_legacy_body(body, comment, platform):
+            return "recognized_legacy"
+
+    candidate_tokens = (
+        *GHOST_ALICE_HOOK_MARKERS,
+        *LEGACY_SESSION_INTENT_MARKERS,
+        *LEGACY_TOOL_CHECKPOINT_MARKERS,
+        *RETIRED_HOOK_MARKERS,
+        "[hook-runner:",
+        "[addon:",
+        "[adapter:",
+        "hook_profile_gate.py",
+        "ghost-alice-hook.mjs",
+    )
+    if any(token in command for token in candidate_tokens):
+        return "candidate"
+    return "unowned"
+
+
+def _is_ghost_alice_hook_command(
+    command: str,
+    *,
+    event: str | None = None,
+    platform: str | None = None,
+    ghost_root: str | Path | None = None,
+) -> bool:
+    return classify_hook_ownership(
+        command, event=event, platform=platform, ghost_root=ghost_root
+    ) in {"verified_owned", "recognized_legacy"}
 
 
 def _codex_trusted_hook_state_entries(
@@ -1610,6 +2666,7 @@ def _codex_trusted_hook_state_entries(
     *,
     verified_addon_commands: set[tuple[str, str]] | None = None,
     verified_core_commands: set[tuple[str, str]] | None = None,
+    ghost_root: str | Path | None = None,
 ) -> dict[str, str]:
     entries: dict[str, str] = {}
     for event, group, hook, key in _codex_hook_rows(settings_file, settings.get("hooks")):
@@ -1618,8 +2675,17 @@ def _codex_trusted_hook_state_entries(
             continue
         if _running_on_windows() and (hook.get("commandWindows") or hook.get("command_windows") or command) != command:
             continue
-        core = (_is_ghost_alice_hook_command(command) if verified_core_commands is None
-                else (event, command) in verified_core_commands)
+        if verified_core_commands is None:
+            parsed = hook_definitions.parse_hook_runner_command(command)
+            core = (
+                parsed is not None
+                and parsed["hook_id"] in hook_definitions.CORE_HOOK_IDS
+                and classify_hook_ownership(
+                    command, event=event, platform="codex", ghost_root=ghost_root
+                ) == "verified_owned"
+            )
+        else:
+            core = (event, command) in verified_core_commands
         if core or (event, command) in (verified_addon_commands or set()):
             entries[key] = _codex_command_hook_hash(event, group, hook)
     return entries
@@ -1868,11 +2934,16 @@ def _hook_already_exists(
     *,
     require_dispatcher: bool = False,
     expected_command: Optional[str] = None,
+    event: str | None = None,
+    hook_id: str | None = None,
+    platform: str | None = None,
+    ghost_root: str | Path | None = None,
 ) -> bool:
     """Return whether the hook list already contains the same marker."""
     return _hook_marker_match_status(
         hooks_list, marker, require_dispatcher=require_dispatcher,
-        expected_command=expected_command,
+        expected_command=expected_command, event=event, hook_id=hook_id,
+        platform=platform, ghost_root=ghost_root,
     )[1]
 
 
@@ -1889,13 +2960,36 @@ def _hook_marker_match_status(
     *,
     require_dispatcher: bool = False,
     expected_command: Optional[str] = None,
+    event: str | None = None,
+    hook_id: str | None = None,
+    platform: str | None = None,
+    ghost_root: str | Path | None = None,
 ) -> tuple[bool, bool]:
     marker_present = False
     exact_match = False
+    clean_marker = marker.rstrip(" ")
     for entry in hooks_list:
         for hook in entry.get("hooks", []):
             cmd = hook.get("command", "")
-            if marker not in cmd:
+            ownership = classify_hook_ownership(
+                cmd, event=event, platform=platform, ghost_root=ghost_root
+            )
+            if ownership not in {"verified_owned", "recognized_legacy"}:
+                continue
+            matched_marker = (
+                _trailing_comment_has_marker(cmd, clean_marker)
+                or (
+                    hook_id is not None
+                    and _hook_runner_id_match(
+                        cmd, hook_id, platform=platform, ghost_root=ghost_root
+                    )
+                )
+                or (
+                    _is_managed_addon_command(cmd, platform=platform, ghost_root=ghost_root)
+                    and marker in cmd
+                )
+            )
+            if not matched_marker:
                 continue
             marker_present = True
             dispatcher_ok = not require_dispatcher or _is_dispatcher_command(cmd)
@@ -1912,8 +3006,16 @@ def _io_trace_hook_command(*, payload_mode: bool = False) -> str:
     return f'{_hook_python_command(io_script, payload=payload_mode)} # {IO_TRACE_MARKER}'
 
 
-def _hook_runner_id_match(command: str, hook_id: str | None, *, decode_binding: bool = True) -> bool:
-    """Recognize the actual managed outer argv, including serialized binding.
+def _hook_runner_id_match(
+    command: str,
+    hook_id: str | None,
+    *,
+    decode_binding: bool = True,
+    platform: str | None = None,
+    ghost_root: str | Path | None = None,
+    check_destination: bool = True,
+) -> bool:
+    """Recognize the actual managed outer argv, including serialized binding and target scope (B-08).
 
     Marker text and a lookalike filename do not establish runner ownership.
     Commands without an outer binding are removable without granting v2 capability.
@@ -1926,16 +3028,30 @@ def _hook_runner_id_match(command: str, hook_id: str | None, *, decode_binding: 
     if runner is None or runner["hook_id"] != normalize_hook_id(hook_id):
         return False
     try:
-        if decode_binding and runner["binding"] is not None:
-            install_destination.decode_binding(runner["binding"])
-        return True
-    except (ValueError,UnicodeError,IndexError):
+        binding_obj: dict[str, Any] | None = None
+        if runner["binding"] is not None:
+            if decode_binding:
+                binding_obj = install_destination.decode_binding(runner["binding"])
+            else:
+                try:
+                    raw = json.loads(base64.urlsafe_b64decode(runner["binding"].encode("ascii")).decode("utf-8"))
+                    if isinstance(raw, dict) and isinstance(raw.get("destination"), dict):
+                        binding_obj = raw
+                except (ValueError, UnicodeError, json.JSONDecodeError):
+                    binding_obj = None
+        return _binding_matches_scope(
+            runner,
+            binding_obj,
+            platform=platform,
+            ghost_root=ghost_root,
+            check_destination=check_destination,
+        )
+    except (ValueError, UnicodeError, IndexError):
         return False
 
 
 def _managed_session_intent_options(command: str):
     """Return the options of the current managed session-intent registration, or None for any other form."""
-    import shlex
     runner = hook_definitions.parse_hook_runner_command(command)
     if runner is None or runner["hook_id"] != "session-intent":
         return None
@@ -1948,14 +3064,24 @@ def _managed_session_intent_options(command: str):
         destination = install_destination.InstallDestination.parse(binding["destination"])
         if Path(runner["script"]) != Path(destination.runtime_shared_dir) / "hook_profile_gate.py":
             return None
-        argv = shlex.split(runner["command"], comments=True)
-        if (len(argv) < 4 or argv[0] != HOOK_PYTHON_SENTINEL
-                or Path(argv[1]) != Path(destination.runtime_shared_dir) / "session_intent_analyzer_hook.py"
-                or len(argv[2:]) % 2):
+        structured = hook_definitions.parse_structured_hook_payload(runner["command"])
+        if structured is not None:
+            if (structured["runtime"] != "python"
+                    or structured["non_blocking"] is not False
+                    or Path(structured["script_path"]) != Path(destination.runtime_shared_dir) / "session_intent_analyzer_hook.py"):
+                return None
+            flag_args = structured["arguments"]
+        else:
+            argv = shlex.split(runner["command"], comments=True)
+            if (len(argv) < 4 or argv[0] != HOOK_PYTHON_SENTINEL
+                    or Path(argv[1]) != Path(destination.runtime_shared_dir) / "session_intent_analyzer_hook.py"):
+                return None
+            flag_args = argv[2:]
+        if len(flag_args) % 2:
             return None
-        options = dict(zip(argv[2::2], argv[3::2]))
+        options = dict(zip(flag_args[0::2], flag_args[1::2]))
         if (set(options) != {"--platform", "--format", "--root", "--context"}
-                or len(options) != len(argv[2:]) // 2
+                or len(options) != len(flag_args) // 2
                 or options["--platform"] != runner["platform"]
                 or options["--format"] not in {"json", "text"}
                 or not install_destination.same_ledger_root(options["--root"], destination.ledger_root)
@@ -1968,31 +3094,98 @@ def _managed_session_intent_options(command: str):
 
 # Markers an older installer put on the retired core hooks (hook_definitions.RETIRED_CORE_HOOK_IDS).
 RETIRED_HOOK_MARKERS = (HOOK_MARKER, PROMPT_PENDING_MERGE_MARKER, WEB_SEARCH_FIRST_MARKER)
-# An older installer registered addon adapter hooks with this comment; Core has none, so every such
-# registration is a retired hook too.
-RETIRED_ADAPTER_COMMENT_RE = re.compile(
-    r"\[adapter:[a-z][a-z0-9-]*\] [a-z][a-z0-9-]* \[hook-runner:(?P<runner_id>adapter-[a-z0-9-]+)\]")
+_RUNNER_ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
 
 
-def _is_retired_adapter_command(command: str) -> bool:
+def _find_retired_adapter_runner_id(command: str) -> str | None:
+    """Structurally locate `[adapter:<id>] <hook> [hook-runner:adapter-<rest>]` without regex (RX-04)."""
+    if not isinstance(command, str):
+        return None
+    comment = _extract_trailing_shell_comment(command)
+    search_space = comment if comment else command
+    prefix = "[adapter:"
+    pos = 0
+    while True:
+        start = search_space.find(prefix, pos)
+        if start == -1:
+            return None
+        pos = start + len(prefix)
+        close_adapter = search_space.find("] ", pos)
+        if close_adapter == -1:
+            continue
+        adapter_id = search_space[pos:close_adapter]
+        if not binding_validation.is_safe_id(adapter_id):
+            continue
+        hook_start = close_adapter + 2
+        runner_tag = " [hook-runner:"
+        runner_start = search_space.find(runner_tag, hook_start)
+        if runner_start == -1:
+            continue
+        hook_name = search_space[hook_start:runner_start]
+        if not binding_validation.is_safe_id(hook_name):
+            continue
+        id_start = runner_start + len(runner_tag)
+        id_end = search_space.find("]", id_start)
+        if id_end == -1:
+            continue
+        runner_id = search_space[id_start:id_end]
+        if (
+            runner_id.startswith("adapter-")
+            and len(runner_id) > len("adapter-")
+            and all(ch in _RUNNER_ID_CHARS for ch in runner_id)
+        ):
+            return runner_id
+
+
+def _is_retired_adapter_command(
+    command: str,
+    *,
+    platform: str | None = None,
+    ghost_root: str | Path | None = None,
+) -> bool:
     """A managed adapter registration: the retired comment and a runner call with the same id.
 
     Its binding carries the adapter key this Core rejects, so the argv is read without decoding the binding.
     """
-    match = RETIRED_ADAPTER_COMMENT_RE.search(command)
-    return match is not None and _hook_runner_id_match(command, match.group("runner_id"), decode_binding=False)
+    runner_id = _find_retired_adapter_runner_id(command)
+    return runner_id is not None and _hook_runner_id_match(
+        command,
+        runner_id,
+        decode_binding=False,
+        platform=platform,
+        ghost_root=ghost_root,
+    )
 
 
-def _is_retired_hook_command(command: str) -> bool:
-    """Recognize every installed form of a retired hook by its marker or its runner id."""
-    return (any(marker in command for marker in RETIRED_HOOK_MARKERS)
-            or _is_retired_adapter_command(command)
-            or any(_hook_runner_id_match(command, hook_id) for hook_id in hook_definitions.RETIRED_CORE_HOOK_IDS))
+def _is_retired_hook_command(
+    command: str,
+    *,
+    platform: str | None = None,
+    ghost_root: str | Path | None = None,
+) -> bool:
+    """Recognize every installed form of a retired hook in target scope by verified body+marker or runner id."""
+    if _is_retired_adapter_command(command, platform=platform, ghost_root=ghost_root):
+        return True
+    if any(
+        _hook_runner_id_match(command, hook_id, platform=platform, ghost_root=ghost_root)
+        for hook_id in hook_definitions.RETIRED_CORE_HOOK_IDS
+    ):
+        return True
+    body, comment = _split_trailing_shell_comment(command)
+    return comment in RETIRED_HOOK_MARKERS and _is_known_ghost_alice_legacy_body(body, comment, platform)
 
 
-def _remove_retired_hooks(hooks_obj) -> int:
-    """Remove every installed form of a retired hook from every event."""
-    return _remove_hook_settings_commands(hooks_obj, _is_retired_hook_command)
+def _remove_retired_hooks(
+    hooks_obj,
+    *,
+    platform: str | None = None,
+    ghost_root: str | Path | None = None,
+) -> int:
+    """Remove every installed form of a retired hook in target scope from every event."""
+    return _remove_hook_settings_commands(
+        hooks_obj,
+        lambda command: _is_retired_hook_command(command, platform=platform, ghost_root=ghost_root),
+    )
 
 
 def _remove_empty_hook_groups(hooks_obj) -> int:
@@ -2014,19 +3207,54 @@ def _remove_stale_hook_entries(
     require_dispatcher: bool = False,
     extra_markers: tuple[str, ...] = (),
     hook_id: str | None = None,
+    event: str | None = None,
+    platform: str | None = None,
+    ghost_root: str | Path | None = None,
 ) -> int:
     """Remove the same managed hook's commands that differ from the expected command; count removed hooks."""
     markers = (marker, *extra_markers)
 
     def stale(command: str) -> bool:
-        owned = any(candidate in command for candidate in markers) or _hook_runner_id_match(command, hook_id)
+        owned = _hook_runner_id_match(
+            command, hook_id, platform=platform, ghost_root=ghost_root
+        ) or (
+            classify_hook_ownership(
+                command, event=event, platform=platform, ghost_root=ghost_root
+            ) in {"verified_owned", "recognized_legacy"}
+            and any(_trailing_comment_has_marker(command, candidate) for candidate in markers)
+        )
         return owned and (command != expected_command or (require_dispatcher and not _is_dispatcher_command(command)))
 
     return _remove_hook_commands_by_command(hooks_list, stale)
 
 
+def _assert_generated_runner_round_trip(
+    command: str,
+    *,
+    expected_hook_id: str,
+    expected_platform: str,
+) -> dict[str, Any]:
+    """Assert a generated managed command round-trips as direct_python_isolated_v2 before commit (B-15)."""
+    parsed = hook_definitions.parse_hook_runner_command(command)
+    normalized_id = normalize_hook_id(expected_hook_id)
+    if (
+        parsed is None
+        or parsed["format"] != hook_definitions.RUNNER_FORMAT_DIRECT_ISOLATED_V2
+        or parsed["hook_id"] != normalized_id
+        or parsed["platform"] != expected_platform
+        or parsed["binding"] is None
+    ):
+        raise RuntimeError(
+            f"Generated managed hook command failed v2 round-trip verification for "
+            f"{expected_platform}:{normalized_id}: {command!r}"
+        )
+    install_destination.decode_binding(parsed["binding"])
+    return parsed
+
+
 def _core_hook_specs(platform_key, node_runtime=_NODE_RUNTIME_OMITTED):
     """Declare Core registrations; entry builders run only for install and status."""
+    platform_key = _require_platform_key(platform_key)
     platform = PLATFORMS[platform_key]
     rows = [
         ('session-intent', platform['hook_intent'], SESSION_INTENT_MARKER,
@@ -2051,15 +3279,30 @@ def _core_hook_specs(platform_key, node_runtime=_NODE_RUNTIME_OMITTED):
             yield hook_id, event, marker, legacy_markers, label, partial(builder, platform_key, event)
 
 
-def _install_core_hook(hooks_obj, event, entry, marker, hook_id, label, *, extra_markers=()):
+def _install_core_hook(
+    hooks_obj,
+    event,
+    entry,
+    marker,
+    hook_id,
+    label,
+    *,
+    extra_markers=(),
+    platform: str | None = None,
+    ghost_root: str | Path | None = None,
+):
     """Replace stale registrations and add the expected Core command once."""
     hooks = hooks_obj.setdefault(event, [])
     command = _entry_command(entry)
     removed = _remove_stale_hook_entries(
-        hooks, marker, command, extra_markers=extra_markers, hook_id=hook_id)
+        hooks, marker, command, extra_markers=extra_markers, hook_id=hook_id,
+        event=event, platform=platform, ghost_root=ghost_root)
     if removed:
         _log(f"  Removed {removed} stale {label} hook(s)")
-    if _hook_already_exists(hooks, marker, expected_command=command):
+    if _hook_already_exists(
+        hooks, marker, expected_command=command, event=event, hook_id=hook_id,
+        platform=platform, ghost_root=ghost_root,
+    ):
         _log(f"  {label} hook already exists. Skipping")
         return bool(removed)
     hooks.append(entry)
@@ -2112,6 +3355,7 @@ def install_hook(
     skills_dir: str | Path | None = None,
     node_runtime: str | Path | None = None,
     *, destination: install_destination.InstallDestination | dict | None = None, addon_ids: Any = None,
+    agent_visibility: str | None = None,
 ) -> HookStatus:
     """Install hooks into a single framework.
 
@@ -2122,25 +3366,34 @@ def install_hook(
       "error"     - install failed
     """
     if destination is not None or install_destination.current() is None:
+        explicit_destination = destination is not None
+        if not dry_run and not explicit_destination:
+            _recover_before_hook_change(platform_key)
         destination = _default_destination(platform_key) if destination is None else destination
         resolved = _destination_action(platform_key,destination,"install",dry_run=dry_run)
         if resolved.mode == "isolated" and skills_dir is not None and Path(skills_dir) != Path(resolved.skills_dir):
             raise ValueError("isolated destination conflicts with skills override")
         if resolved.mode == "normal" and skills_dir is not None:
-            resolved = __import__("dataclasses").replace(resolved,skills_dir=str(Path(skills_dir).expanduser().resolve()))
+            resolved = replace(resolved, skills_dir=str(Path(skills_dir).expanduser().resolve()))
         with install_destination.use(resolved):
+            if not dry_run and explicit_destination:
+                _recover_before_hook_change(platform_key)
             if PLATFORMS[platform_key]["detect"]() or resolved.mode == "isolated":
-                _prepare_destination_runtime(resolved,dry_run=dry_run)
-            result = install_hook(platform_key,dry_run,addon_sources,resolved.skills_dir,node_runtime,addon_ids=addon_ids)
-            if not dry_run and result.legacy_status in {"installed","already"}:
-                runtime_config.save_config({"install_locations":{platform_key: __import__('dataclasses').asdict(resolved)}},home=_home())
-            return result
+                _prepare_destination_runtime(resolved, dry_run=dry_run)
+            return install_hook(
+                platform_key, dry_run, addon_sources, resolved.skills_dir, node_runtime,
+                addon_ids=addon_ids, agent_visibility=agent_visibility,
+            )
     platform = PLATFORMS[platform_key]
     name = platform["name"]
     settings_file = platform["hook_file"]()
     config_dir = platform["config_dir"]()
+    current_ghost_root = install_destination.ghost_root(_home())
 
     _log(f"── {name} ──")
+
+    if not dry_run:
+        _recover_before_hook_change(platform_key)
 
     if not platform["detect"]():
         _log(f"  {config_dir} not found. Assuming {name} is not installed, skipping")
@@ -2150,21 +3403,37 @@ def install_hook(
     if node_runtime is None:
         selected_node_runtime = _ensure_node_runtime_for_hook_install(platform_key)
     else:
-        selected_node_runtime = _normalized_node_runtime(node_runtime)
-        if selected_node_runtime is None:
+        normalized_explicit = _normalized_node_runtime(node_runtime)
+        if normalized_explicit is None:
             raise RuntimeError(f"Invalid Node.js runtime selected for {name}: {node_runtime}")
+        candidate_explicit = Path(str(node_runtime).strip().strip('"')).expanduser()
+        if (
+            runtime_resolver.is_ephemeral_versioned_path(Path(normalized_explicit))
+            and not runtime_resolver.is_ephemeral_versioned_path(candidate_explicit)
+            and candidate_explicit.is_absolute()
+        ):
+            selected_node_runtime = str(candidate_explicit)
+        else:
+            selected_node_runtime = normalized_explicit
 
     settings_existed = settings_file.exists()
     settings_snapshot = (
         settings_file.read_bytes()
-        if settings_existed and not dry_run and selected_node_runtime is not None
+        if settings_existed and not dry_run
         else None
     )
     runtime_config_file = runtime_config.config_path(_home())
     runtime_config_existed = runtime_config_file.exists()
     runtime_config_snapshot = (
         runtime_config_file.read_bytes()
-        if runtime_config_existed and not dry_run and selected_node_runtime is not None
+        if runtime_config_existed and not dry_run
+        else None
+    )
+    codex_config_file = _resolve_codex_config_toml() if platform_key == "codex" else None
+    codex_config_existed = bool(codex_config_file is not None and codex_config_file.exists())
+    codex_config_snapshot = (
+        codex_config_file.read_bytes()
+        if codex_config_file is not None and codex_config_existed and not dry_run
         else None
     )
 
@@ -2176,7 +3445,9 @@ def install_hook(
         settings_error = error
         settings = _read_settings(settings_file, backup_corrupt=not dry_run)
 
-    changed = False
+    settings_changed = False
+    dispatcher_changed = False
+    codex_config_changed = False
 
     permission_items = []
     permission_data = None
@@ -2198,7 +3469,7 @@ def install_hook(
     if permission_data is not None:
         if _ensure_claude_ghost_alice_skill_permissions(settings, core_names, addon_targets):
             _log("  Updated Ghost-ALICE Skill permissions")
-            changed = True
+            settings_changed = True
 
     if "hooks" not in settings:
         settings["hooks"] = {}
@@ -2207,27 +3478,31 @@ def install_hook(
     # Codex keys trust by handler position; record positions before any edit so trust can follow its handler.
     if platform_key == "codex":
         hooks_before = _hook_positions(settings_file, hooks_obj)
-        runners_before = _codex_runner_positions(settings_file, hooks_obj)
+        runners_before = _codex_runner_positions(settings_file, hooks_obj, ghost_root=current_ghost_root)
 
     if platform_key in hook_definitions.SUPPORTED_PLATFORMS:
         if _ensure_hook_dispatcher_installed(dry_run=dry_run):
-            changed = True
+            dispatcher_changed = True
 
-    removed = _remove_retired_hooks(hooks_obj)
+    removed = _remove_retired_hooks(hooks_obj, platform=platform_key, ghost_root=current_ghost_root)
     if removed:
         _log(f"  Removed {removed} retired hook(s)")
-        changed = True
+        settings_changed = True
 
     verified_core_commands: set[tuple[str, str]] = set()
+    generated_managed_specs: list[tuple[str, str, str]] = []
     for hook_id, event, marker, legacy_markers, label, build_entry in _core_hook_specs(platform_key, selected_node_runtime):
         if (hook_id == 'completion' and not platform.get('stop_hook_entry') or
                 hook_id in {'session-start', 'session-receipt'} and not platform.get('session_start_entry')):
             continue
         entry = build_entry()
         if entry:
-            verified_core_commands.add((event, _entry_command(entry)))
-            changed |= _install_core_hook(
-                hooks_obj, event, entry, marker, hook_id, label, extra_markers=legacy_markers)
+            entry_cmd = _entry_command(entry)
+            verified_core_commands.add((event, entry_cmd))
+            generated_managed_specs.append((event, hook_id, entry_cmd))
+            settings_changed |= _install_core_hook(
+                hooks_obj, event, entry, marker, hook_id, label,
+                extra_markers=legacy_markers, platform=platform_key, ghost_root=current_ghost_root)
         elif hook_id == 'io-trace' and platform_key in hook_definitions.SUPPORTED_PLATFORMS:
             _log("  io_trace_hook.py not found. Skipping io-trace hook")
 
@@ -2240,41 +3515,94 @@ def install_hook(
         marker = f"[addon:{addon_id}] {hook_id}"
         # The generated command embeds "{marker} [hook-runner:...]", so the marker is always followed by a space. Matching on "marker " makes removal exact and prevents a hook id that is a prefix of another (obs vs obs2) from colliding.
         match_marker = marker + " "
-        inner = _hook_python_command(script_path, payload=True)
+        inner = hook_definitions.encode_structured_hook_payload(
+            runtime="python",
+            script_id=f"addon:{addon_id}:{hook_id}",
+            script_path=str(script_path),
+            arguments=(),
+            non_blocking=False,
+        )
         entry = _hook_runner_command_entry(f"addon:{addon_id}:{hook_id}", inner, marker, platform_key=platform_key)
         command = _entry_command(entry)
         verified_addon_commands.add((event_name, command))
+        generated_managed_specs.append((event_name, f"addon:{addon_id}:{hook_id}", command))
         if event_name not in hooks_obj:
             hooks_obj[event_name] = []
         ev_list = hooks_obj[event_name]
         # Prune only a STALE prior version of THIS managed addon hook -- proven by the exact marker + [hook-runner:] token + matching runner argv, the same ownership predicate remove_addon_hook uses. An unmanaged hook that merely contains the marker substring (no runner proof) is never deleted here.
         if _remove_hook_commands_by_command(
             ev_list,
-            lambda cmd, m=marker, exp=command: cmd != exp and _is_exact_addon_hook_command(cmd, m),
+            lambda cmd, m=marker, exp=command: (
+                cmd != exp
+                and _is_exact_addon_hook_command(cmd, m, platform=platform_key, ghost_root=current_ghost_root)
+            ),
         ):
-            changed = True
-        if not _hook_already_exists(ev_list, match_marker, expected_command=command):
+            settings_changed = True
+        if not _hook_already_exists(
+            ev_list, match_marker, expected_command=command, event=event_name,
+            platform=platform_key, ghost_root=current_ghost_root,
+        ):
             ev_list.append(entry)
             _log(f"  {event_name} addon hook added: {marker}")
-            changed = True
+            settings_changed = True
         else:
             _log(f"  {event_name} addon hook already exists: {marker}")
 
     removed = _remove_empty_hook_groups(hooks_obj)
     if removed:
         _log(f"  Removed {removed} hook group(s) without hooks")
-        changed = True
+        settings_changed = True
 
-    if platform_key == "codex":
-        if _ensure_codex_hook_feature_enabled(dry_run=dry_run):
-            changed = True
-        if _ensure_codex_project_trusted(dry_run=dry_run):
-            changed = True
+    # Round-trip verify every generated managed command before Codex trust migration or any file write (B-15).
+    if _resolve_hook_runner_script():
+        for _event_name, expected_hook_id, generated_cmd in generated_managed_specs:
+            _assert_generated_runner_round_trip(
+                generated_cmd,
+                expected_hook_id=expected_hook_id,
+                expected_platform=platform_key,
+            )
+
+    codex_pending_content: str | None = None
+    codex_feature_change: tuple[str, str] | None = None
+    codex_project_change: tuple[str, str, str] | None = None
+    if platform_key == "codex" and codex_config_file is not None:
+        current_toml = _read_text_file(codex_config_file)
+        working_toml = current_toml
+
+        before_feature = _codex_hook_feature_state_in_content(working_toml)
+        working_toml, feat_changed = _merge_codex_hook_feature_flag(working_toml)
+        if feat_changed:
+            codex_config_changed = True
+            if before_feature != "true":
+                codex_feature_change = (before_feature, "true")
+            _log("  Enabled hooks feature flag in Codex config.toml")
+        else:
+            _log("  Codex config.toml already enables hooks")
+
+        project_path = str(
+            Path(install_destination.current().project_root).resolve()
+            if install_destination.current()
+            else _repo_root_from_this_file().resolve()
+        )
+        proj_toml, proj_changed, before_project = _merge_codex_project_trust(working_toml, project_path)
+        if before_project == 'untrusted' and os.environ.get('GHOST_ALICE_CONFIRMED_PROJECT_TRUST') != project_path:
+            _log(f'  Kept the existing untrusted project setting: {project_path}')
+        elif proj_changed:
+            working_toml = proj_toml
+            codex_config_changed = True
+            if before_project != "trusted":
+                codex_project_change = (project_path, before_project, "trusted")
+            _log("  Trusted Ghost-ALICE project config layer in Codex config.toml")
+        else:
+            _log("  Codex project trust already current")
+
         moves = _trust_moves(hooks_before, settings_file, hooks_obj)
         previous_hashes = {}
         # Replacing a command creates a new handler object. A surviving handler already
         # has its own trust entry, even if a stale duplicate of it was removed.
-        for identity, replacements in _codex_runner_positions(settings_file, hooks_obj).items():
+        for identity, replacements in _codex_runner_positions(
+            settings_file, hooks_obj, ghost_root=current_ghost_root
+        ).items():
             prior = runners_before.get(identity)
             if not prior or len(replacements) != 1 or any(moves[key] is not None for key, _ in prior):
                 continue
@@ -2287,19 +3615,121 @@ def install_hook(
             moves[old_key] = new_key
             if old_hash is not None:
                 previous_hashes[new_key] = old_hash
-        if _follow_codex_hook_trust(settings_file, settings, moves, dry_run=dry_run):
-            changed = True
-        if _ensure_codex_hook_trust_state(
-            settings_file, settings, dry_run=dry_run, previous_hashes=previous_hashes,
-            verified_core_commands=verified_core_commands, verified_addon_commands=verified_addon_commands,
-        ):
-            changed = True
 
-    if changed:
-        _write_settings(settings_file, settings, dry_run=dry_run, report_saved=False)
-    if not dry_run and selected_node_runtime is not None:
+        if codex_config_existed or working_toml != current_toml:
+            reconciled_toml = _reconcile_codex_hook_trust(working_toml, settings_file, settings, moves)
+            if reconciled_toml != working_toml:
+                working_toml = reconciled_toml
+                codex_config_changed = True
+                _log("  Matched Codex hook trust to the current hooks")
+
+        state_entries = _codex_trusted_hook_state_entries(
+            settings_file, settings, verified_core_commands=verified_core_commands,
+            verified_addon_commands=verified_addon_commands,
+            ghost_root=current_ghost_root,
+        )
+        if state_entries:
+            merged_toml, trust_changed = _merge_codex_hook_trust_state(
+                working_toml, state_entries, previous_hashes=previous_hashes,
+            )
+            if trust_changed:
+                working_toml = merged_toml
+                codex_config_changed = True
+                _log("  Updated Codex hook trust settings")
+            else:
+                _log("  Codex hook trust state unchanged")
+
+        if codex_config_changed:
+            codex_pending_content = working_toml
+
+    changed = settings_changed or dispatcher_changed or codex_config_changed
+    if dry_run:
+        if codex_pending_content is not None and codex_config_file is not None:
+            _write_text_file(codex_config_file, codex_pending_content, dry_run=True)
+            if codex_feature_change is not None:
+                _write_codex_hook_feature_change(
+                    codex_config_file,
+                    before_state=codex_feature_change[0],
+                    after_state=codex_feature_change[1],
+                    dry_run=True,
+                )
+            if codex_project_change is not None:
+                _write_codex_project_trust_change(
+                    codex_config_file,
+                    project_path=codex_project_change[0],
+                    before_state=codex_project_change[1],
+                    after_state=codex_project_change[2],
+                    dry_run=True,
+                )
+        if settings_changed:
+            _write_settings(settings_file, settings, dry_run=True, report_saved=False)
+    else:
+        codex_written = False
+        runtime_write_pending = False
+        python_binding = _resolve_hook_python_binding()
+        planned_py_record = _planned_python_runtime_record(python_binding)
+        planned_node_value = (
+            _planned_node_runtime_value(platform_key, selected_node_runtime)
+            if selected_node_runtime is not None
+            else None
+        )
+        will_write_codex = codex_pending_content is not None and codex_config_file is not None
+        will_write_settings = settings_changed or (settings_error is not None and changed)
+        tx_files: list[dict[str, Any]] = []
+        if will_write_codex and codex_config_file is not None:
+            tx_files.append(
+                _build_transaction_file_entry(
+                    "codex_config",
+                    codex_config_file,
+                    existed=codex_config_existed,
+                    before_bytes=codex_config_snapshot,
+                    target_sha256=_sha256_bytes(codex_pending_content.encode("utf-8")),
+                )
+            )
+        if will_write_settings:
+            tx_files.append(
+                _build_transaction_file_entry(
+                    "settings",
+                    settings_file,
+                    existed=settings_existed,
+                    before_bytes=settings_snapshot,
+                    target_sha256=_sha256_bytes(_serialize_settings_bytes(settings)),
+                )
+            )
+        runtime_patch: dict[str, Any] = {"install_locations": {platform_key: asdict(install_destination.current())}}
+        if planned_py_record is not None:
+            runtime_patch["hook_runtime"] = {"python": {"hooks": planned_py_record}}
+        if planned_node_value is not None:
+            runtime_patch.setdefault("hook_runtime", {})["node"] = {platform_key: planned_node_value}
+        if agent_visibility:
+            runtime_patch["agent_visibility"] = {"profile": agent_visibility}
+        planned_runtime = runtime_config.prepare_config(runtime_patch, runtime_config_file)
+        tx_files.append(
+            _build_transaction_file_entry(
+                "runtime_config",
+                runtime_config_file,
+                existed=runtime_config_existed,
+                before_bytes=runtime_config_snapshot,
+                target_sha256=_sha256_bytes(_serialize_settings_bytes(planned_runtime)),
+            )
+        )
+        journal_path = _write_hook_transaction_journal(
+            platform_key, "install", tx_files, ghost_root=current_ghost_root,
+        )
         try:
-            _persist_node_runtime(platform_key, selected_node_runtime)
+            # Keep Codex config.toml + hooks.json + runtime config as one durable recovery unit (F-03, P0-07).
+            if will_write_codex and codex_config_file is not None and codex_pending_content is not None:
+                install_destination.assert_mutation_path(codex_config_file)
+                codex_config_file.parent.mkdir(parents=True, exist_ok=True)
+                _write_settings_backup(codex_config_file, None)
+                runtime_config._atomic_write_bytes(codex_config_file, codex_pending_content.encode("utf-8"))
+                codex_written = True
+                _log(f"Saved: {codex_config_file}")
+            if will_write_settings:
+                _write_settings(settings_file, settings, dry_run=False, report_saved=False)
+            runtime_write_pending = True
+            runtime_config.save_config(runtime_patch, home=_home())
+            runtime_write_pending = False
             if permission_data is not None:
                 addon_skill_permissions.record_install(
                     settings_file, addon_targets,
@@ -2307,36 +3737,35 @@ def install_hook(
                     core_names=core_names,
                     prepared=permission_data,
                 )
-        except Exception as persistence_error:
-            if not changed:
-                raise
-            rollback_errors: list[Exception] = []
-            try:
-                _restore_settings_snapshot(
-                    settings_file,
-                    settings_existed,
-                    settings_snapshot,
-                )
-            except Exception as rollback_error:
-                rollback_errors.append(rollback_error)
-            try:
-                _restore_settings_snapshot(
-                    runtime_config_file,
-                    runtime_config_existed,
-                    runtime_config_snapshot,
-                )
-            except Exception as rollback_error:
-                rollback_errors.append(rollback_error)
-            if rollback_errors:
-                raise ExceptionGroup(
-                    "Node runtime persistence failed and transaction rollback failed",
-                    [persistence_error, *rollback_errors],
-                )
+            if codex_config_file is not None and codex_written:
+                if codex_feature_change is not None:
+                    _write_codex_hook_feature_change(
+                        codex_config_file,
+                        before_state=codex_feature_change[0],
+                        after_state=codex_feature_change[1],
+                        dry_run=False,
+                    )
+                if codex_project_change is not None:
+                    _write_codex_project_trust_change(
+                        codex_config_file,
+                        project_path=codex_project_change[0],
+                        before_state=codex_project_change[1],
+                        after_state=codex_project_change[2],
+                        dry_run=False,
+                    )
+            _finalize_hook_transaction_journal(
+                journal_path, platform_key, "install", tx_files, ghost_root=current_ghost_root,
+            )
+        except BaseException as persistence_error:
+            _rollback_hook_transaction(
+                journal_path, platform_key, "install", tx_files, persistence_error,
+                runtime_write_pending=runtime_write_pending,
+            )
             raise
     if not changed:
         return HookStatus(platform_key, 'HOOK_INSTALL_ALREADY', STATUS_LABELS['already'], 'already',
                           {'action': 'install', 'items': permission_items, 'errors': []})
-    if not dry_run:
+    if not dry_run and settings_changed:
         _report_saved(settings_file)
     _log("  Hook installation complete")
     return HookStatus(platform_key, 'HOOK_INSTALL_COMPLETE', STATUS_LABELS['installed'], 'installed',
@@ -2348,15 +3777,52 @@ def install_hook(
 
 # ── Uninstall ─────────────────────────────────────────────
 
-# A well-formed addon hook marker -- the ONLY shape remove_addon_hook will act on. This makes the function structurally incapable of stripping a core/peer hook even if handed a forged/tampered marker.
-_ADDON_HOOK_MARKER_RE = re.compile(
-    r"^\[addon:(?P<addon_id>[a-z][a-z0-9-]*)\] (?P<hook_id>[a-z][a-z0-9-]*)$"
-)
-_MANAGED_ADDON_HOOK_COMMENT_RE = re.compile(
-    r"\[addon:(?P<addon_id>[a-z][a-z0-9-]*)\] "
-    r"(?P<hook_id>[a-z][a-z0-9-]*) "
-    r"\[hook-runner:(?P=hook_id)\]"
-)
+def _parse_addon_hook_marker(marker: object) -> tuple[str, str] | None:
+    """Parse exact `[addon:<addon_id>] <hook_id>` markers without regex (RX-04)."""
+    if not isinstance(marker, str) or not marker.startswith("[addon:"):
+        return None
+    rest = marker[len("[addon:"):]
+    addon_id, sep, hook_id = rest.partition("] ")
+    if not sep:
+        return None
+    if binding_validation.is_safe_id(addon_id) and binding_validation.is_safe_id(hook_id):
+        return addon_id, hook_id
+    return None
+
+
+def _find_managed_addon_comment(command: str) -> tuple[str, str] | None:
+    """Structurally locate `[addon:<id>] <hook_id> [hook-runner:<hook_id>]` without regex (RX-04)."""
+    if not isinstance(command, str):
+        return None
+    comment = _extract_trailing_shell_comment(command)
+    search_space = comment if comment else command
+    prefix = "[addon:"
+    pos = 0
+    while True:
+        start = search_space.find(prefix, pos)
+        if start == -1:
+            return None
+        pos = start + len(prefix)
+        close_addon = search_space.find("] ", pos)
+        if close_addon == -1:
+            continue
+        addon_id = search_space[pos:close_addon]
+        if not binding_validation.is_safe_id(addon_id):
+            continue
+        hook_start = close_addon + 2
+        runner_tag = " [hook-runner:"
+        runner_start = search_space.find(runner_tag, hook_start)
+        if runner_start == -1:
+            continue
+        hook_id = search_space[hook_start:runner_start]
+        if not binding_validation.is_safe_id(hook_id):
+            continue
+        id_start = runner_start + len(runner_tag)
+        id_end = search_space.find("]", id_start)
+        if id_end == -1:
+            continue
+        if search_space[id_start:id_end] == hook_id:
+            return addon_id, hook_id
 
 
 def _addon_runner_token(addon_id: str, hook_id: str) -> str:
@@ -2369,15 +3835,22 @@ def _managed_addon_runner_id(addon_id: str, hook_id: str) -> str:
     return normalize_hook_id(hook_id)
 
 
-def _is_exact_addon_hook_command(command: str, marker: str) -> bool:
-    match = _ADDON_HOOK_MARKER_RE.fullmatch(marker)
-    if not match:
+def _is_exact_addon_hook_command(
+    command: str,
+    marker: str,
+    *,
+    platform: str | None = None,
+    ghost_root: str | Path | None = None,
+) -> bool:
+    parsed_marker = _parse_addon_hook_marker(marker)
+    if parsed_marker is None:
         return False
-    addon_id = match.group("addon_id")
-    hook_id = match.group("hook_id")
+    addon_id, hook_id = parsed_marker
     runner_id = _managed_addon_runner_id(addon_id, hook_id)
     exact_comment = f"{marker} {_addon_runner_token(addon_id, hook_id)}"
-    return exact_comment in command and _hook_runner_id_match(command, runner_id)
+    return exact_comment in command and _hook_runner_id_match(
+        command, runner_id, platform=platform, ghost_root=ghost_root
+    )
 
 
 def _codex_hook_rows(settings_file: Path, hooks_obj):
@@ -2396,21 +3869,32 @@ def _codex_hook_rows(settings_file: Path, hooks_obj):
                     yield event, group, hook, _codex_hook_state_key(settings_file, event, group_index, handler_index)
 
 
-def _codex_runner_positions(settings_file: Path, hooks_obj):
-    """Group possible replacements by owner. Only bound runners can renew a stored hash."""
+def _codex_runner_positions(
+    settings_file: Path,
+    hooks_obj,
+    *,
+    ghost_root: str | Path | None = None,
+):
+    """Follow confirmed predecessors, renewing a stored hash only for a bound runner."""
     runners = {}
     for event, group, hook, key in _codex_hook_rows(settings_file, hooks_obj):
         command = hook.get("command")
         if hook.get("type") != "command" or not isinstance(command, str):
             continue
         parsed = hook_definitions.parse_hook_runner_command(command)
-        if not parsed or parsed["platform"] not in (None, "codex"):
+        if not parsed:
+            body, marker = _split_trailing_shell_comment(command)
+            if marker in _event_core_markers(event) and _is_known_ghost_alice_legacy_body(body, marker, "codex"):
+                runner, _ = _LEGACY_HOOKS[marker]
+                runners.setdefault((event, None, runner), []).append((key, None))
+            continue
+        if parsed["platform"] not in (None, "codex"):
             continue
         runner = parsed["hook_id"]
-        if not _hook_runner_id_match(command, runner):
+        if not _hook_runner_id_match(command, runner, platform="codex", ghost_root=ghost_root):
             continue
-        addon = _MANAGED_ADDON_HOOK_COMMENT_RE.search(command)
-        owner = addon.group("addon_id") if addon and addon.group("hook_id") == runner else None
+        addon = _find_managed_addon_comment(command)
+        owner = addon[0] if addon and addon[1] == runner else None
         digest = _codex_command_hook_hash(event, group, hook) if parsed["binding"] else None
         runners.setdefault((event, owner, runner), []).append((key, digest))
     return runners
@@ -2534,7 +4018,7 @@ def _follow_codex_hook_trust(settings_file: Path, settings: dict[str, Any], move
 
 
 def _write_removed_hook_settings(settings_file, settings, platform_key, moves, *, backup_sources=None):
-    """Commit trust/settings atomically per file; restore trust on settings failure."""
+    """Commit trust/settings atomically per file with durable recovery journal; restore trust on failure (P0-07)."""
     if platform_key != "codex":
         _write_settings(settings_file, settings, dry_run=False, backup_sources=backup_sources)
         return
@@ -2549,17 +4033,43 @@ def _write_removed_hook_settings(settings_file, settings, platform_key, moves, *
         _write_settings(settings_file, settings, dry_run=False, backup_sources=backup_sources)
         return
     install_destination.assert_mutation_path(config_file)
-    backup = _write_settings_backup(config_file, backup_sources)
-    runtime_config._atomic_write_bytes(config_file, content)
+    current_ghost_root = install_destination.ghost_root(_home())
+    settings_existed = settings_file.exists()
+    settings_before = settings_file.read_bytes() if settings_existed else None
+    tx_files = [
+        _build_transaction_file_entry(
+            "codex_config",
+            config_file,
+            existed=True,
+            before_bytes=original,
+            target_sha256=_sha256_bytes(content),
+        ),
+        _build_transaction_file_entry(
+            "settings",
+            settings_file,
+            existed=settings_existed,
+            before_bytes=settings_before,
+            target_sha256=_sha256_bytes(_serialize_settings_bytes(settings)),
+        ),
+    ]
+    journal_path = _write_hook_transaction_journal(
+        platform_key,
+        "remove",
+        tx_files,
+        state="in_progress",
+        ghost_root=current_ghost_root,
+    )
     try:
+        _write_settings_backup(config_file, backup_sources)
+        runtime_config._atomic_write_bytes(config_file, content)
         _write_settings(settings_file, settings, dry_run=False, backup_sources=backup_sources)
+        _finalize_hook_transaction_journal(
+            journal_path, platform_key, "remove", tx_files, ghost_root=current_ghost_root,
+        )
     except BaseException as error:
-        try:
-            runtime_config._atomic_write_bytes(config_file, original)
-            target = runtime_config._atomic_write_destination(config_file)
-            os.utime(target, ns=(stat_before.st_atime_ns, stat_before.st_mtime_ns))
-        except BaseException as rollback_error:
-            error.add_note(f"Codex trust rollback failed; original backup is {backup}: {rollback_error}")
+        _rollback_hook_transaction(
+            journal_path, platform_key, "remove", tx_files, error, config_stat=stat_before,
+        )
         raise
 
 
@@ -2602,12 +4112,15 @@ def remove_addon_hook(marker: str, *, platform_key: str, dry_run: bool = False, 
     trailing-space match boundary keeps removal exact across hook ids that are
     prefixes of one another. Returns the number of hooks removed.
     """
-    if not isinstance(marker, str) or not _ADDON_HOOK_MARKER_RE.fullmatch(marker):
+    if not isinstance(marker, str) or _parse_addon_hook_marker(marker) is None:
         return 0
     platform = PLATFORMS.get(platform_key)
     if platform is None:
         return 0
+    if not dry_run:
+        _recover_before_hook_change(platform_key)
     settings_file = platform["hook_file"]()
+    current_ghost_root = install_destination.ghost_root(_home())
     if backup_sources is None and not dry_run:
         backup_sources = settings_backup_sources(platform_key)
     settings = _read_settings(settings_file, strict=True)
@@ -2615,7 +4128,12 @@ def remove_addon_hook(marker: str, *, platform_key: str, dry_run: bool = False, 
     hooks_obj = settings.get("hooks", {})
     # Ownership proof: remove only the command generated by _hook_runner_command(). An unmanaged hook can contain the marker text, or even a fake [hook-runner:] token; it is not ours unless the comment carries the exact generated marker/runner signature and argv invokes the same normalized hook id.
     before = _hook_positions(settings_file, hooks_obj)
-    total = _remove_hook_settings_commands(hooks_obj, lambda command: _is_exact_addon_hook_command(command, marker))
+    total = _remove_hook_settings_commands(
+        hooks_obj,
+        lambda command: _is_exact_addon_hook_command(
+            command, marker, platform=platform_key, ghost_root=current_ghost_root
+        ),
+    )
     if total and not dry_run:
         _write_removed_hook_settings(settings_file, settings, platform_key, _trust_moves(before, settings_file, hooks_obj),
                                      backup_sources=backup_sources)
@@ -2631,37 +4149,54 @@ def remove_retired_hooks(*, platform_key: str, dry_run: bool = False, backup_sou
     platform = PLATFORMS.get(platform_key)
     if platform is None:
         return 0
+    if not dry_run:
+        _recover_before_hook_change(platform_key)
     settings_file = platform["hook_file"]()
+    current_ghost_root = install_destination.ghost_root(_home())
     if backup_sources is None and not dry_run:
         backup_sources = settings_backup_sources(platform_key)
     settings = _read_settings(settings_file, strict=True)
     _validate_hook_settings(settings)
     hooks_obj = settings.get("hooks", {})
     before = _hook_positions(settings_file, hooks_obj)
-    total = _remove_retired_hooks(hooks_obj)
+    total = _remove_retired_hooks(hooks_obj, platform=platform_key, ghost_root=current_ghost_root)
     if total and not dry_run:
         _write_removed_hook_settings(settings_file, settings, platform_key, _trust_moves(before, settings_file, hooks_obj),
                                      backup_sources=backup_sources)
     return total
 
 
-def _is_managed_addon_command(command: str) -> bool:
-    """True for a Ghost-ALICE managed addon hook command.
+def _is_managed_addon_command(
+    command: str,
+    *,
+    platform: str | None = None,
+    ghost_root: str | Path | None = None,
+) -> bool:
+    """True for a Ghost-ALICE managed addon hook command in target scope.
 
     The comment must contain a matching ``[addon:<id>] <hook>`` marker and
     normalized ``[hook-runner:<hook>]`` token, and argv must invoke the hook
     runner with the same normalized id. This keeps a sweep from deleting
     non-managed hooks that merely copied the marker/comment text.
     """
-    match = _MANAGED_ADDON_HOOK_COMMENT_RE.search(command)
-    if not match:
+    found = _find_managed_addon_comment(command)
+    if found is None:
         return False
-    runner_id = _managed_addon_runner_id(match.group("addon_id"), match.group("hook_id"))
-    return _hook_runner_id_match(command, runner_id)
+    addon_id, hook_id = found
+    runner_id = _managed_addon_runner_id(addon_id, hook_id)
+    return _hook_runner_id_match(command, runner_id, platform=platform, ghost_root=ghost_root)
 
 
-def _remove_managed_addon_entries(hooks_list: list) -> int:
-    return _remove_hook_commands_by_command(hooks_list, _is_managed_addon_command)
+def _remove_managed_addon_entries(
+    hooks_list: list,
+    *,
+    platform: str | None = None,
+    ghost_root: str | Path | None = None,
+) -> int:
+    return _remove_hook_commands_by_command(
+        hooks_list,
+        lambda command: _is_managed_addon_command(command, platform=platform, ghost_root=ghost_root),
+    )
 
 
 def uninstall_hook(platform_key: str, dry_run: bool = False, *, destination=None, backup_sources=None) -> HookStatus:
@@ -2680,13 +4215,27 @@ def uninstall_hook(platform_key: str, dry_run: bool = False, *, destination=None
     platform = PLATFORMS[platform_key]
     name = platform["name"]
     settings_file = platform["hook_file"]()
+    current_ghost_root = install_destination.ghost_root(_home())
 
     _log(f"── {name} ──")
+
+    details = dict(action='uninstall', items=[], hooks_detached=False, settings_state='unknown', errors=[])
+    if not dry_run:
+        recovery = recover_incomplete_hook_transaction(platform_key, ghost_root=current_ghost_root)
+        if recovery["status"] in {"drifted", "corrupt"}:
+            msg = (
+                f"Incomplete hook transaction journal for {platform_key} is {recovery['status']}: "
+                f"{recovery['journal_path']}"
+            )
+            details.update(settings_state='unreadable', errors=[msg], incomplete_transaction=recovery)
+            details['items'].append(dict(kind='hook-config', target_name=f'{platform_key}-hooks',
+                                         path=str(settings_file), action='manual-review',
+                                         reason='incomplete-hook-transaction', errors=details['errors']))
+            return HookStatus(platform_key, 'HOOK_ACTION_ERROR', STATUS_LABELS['error'], 'error', details)
 
     settings_existed = settings_file.exists()
     if settings_existed:
         _log(f"  Hook config file: {settings_file}")
-    details = dict(action='uninstall', items=[], hooks_detached=False, settings_state='unknown', errors=[])
     try:
         if backup_sources is None and not dry_run:
             backup_sources = settings_backup_sources(platform_key)
@@ -2701,7 +4250,7 @@ def uninstall_hook(platform_key: str, dry_run: bool = False, *, destination=None
     candidate = copy.deepcopy(settings)
     hooks_obj = candidate.get('hooks', {})
     hooks_before = _hook_positions(settings_file, hooks_obj)
-    total_removed = _remove_managed_hook_entries(platform_key, hooks_obj)
+    total_removed = _remove_managed_hook_entries(platform_key, hooks_obj, ghost_root=current_ghost_root)
     if total_removed:
         _remove_empty_hook_groups(hooks_obj)
     permission_items = []
@@ -2809,19 +4358,32 @@ def _validate_hook_settings(settings):
             raise ValueError('Hook settings entries must contain lists of handler objects')
 
 
-def _remove_managed_hook_entries(platform_key, hooks_obj):
-    """Apply the same ownership predicates to the plan and the read-back check."""
-    total_removed = _remove_retired_hooks(hooks_obj)
-    for _, event, marker, legacy_markers, _, _ in _core_hook_specs(platform_key):
+def _remove_managed_hook_entries(platform_key, hooks_obj, *, ghost_root: str | Path | None = None):
+    """Apply the same target-scoped ownership predicates to the plan and the read-back check (B-08, P0-06)."""
+    target_ghost_root = install_destination.ghost_root(_home()) if ghost_root is None else ghost_root
+    total_removed = _remove_retired_hooks(hooks_obj, platform=platform_key, ghost_root=target_ghost_root)
+    for hook_id, event, marker, legacy_markers, _, _ in _core_hook_specs(platform_key):
         markers = (marker, *legacy_markers)
         total_removed += _remove_hook_commands_by_command(
-            hooks_obj.get(event, []), lambda command: any(value in command for value in markers))
+            hooks_obj.get(event, []),
+            lambda command, ev=event, hid=hook_id, ms=markers: (
+                _hook_runner_id_match(command, hid, platform=platform_key, ghost_root=target_ghost_root)
+                or (
+                    classify_hook_ownership(
+                        command, event=ev, platform=platform_key, ghost_root=target_ghost_root
+                    ) in {"verified_owned", "recognized_legacy"}
+                    and any(_trailing_comment_has_marker(command, value) for value in ms)
+                )
+            ),
+        )
 
-    # Full uninstall also strips every MANAGED addon observational hook, so a drifted addon hook is never left firing
-    # live after a full uninstall.
+    # Full uninstall also strips every MANAGED addon observational hook in target scope, so a drifted addon hook is
+    # never left firing live after a full uninstall.
     for ev_list in hooks_obj.values():
         if isinstance(ev_list, list):
-            total_removed += _remove_managed_addon_entries(ev_list)
+            total_removed += _remove_managed_addon_entries(
+                ev_list, platform=platform_key, ghost_root=target_ghost_root
+            )
 
     return total_removed
 
@@ -2844,25 +4406,41 @@ def check_status_detail(
     platform = PLATFORMS[platform_key]
     name = platform["name"]
     settings_file = platform["hook_file"]()
+    current_ghost_root = install_destination.ghost_root(_home())
+    tx_notice = recover_incomplete_hook_transaction(
+        platform_key, ghost_root=current_ghost_root, read_only=True
+    )
+    has_incomplete_tx = tx_notice["status"] not in {"clean"}
+    if has_incomplete_tx:
+        _log(
+            f"  [WARN] {name}: incomplete hook transaction detected "
+            f"({tx_notice['status']}; {tx_notice['journal_path']})"
+        )
 
     if not platform["detect"]():
         _log(f"  {name}: not installed (directory missing)")
+        details: dict[str, Any] = {"reason": "platform_dir_missing"}
+        if has_incomplete_tx:
+            details["incomplete_transaction"] = tx_notice
         return HookStatus(
             platform=platform_key,
             status_token="HOOK_PLATFORM_MISSING",
             status_label=STATUS_LABELS["skipped"],
             legacy_status="skipped",
-            details={"reason": "platform_dir_missing"},
+            details=details,
         )
 
     if not settings_file.exists():
         _log(f"  {name}: no hooks (hook config file missing)")
+        details = {"missing": ["config-file"]}
+        if has_incomplete_tx:
+            details["incomplete_transaction"] = tx_notice
         return HookStatus(
             platform=platform_key,
             status_token="HOOK_MISSING",
             status_label="hook config file missing",
             legacy_status="missing",
-            details={"missing": ["config-file"]},
+            details=details,
             missing_reason="config_file_absent",
         )
 
@@ -2883,18 +4461,22 @@ def check_status_detail(
         entry = build_entry()
         if entry:
             present, matches = _hook_marker_match_status(
-                hooks_obj.get(event, []), marker, expected_command=_entry_command(entry))
+                hooks_obj.get(event, []), marker, expected_command=_entry_command(entry),
+                event=event, hook_id=hook_id, platform=platform_key, ghost_root=current_ghost_root)
             previous_present, previous_matches = required[hook_id]
             required[hook_id] = previous_present and present, previous_matches and matches
 
     if platform_key == "codex" and not _codex_hook_feature_enabled():
         _log(f"  {name}: hooks.json exists but config.toml does not enable hooks")
+        details = {"reason": "feature_flag_disabled"}
+        if has_incomplete_tx:
+            details["incomplete_transaction"] = tx_notice
         return HookStatus(
             platform=platform_key,
             status_token="HOOK_CONFIG_DISABLED",
             status_label="hook config disabled",
             legacy_status="missing",
-            details={"reason": "feature_flag_disabled"},
+            details=details,
         )
 
     if platform_key == "claude":
@@ -2914,47 +4496,71 @@ def check_status_detail(
     incomplete = missing + drifted
 
     if not incomplete:
+        if has_incomplete_tx and tx_notice["status"] in {"incomplete", "corrupt"}:
+            return HookStatus(
+                platform=platform_key,
+                status_token="HOOK_INSTALLED_DRIFT",
+                status_label="hook transaction incomplete",
+                legacy_status="missing",
+                details={
+                    "missing": [],
+                    "drifted": ["incomplete-transaction"],
+                    "incomplete_transaction": tx_notice,
+                },
+            )
         if platform_key == "codex":
             # Report Codex hooks as instruction-backed until live event semantics are verified. The string API reports installed; the structured result carries the native-verification scope.
             _log(f"  {name}: hook files installed (instruction-backed, pending runtime smoke evidence)")
             installed_label = STATUS_LABELS["installed"]
+            details = {
+                "installed": list(required.keys()),
+                "runtime_semantics": "unverified-pending-smoke",
+            }
+            if has_incomplete_tx:
+                details["incomplete_transaction"] = tx_notice
             return HookStatus(
                 platform=platform_key,
                 status_token="HOOK_INSTALLED_INSTRUCTION_BACKED",
                 status_label=f"{installed_label} (instruction-backed, pending smoke evidence)",
                 legacy_status="installed",
-                details={
-                    "installed": list(required.keys()),
-                    "runtime_semantics": "unverified-pending-smoke",
-                },
+                details=details,
             )
         _log(f"  {name}: hooks installed (full hook suite)")
+        details = {"installed": list(required.keys())}
+        if has_incomplete_tx:
+            details["incomplete_transaction"] = tx_notice
         return HookStatus(
             platform=platform_key,
             status_token="HOOK_INSTALLED_OK",
             status_label=STATUS_LABELS["installed"],
             legacy_status="installed",
-            details={"installed": list(required.keys())},
+            details=details,
         )
 
     if missing:
         _log(f"  {name}: hook suite incomplete (missing: {', '.join(incomplete)})")
+        details = {"missing": missing, "drifted": drifted}
+        if has_incomplete_tx:
+            details["incomplete_transaction"] = tx_notice
         return HookStatus(
             platform=platform_key,
             status_token="HOOK_MISSING",
             status_label="hook suite incomplete",
             legacy_status="missing",
-            details={"missing": missing, "drifted": drifted},
+            details=details,
             missing_reason="suite_incomplete",
         )
 
     _log(f"  {name}: hook suite drifted (mismatched: {', '.join(drifted)})")
+    details = {"missing": [], "drifted": drifted}
+    if has_incomplete_tx:
+        details["incomplete_transaction"] = tx_notice
     return HookStatus(
         platform=platform_key,
         status_token="HOOK_INSTALLED_DRIFT",
         status_label="hook suite drifted",
         legacy_status="missing",
-        details={"missing": [], "drifted": drifted},
+        details=details,
     )
 
 
@@ -3137,16 +4743,26 @@ def _execute_actions(args, destination, *, results):
             return rc
     if args.dry_run:
         _log("Mode: DRY-RUN (no actual changes)")
-    if args.agent_visibility and not args.dry_run:
-        runtime_config.save_config(
-            {"agent_visibility": {"profile": args.agent_visibility}},
-            home=_home(),
-        )
-        _log(f"  Agent visibility: profile={args.agent_visibility}")
-
     targets = [args.platform] if args.platform else list(PLATFORMS.keys())
     selected_node_runtimes: list[str | None] = []
     action = "status" if args.status else ("uninstall" if args.uninstall else "install")
+
+    # All selected platforms share config.json. Recover before any platform can modify it.
+    if not args.dry_run and (not args.status or args.agent_visibility):
+        try:
+            for key in targets:
+                _recover_before_hook_change(key)
+            if args.agent_visibility and action != "install":
+                runtime_config.save_config({"agent_visibility": {"profile": args.agent_visibility}}, home=_home())
+                _log(f"  Agent visibility: profile={args.agent_visibility}")
+        except Exception as error:
+            errors = exception_lines(error)
+            for line in errors:
+                _log(f"[ERROR] {line}")
+            for key in targets:
+                results[key] = HookStatus(key, 'HOOK_ACTION_ERROR', STATUS_LABELS['error'], 'error',
+                                          {'action': action, 'errors': errors, 'items': []})
+            return 1
 
     for key in targets:
         previous_hook_shared_dir = os.environ.get(HOOK_SHARED_DIR_ENV)
@@ -3180,6 +4796,7 @@ def _execute_actions(args, destination, *, results):
                     skills_dir=args.skills_dir,
                     node_runtime=node_runtime,
                     destination=destination,
+                    agent_visibility=args.agent_visibility,
                 )
         except Exception as error:
             errors = exception_lines(error)

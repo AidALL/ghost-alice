@@ -10,7 +10,7 @@ import base64
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import plistlib
 import shutil
 import shlex
@@ -32,6 +32,7 @@ from installer.runner import ToolResult  # noqa: E402
 from installer.selection import Target  # noqa: E402
 from installer.source import SourceInfo  # noqa: E402
 from installer_testing import FakeRunner, make_context, make_source, quiet, use_source  # noqa: E402
+from symlink_testing import fixture_symlink  # noqa: E402
 
 COMPANION = "session-intent-analyzer/scripts/session_intent_ledger.py"
 CHECKOUT = Path(__file__).resolve().parents[1]
@@ -45,7 +46,7 @@ class TransactionCase(unittest.TestCase):
         self.home.mkdir()
         self.source = make_source(root / "src")
         self.enterContext(use_source(self.source))
-        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=False)
+        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}, clear=False)
         self.env.start()
         for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GHOST_ALICE_RUNTIME_SHARED_DIR", "GHOST_ALICE_GHOST_ROOT"):
             os.environ.pop(key, None)
@@ -152,7 +153,7 @@ class OriginalCopyCleanupTests(TransactionCase):
         self.assertEqual(item['action'], 'manual-review')
         self.assertEqual(marker.read_text(), '{')
         marker.unlink()
-        marker.symlink_to('missing-marker')
+        fixture_symlink(marker, 'missing-marker')
         item, = self.clean([], after_verified_install=True)
         self.assertEqual(item['action'], 'manual-review')
         self.assertTrue(marker.is_symlink())
@@ -203,7 +204,7 @@ class OriginalCopyCleanupTests(TransactionCase):
         folder.mkdir(parents=True)
         original = folder / 'rollback-alpha-20261001T000000Z-1-abcdef12'
         link = os.path.relpath(self.source / 'alpha', self.target.parent)
-        original.symlink_to(link)
+        fixture_symlink(original, link, target_is_directory=True)
         completed = self.completed()
         rows = self.clean(completed)
         self.assertEqual(os.readlink(original), link)
@@ -375,18 +376,70 @@ class PlacementTests(TransactionCase):
         self.assertEqual(self.requests[0]["targets"], [self.expected_target(
             "_shared", self.source / "_shared", ctx.skills_dir / "_shared", "copy", kind="support")])
         link_ctx = self.context("claude")
-        (link_ctx.skills_dir / "_shared").symlink_to(self.source / "_shared")
+        fixture_symlink(link_ctx.skills_dir / "_shared", self.source / "_shared", target_is_directory=True)
         self.requests.clear()
         rc, out = self.captured(transaction.install_shared, link_ctx, link_ctx.skills_dir, False)
         self.assertEqual(rc, 0)
         self.assertEqual(self.requests, [])
         self.assertIn("[WARN] _shared. Already installed (skipped)", out)
         (link_ctx.skills_dir / "_shared").unlink()
-        (link_ctx.skills_dir / "_shared").symlink_to(self.home / "elsewhere")
+        fixture_symlink(link_ctx.skills_dir / "_shared", self.home / "elsewhere", target_is_directory=True)
         with self.runner.patch():
             self.assertEqual(transaction.install_shared(link_ctx, link_ctx.skills_dir, False), 0)
         self.assertEqual(self.requests[0]["targets"], [self.expected_target(
             "_shared", self.source / "_shared", link_ctx.skills_dir / "_shared", "link", kind="support")])
+
+    def test_long_windows_management_paths_use_the_powershell_entry_from_git_bash(self):
+        for drive in ("C:\\", "\\\\server\\share\\"):
+            root = PureWindowsPath(drive) / ("a" * 130) / ("b" * 124) / "O’Neil"
+            extended = locations.management_source_root(root)
+            self.assertTrue(str(extended).startswith("\\\\?\\"))
+            self.assertEqual(locations.management_source_root(extended), extended)
+            self.assertEqual(locations.management_source_root(PureWindowsPath(drive) / "bin"),
+                             PureWindowsPath(drive) / "bin")
+            command = transaction._bash_management_command(extended / "install.sh")
+            self.assertIn("exec pwsh.exe ", command)
+            self.assertIn((root / "install.ps1").as_posix(), command)
+            self.assertIn('if [[ ! -f "$installer" ]]; then', command)
+            self.assertIn('exit 1', command)
+            self.assertIn('-File "$installer" --management-entry', command)
+            self.assertTrue(command.endswith(' --management-entry "$@"\n'))
+        ordinary = transaction._bash_management_command(self.source / "install.sh")
+        self.assertNotIn("pwsh.exe", ordinary)
+        self.assertNotIn("[[", ordinary)
+
+    def test_powershell_management_command_uses_an_ordinary_local_script_path(self):
+        root = PureWindowsPath("C:/") / ("a" * 130) / ("b" * 124) / "O’Neil's"
+        entry = locations.management_source_root(root) / "install.ps1"
+        self.assertNotEqual(root, entry.parent)
+        command = transaction._powershell_management_command(entry)
+        self.assertIn(str(root.parent / "O’’Neil''s" / "install.ps1"), command)
+        self.assertNotIn("\\\\?\\", command)
+        self.assertIn("--management-entry @args", command)
+        self.assertIn("exit $LASTEXITCODE", command)
+        for directory in (PureWindowsPath(r"\\?\UNC\server\share"), PureWindowsPath(r"\\?\Volume{abc}"),
+                          PureWindowsPath(r"\\?\C:\name."), PureWindowsPath(r"\\?\C:\name "),
+                          PureWindowsPath(r"\\?\C:\AUX"), PureWindowsPath(r"\\?\C:\x\..\y")):
+            with self.subTest(root=directory):
+                path = directory / "install.ps1"
+                self.assertIn(str(path), transaction._powershell_management_command(path))
+
+    @unittest.skipUnless(os.name == "nt" and shutil.which("pwsh"), "Windows PowerShell 7 required")
+    def test_managed_powershell_reports_a_missing_script_and_preserves_child_exit_codes(self):
+        entry = self.source / "install.ps1"
+        wrapper = self.home / "ghost-alice.ps1"
+        wrapper.write_text(transaction._powershell_management_command(entry), encoding="utf-8")
+        entry.write_text("if ($args[0] -ne '--management-entry') { exit 9 }\nexit ([int]$args[1])\n",
+                         encoding="utf-8")
+        for code in (0, 37, 1):
+            with self.subTest(code=code):
+                if code == 1:
+                    entry.unlink()
+                result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(wrapper),
+                                         "0" if code == 1 else str(code)], cwd=self.home, capture_output=True,
+                                        timeout=30)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(bool(result.stderr), code == 1)
 
     def test_sync_runtime_shared_publishes_the_shared_dir_the_companion_and_the_commands_in_one_request(self):
         # install.sh:95-103
@@ -407,7 +460,8 @@ class PlacementTests(TransactionCase):
               for name, entry in locations.MANAGEMENT_COMMANDS.items())))])
         # The command file of a shell names the package entry; cmd starts the PowerShell command beside it.
         for name in ("ghost-alice", "ghost-alice.ps1"):
-            self.assertIn(str(self.source / locations.MANAGEMENT_COMMANDS[name]), texts[name])
+            entry = self.source / locations.MANAGEMENT_COMMANDS[name]
+            self.assertIn(entry.as_posix() if name == "ghost-alice" else str(entry), texts[name])
             self.assertIn("--management-entry", texts[name])
         self.assertIsNone(texts["ghost-alice.cmd"])
         self.codes.append(2)
@@ -481,7 +535,7 @@ class PlacementTests(TransactionCase):
     def test_detect_install_mode_and_removal(self):
         ctx = self.context("claude")
         link = ctx.skills_dir / "alpha"
-        link.symlink_to(self.source / "alpha")
+        fixture_symlink(link, self.source / "alpha", target_is_directory=True)
         copy = ctx.skills_dir / "copy"
         copy.mkdir()
         self.assertEqual(transaction.detect_install_mode(link, False), "symlink")
@@ -591,7 +645,7 @@ class InstalledLedgerLocationTests(TransactionCase):
         runtime_config.save_config({'install_locations': {'claude': 'not-an-object'}})
         self.legacy_hook('claude').write_text('{"hooks": null}')
         record = installed_payload.read(self.ghost)
-        existing = str(self.ctx.skills_dir / 'alpha')
+        existing = (self.ctx.skills_dir / 'alpha').as_posix()
         target = record['targets'][existing]
         destination = self.ctx.skills_dir / 'other'
         for hosts in (None, ['claude', 1]):
@@ -1106,10 +1160,11 @@ class ActivationTests(TransactionCase):
         self.assertEqual(record["installer"]["active_root"], str(package))
         commands = {name: self.ghost / "bin" / name for name in locations.MANAGEMENT_COMMANDS}
         self.assertEqual({path for path, entry in record["targets"].items() if entry["kind"] == "command"},
-                         {str(path) for path in commands.values()})
+                         {path.as_posix() for path in commands.values()})
         for name, path in commands.items():
             if name != "ghost-alice.cmd":
-                self.assertIn(str(package / locations.MANAGEMENT_COMMANDS[name]), path.read_text(encoding="utf-8"))
+                entry = package / locations.MANAGEMENT_COMMANDS[name]
+                self.assertIn(entry.as_posix() if name == "ghost-alice" else str(entry), path.read_text(encoding="utf-8"))
 
     def test_the_activation_replaces_the_commands_and_keeps_their_users(self):
         command = self.ghost / "bin" / "ghost-alice"
@@ -1137,7 +1192,7 @@ class ActivationTests(TransactionCase):
                 (self.ghost / "config.json").write_text("{}", encoding="utf-8")
                 self.assertEqual(self.active(), str(package))
                 self.assertEqual(install_transaction.unfinished(self.ghost), [])
-                self.assertIn(str(package if replaced else earlier), command.read_text(encoding="utf-8"))
+                self.assertIn((package if replaced else earlier).as_posix(), command.read_text(encoding="utf-8"))
                 targets = installed_payload.read(self.ghost)["targets"]
                 self.assertEqual({path: entry["used_by"] for path, entry in targets.items()},
                                  {path: entry["used_by"] for path, entry in record["targets"].items()})
@@ -1151,15 +1206,16 @@ class ActivationTests(TransactionCase):
         self.placed(self.prepared(), "claude", "codex")
         commands = {name: self.ghost / "bin" / name for name in locations.MANAGEMENT_COMMANDS}
         record = installed_payload.read(self.ghost)
-        record["targets"][str(commands["ghost-alice.ps1"])]["used_by"] = ["codex"]
-        del record["targets"][str(commands["ghost-alice.cmd"])]
+        record["targets"][commands["ghost-alice.ps1"].as_posix()]["used_by"] = ["codex"]
+        del record["targets"][commands["ghost-alice.cmd"].as_posix()]
         installed_payload.read_path(self.ghost).write_text(json.dumps(record), encoding="utf-8")
         package = self.later()
         self.activate(package)
         self.assertEqual({path: entry["used_by"] for path, entry in installed_payload.read(self.ghost)["targets"].items()},
                          {path: entry["used_by"] for path, entry in record["targets"].items()})
         for name in ("ghost-alice", "ghost-alice.ps1"):
-            self.assertIn(str(package / locations.MANAGEMENT_COMMANDS[name]), commands[name].read_text(encoding="utf-8"))
+            entry = package / locations.MANAGEMENT_COMMANDS[name]
+            self.assertIn(entry.as_posix() if name == "ghost-alice" else str(entry), commands[name].read_text(encoding="utf-8"))
 
     def test_a_refused_publish_of_the_commands_stops_after_the_activation(self):
         earlier = self.prepared()
@@ -1175,7 +1231,7 @@ class ActivationTests(TransactionCase):
         self.assertIn("the fixture refuses the publish", errors.getvalue())
         self.assertEqual((self.active(), command.read_bytes()), (str(package), before))
         self.activate(package)
-        self.assertIn(str(package), command.read_text(encoding="utf-8"))
+        self.assertIn(package.as_posix(), command.read_text(encoding="utf-8"))
 
     def test_every_stop_condition_comes_before_the_first_change(self):
         package = self.prepared()
@@ -1286,7 +1342,7 @@ class ActivationTests(TransactionCase):
         other = self.home / "earlier-target"
         for schema in (None, 1):
             with self.subTest(schema=schema):
-                expected = {str(dest)}
+                expected = {dest.as_posix()}
                 if schema is not None:
                     (self.ghost / installed_payload.LEGACY_FILENAME).write_text(json.dumps({
                         "schema_version": schema, "source": {"root": str(self.source)},
@@ -1386,7 +1442,7 @@ class ActivationTests(TransactionCase):
                 self.assertEqual(command.read_bytes(), before)
                 self.activate(package)
                 self.assertEqual(self.active(), str(package))
-                self.assertIn(str(package), command.read_text(encoding="utf-8"))
+                self.assertIn(package.as_posix(), command.read_text(encoding="utf-8"))
 
     def test_a_first_publish_that_stops_is_undone_and_runs_again(self):
         package = self.prepared()
@@ -1410,11 +1466,11 @@ class ActivationTests(TransactionCase):
         self.placed(first, "codex")
         changed, unchanged = self.ghost / "bin" / "ghost-alice", self.ghost / "bin" / "ghost-alice.ps1"
         user_text, published = changed.read_text(encoding="utf-8") + "# mine\n", unchanged.read_bytes()
-        changed.write_text(user_text, encoding="utf-8")
+        changed.write_bytes(user_text.encode("utf-8"))
         second = self.later()
         self.activate(second)
         install_transaction.cleanup_completed(self.ghost)
-        self.assertIn(str(second), changed.read_text(encoding="utf-8"))
+        self.assertIn(second.as_posix(), changed.read_text(encoding="utf-8"))
         kept = [path.read_bytes() for path in (self.ghost / "rollbacks").rglob("*") if path.is_file()]
         self.assertIn(user_text.encode(), kept)
         self.assertNotIn(published, kept)
@@ -1451,14 +1507,14 @@ class RecordMigrationTests(TransactionCase):
         record = installed_payload.read(self.ghost)
         self.assertEqual({tuple(row['used_by']) for row in record['targets'].values()},
                          {('claude',), ('future-host',), ('claude', 'future-host')})
-        self.assertEqual(record['targets'][str(runtime)]['kind'], 'runtime')
-        self.assertEqual(record['targets'][str(runtime)]['baseline'], 'unknown')
-        self.assertNotIn('files', record['targets'][str(runtime)])
+        self.assertEqual(record['targets'][runtime.as_posix()]['kind'], 'runtime')
+        self.assertEqual(record['targets'][runtime.as_posix()]['baseline'], 'unknown')
+        self.assertNotIn('files', record['targets'][runtime.as_posix()])
         import uninstall_cleanup
         from unittest.mock import patch
         # A legacy runtime is visible to removal, but present bytes are not historical proof.
         with patch.object(installed_payload, 'read', return_value={
-                'targets': {str(runtime): dict(record['targets'][str(runtime)], used_by=['claude'])}}):
+                'targets': {str(runtime): dict(record['targets'][runtime.as_posix()], used_by=['claude'])}}):
             item, = uninstall_cleanup._runtime_artifact_items('claude', [])
         self.assertEqual((item['action'], item['reason']), ('manual-review', 'no-installed-baseline'))
         self.assertIn('3 targets', out)
@@ -1476,9 +1532,9 @@ class RecordMigrationTests(TransactionCase):
             self.captured(transaction.migrate_record, self.context('claude'))
         record = installed_payload.read(self.ghost)
         self.assertEqual(record['schema_version'], installed_payload.SCHEMA_VERSION)
-        self.assertEqual(record['targets'][str(runtime)]['baseline'], 'unknown')
-        self.assertEqual(record['targets'][str(runtime)]['used_by'], ['claude'])
-        self.assertNotIn('files', record['targets'][str(runtime)])
+        self.assertEqual(record['targets'][runtime.as_posix()]['baseline'], 'unknown')
+        self.assertEqual(record['targets'][runtime.as_posix()]['used_by'], ['claude'])
+        self.assertNotIn('files', record['targets'][runtime.as_posix()])
 
     def test_the_service_section_is_migrated_after_the_targets_and_reported(self):
         ctx = self.context("claude")
@@ -1512,8 +1568,8 @@ class RecordMigrationTests(TransactionCase):
                     original = folder / "SKILL.md"
                     original.write_bytes(b"only original\n")
                     link = folder / "source"
-                    link.symlink_to("../original-checkout")
-                    originals.append((original, link))
+                    fixture_symlink(link, "../original-checkout")
+                    originals.append((original, link, os.readlink(link)))
                 with mock.patch("installed_payload.migrate", return_value=None,
                                 side_effect=installed_payload.RecordError("targets failed")
                                 if outcome == "targets-error" else None), \
@@ -1521,10 +1577,10 @@ class RecordMigrationTests(TransactionCase):
                                 side_effect=installed_payload.RecordError("service failed")
                                 if outcome == "service-error" else None):
                     self.captured(transaction.migrate_record, self.context("claude"))
-                for original, link in originals:
+                for original, link, target in originals:
                     self.assertTrue(original.is_file(), str(original))
                     self.assertEqual(original.read_bytes(), b"only original\n")
-                    self.assertEqual(os.readlink(link), "../original-checkout")
+                    self.assertEqual(os.readlink(link), target)
 
     def test_a_migration_that_cannot_finish_is_reported_and_the_install_goes_on(self):
         with mock.patch("installed_payload.migrate", side_effect=installed_payload.RecordError("bad snapshot")), \
@@ -1572,7 +1628,7 @@ class RecordTests(TransactionCase):
         verifier.mkdir(parents=True)
         for name in ("install_verifier.py", "file_walker.py"):
             shutil.copy2(checkout / "merge-companion" / "scripts" / name, verifier / name)
-        (ctx.skills_dir / "_shared").symlink_to(self.source / "_shared")
+        fixture_symlink(ctx.skills_dir / "_shared", self.source / "_shared", target_is_directory=True)
         collected = selection.collect_targets(ctx, ["alpha"])
         self.assertEqual([target.name for target in collected.all_targets], ["alpha"])
         shutil.copytree(self.source / "alpha", ctx.skills_dir / "alpha")
@@ -1591,7 +1647,7 @@ class RecordTests(TransactionCase):
         verifier.mkdir(parents=True)
         for name in ("install_verifier.py", "file_walker.py"):
             shutil.copy2(checkout / "merge-companion" / "scripts" / name, verifier / name)
-        (ctx.skills_dir / "_shared").symlink_to(self.source / "_shared")
+        fixture_symlink(ctx.skills_dir / "_shared", self.source / "_shared", target_is_directory=True)
         collected = selection.collect_targets(ctx, ["alpha"])
         with mock.patch.dict(os.environ, {"PYTHONPATH": str(checkout / "_shared")}):
             self.assertFalse(transaction.verify_after_copy(ctx, ctx.skills_dir, False, collected))
@@ -1615,7 +1671,7 @@ class RecordTests(TransactionCase):
         ctx = self.context("claude")
         with mock.patch("installer.addons.collect_addon_targets", return_value=[Target("noop", self.home / "addon" / "noop", "noop")]):
             collected = selection.collect_targets(ctx, ["alpha", "fam"])
-        (ctx.skills_dir / "_shared").symlink_to(self.source / "_shared")
+        fixture_symlink(ctx.skills_dir / "_shared", self.source / "_shared", target_is_directory=True)
         (ctx.skills_dir / "alpha").mkdir()
         with self.runner.patch():
             self.assertTrue(transaction.verify_after_copy(ctx, ctx.skills_dir, False, collected))
@@ -1659,7 +1715,7 @@ class RecordTests(TransactionCase):
         # install.sh:571-610
         ctx = self.context("claude")
         collected = selection.collect_targets(ctx, ["alpha"])
-        (ctx.skills_dir / "_shared").symlink_to(self.source / "_shared")
+        fixture_symlink(ctx.skills_dir / "_shared", self.source / "_shared", target_is_directory=True)
         with self.runner.patch():
             ok, out = self.captured(transaction.write_install_state_manifest, ctx, ctx.skills_dir, False, collected)
         self.assertTrue(ok)

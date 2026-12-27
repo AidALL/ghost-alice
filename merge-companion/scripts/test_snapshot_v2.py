@@ -14,6 +14,9 @@ from unittest import mock
 import snapshot
 from snapshot import SnapshotError, capture_snapshot, file_hash, load_snapshot, snapshot_records
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "_shared"))
+from symlink_testing import fixture_symlink  # noqa: E402
+
 
 class TestSnapshotV2(unittest.TestCase):
     def setUp(self):
@@ -162,7 +165,7 @@ class TestSnapshotPruning(unittest.TestCase):
         source = self.root / "source" / "alpha"
         source.mkdir(parents=True)
         self.target.parent.mkdir()
-        self.target.symlink_to(source, target_is_directory=True)
+        fixture_symlink(self.target, source, target_is_directory=True)
         destination_file = str(self.target / "SKILL.md")
         source_file = str(source / "SKILL.md")
         escaped_file = str(self.target / ".." / "outside.md")

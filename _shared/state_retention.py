@@ -9,8 +9,8 @@ raises: a failure is one line in `state-retention-failures.jsonl` under the Ghos
 entry a created path belongs to, so a test can require every created path to have one.
 
 Dependencies: Python 3.11+ standard library and the Core helpers `atomic_write`, `file_lock`, `install_destination`,
-`text_lines` and `installed_payload` in `_shared`. When `file_lock` takes no lock (Windows, or a file system that refuses
-`flock`), appends go on and the rule still applies.
+`text_lines` and `installed_payload` in `_shared`. Windows writers require the sibling byte-range lock.
+POSIX writers continue when the file system refuses `flock`.
 """
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ MB = 1024 * 1024
 DAY = 86400
 METHODS = ("size-rotation", "keep-newest", "install-runs", "age", "line-count", "overwrite", "user-kept", "owner-completed")
 FAILURES = "state-retention-failures.jsonl"
+_REQUIRE_LOG_LOCK = os.name == "nt"
 
 
 class Policy(NamedTuple):
@@ -63,8 +64,6 @@ class Policy(NamedTuple):
 
 
 _TABLE = (
-    Policy("session-logs", "age", ("{ghost}/session-logs/*/*/**",), target="session-logs", limit=14, per_run=50,
-           marker="strict-hook-output.jsonl"),
     Policy("gateway-usage", "size-rotation", ("{gateway}/usage.jsonl", "{gateway}/usage.jsonl.1"),
            target="usage.jsonl", limit=20 * MB),
     Policy("gateway-service-log", "size-rotation", ("{gateway}/service.log", "{gateway}/service.log.1"),
@@ -81,6 +80,12 @@ _TABLE = (
            (*("{record}/" + name for name in installed_payload.INSTALL_RECORD_FILES),
             "{record}/install.lock", "{record}/install.lock.guard", "{record}/git-hooks/*",
             "{record}/install-state/*.json", "{record}/install-state/source-repo-hook-path.json.guard")),
+    Policy("audit-lock-files", "overwrite",
+           ("{ghost}/session-logs/*/*/*.lock", "{ghost}/io-trace.jsonl.lock",
+            "{ghost}/state-retention-failures.jsonl.lock", "{record}/install-state/*-events.jsonl.lock",
+            "{gateway}/usage.jsonl.lock")),
+    Policy("session-logs", "age", ("{ghost}/session-logs/*/*/**",), target="session-logs", limit=14, per_run=50,
+           marker="strict-hook-output.jsonl"),
     Policy("install-state-events", "size-rotation",
            ("{record}/install-state/*-events.jsonl", "{record}/install-state/*-events.jsonl.1"),
            target="*-events.jsonl", limit=5 * MB),
@@ -103,6 +108,20 @@ _TABLE = (
             "{record}/runtime/current/_shared/**",
             "{record}/runtime/current/session-intent-analyzer/scripts/[!.]*",
             "{record}/runtime/current/session-intent-analyzer/scripts/[!.]*/**")),
+    Policy("adapter-runtime", "overwrite", ("{record}/adapters/**",)),
+    Policy("antigravity-global-plugin", "overwrite",
+           ("{antigravity_config}/plugins/ghost-alice/**", "{antigravity_config}/hooks.json",
+            "{antigravity_config}/rules/ghost-alice.md", "{antigravity_config}/skills/ghost-alice/**")),
+    Policy("aside-profile-adapters", "overwrite",
+           ("{aside_root}/*/AGENTS.md", "{aside_root}/*/skills/ghost-alice/**")),
+    Policy("aside-login-items", "overwrite",
+           ("{launch_agents}/org.ghost-alice.aside.*.plist", "{aside_autostart}/ghost-alice-aside-*.desktop",
+            "{aside_startup}/Ghost-ALICE Aside *.cmd")),
+    Policy("ledger-migration-barrier", "owner-completed", ("{record}/ledger-migration-barrier.json",)),
+    Policy("cross-volume-rollbacks", "owner-completed",
+           ("{claude_skills}/.ghost-alice-install-rollback/**",
+            "{codex_skills}/.ghost-alice-install-rollback/**",
+            "{record}/runtime/current/.ghost-alice-install-rollback/**")),
     Policy("installed-skills", "overwrite",
            ("{claude_skills}/[!.]*", "{claude_skills}/[!.]*/**", "{codex_skills}/[!.]*",
             "{codex_skills}/[!.]*/**")),
@@ -146,9 +165,21 @@ def default_roots(service: Mapping[str, str] | None = None) -> dict[str, Path]:
     install record's `service` section when `service` is None. An installation without a registered gateway has no
     gateway roots, and `entry_for` skips the patterns under them. An install record that cannot be read leaves out
     only the gateway roots and adds one line to the failure record."""
-    from installer import locations
+    from installer import aside_login, locations
     import installed_payload
 
+    home = install_destination.home_directory()
+    xdg_config = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    aside_autostart = (
+        Path(xdg_config) / "autostart"
+        if xdg_config and Path(xdg_config).is_absolute()
+        else home / ".config" / "autostart"
+    )
+    try:
+        _, resolved_startup = aside_login.resolve_login_root(home, platform="win32")
+        aside_startup = Path(resolved_startup)
+    except ValueError:
+        aside_startup = home / "AppData" / "Roaming" / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
     roots = {
         "ghost": Path(install_destination.ghost_root()),
         "record": locations.record_root(),
@@ -156,6 +187,11 @@ def default_roots(service: Mapping[str, str] | None = None) -> dict[str, Path]:
         "codex": locations.codex_home(),
         "claude_skills": locations.skills_dir("claude"),
         "codex_skills": locations.skills_dir("codex"),
+        "antigravity_config": home / ".gemini" / "config",
+        "aside_root": home / ".aside" / "u",
+        "launch_agents": home / "Library" / "LaunchAgents",
+        "aside_autostart": aside_autostart,
+        "aside_startup": aside_startup,
     }
     if service is None:
         try:
@@ -228,22 +264,32 @@ def apply(name: str, path: Path | str, *, protect: Iterable[Path | str] = (),
         return ()
 
 
+def lock_path(path: Path | str) -> Path:
+    """Separate sibling lock file so mandatory locks never block log rotation or replacement."""
+    target = Path(path)
+    return target.with_name(target.name + ".lock")
+
+
 def append(name: str, path: Path | str, text: str, *, apply_rule: bool = True, must_write: bool = False) -> None:
-    """Append `text` to the log `path` under the log's lock and, unless `apply_rule` is False, apply the entry `name`
-    there too. When the lock stays held past `file_lock.LOCK_WAIT_S`, the text is appended without the lock or the rule
-    and the wait is recorded under `name`. A write that fails loses the line and is recorded under `name`; only a caller
+    """Append `text` to the log `path` under the log's sibling lock file and, unless `apply_rule` is False, apply the entry `name`
+    there too. On timeout Windows refuses the append. POSIX appends without the rule and records the wait.
+    A write that fails loses the line and is recorded under `name`; only a caller
     that sets `must_write` gets the error instead, to undo the work the line describes. The entry's failures are
     recorded and never raised. A path outside the owned root always raises."""
     path = Path(path)
     install_destination.assert_mutation_path(path)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        lock = lock_path(path)
+        install_destination.assert_mutation_path(lock)
         try:
-            with file_lock.exclusive(path):
+            with file_lock.exclusive(lock, must_lock=_REQUIRE_LOG_LOCK):
                 _append_once(path, text)
                 if apply_rule:
                     apply(name, path)
         except file_lock.LockTimeout as timeout:
+            if _REQUIRE_LOG_LOCK:
+                raise
             _append_once(path, text)
             skipped = "the rule" if apply_rule else "the lock"
             _record_failure(name, path, type(timeout).__name__,
@@ -259,13 +305,19 @@ def _append_once(path: Path, text: str) -> None:
     in part raises, as a buffered write does. The line such a write cut gets its end first, so this line never joins
     it."""
     data = text.encode("utf-8")
-    descriptor = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o666)
+    # Byte offsets, short-write rollback and LF framing must agree on Windows.
+    flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
+    descriptor = os.open(path, flags, 0o666)
     try:
-        if os.fstat(descriptor).st_size:
+        initial_size = os.fstat(descriptor).st_size
+        if initial_size:
             os.lseek(descriptor, -1, os.SEEK_END)
             if os.read(descriptor, 1) != b"\n":
                 data = b"\n" + data
         written = os.write(descriptor, data)
+        if written != len(data) and _REQUIRE_LOG_LOCK:
+            # No other writer can append while we hold the mandatory sibling lock.
+            os.ftruncate(descriptor, initial_size)
     finally:
         os.close(descriptor)
     if written != len(data):
@@ -493,14 +545,17 @@ def _record_failure(name: str, path: Path, error_type: str, detail: str) -> None
         record = failure_record_path()
         install_destination.assert_mutation_path(record)
         record.parent.mkdir(parents=True, exist_ok=True)
+        lock = lock_path(record)
+        install_destination.assert_mutation_path(lock)
         row = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "policy": name, "path": str(path),
                "error_type": error_type, "error": detail[:500]}
         line = json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n"
         try:
-            with file_lock.exclusive(record):
+            with file_lock.exclusive(lock, must_lock=_REQUIRE_LOG_LOCK):
                 _append_once(record, line)
                 _line_count(record, POLICIES["retention-failures"])
         except file_lock.LockTimeout:
-            _append_once(record, line)  # the record keeps its limit at the next failure
+            if not _REQUIRE_LOG_LOCK:
+                _append_once(record, line)  # the record keeps its limit at the next failure
     except Exception:
         pass

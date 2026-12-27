@@ -6,13 +6,11 @@ from __future__ import annotations
 import copy
 import json
 import os
-import shutil
 import codex_config_toml as tomllib
-from collections.abc import Mapping
 from pathlib import Path
 import atomic_write
 import install_destination
-import native_transcript
+import runtime_resolver
 from hook_definitions import SUPPORTED_PLATFORMS
 from typing import Any
 
@@ -56,15 +54,32 @@ def _normalized_node_registrations(value: Any) -> dict[str, str]:
     }
 
 
+def _normalized_python_registrations(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    normalized: dict[str, Any] = {}
+    for key, entry in value.items():
+        if not isinstance(key, str) or not key.strip():
+            continue
+        if isinstance(entry, str) and entry.strip():
+            normalized[key] = entry
+        elif isinstance(entry, dict) and entry:
+            normalized[key] = copy.deepcopy(entry)
+    return normalized
+
+
 def is_usable_node_runtime(resolved: Path) -> bool:
     """Return whether an already-resolved Node candidate can be launched."""
-    if os.name == "nt":
-        return True
-    return os.access(resolved, os.X_OK)
+    return runtime_resolver.is_usable_node_executable(
+        resolved,
+        platform_name=os.name,
+        access_fn=os.access,
+        x_ok=os.X_OK,
+    )
 
 
 def is_node_executable(path: Path) -> bool:
-    return path.name.lower() in {"node", "node.exe"}
+    return runtime_resolver.is_node_executable_name(path)
 
 
 def _configured_node_runtime_from_value(value: str | None) -> Path | None:
@@ -81,30 +96,6 @@ def _configured_node_runtime_from_value(value: str | None) -> Path | None:
     return resolved if is_usable_node_runtime(resolved) else None
 
 
-def _codex_configured_node_runtime_paths(env: dict[str, str]) -> list[Path]:
-    if env.get("GHOST_ALICE_PLATFORM_DIR") and env.get("GHOST_ALICE_PLATFORM") == "codex":
-        config_file = Path(env["GHOST_ALICE_PLATFORM_DIR"]) / "config.toml"
-    else:
-        config_file = Path(native_transcript.codex_home(env)).expanduser() / "config.toml"
-    try:
-        with config_file.open("rb") as handle:
-            data = tomllib.load(handle)
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-        return []
-    mcp_servers = data.get("mcp_servers")
-    if not isinstance(mcp_servers, Mapping):
-        return []
-    node_repl = mcp_servers.get("node_repl")
-    if not isinstance(node_repl, Mapping):
-        return []
-    env_config = node_repl.get("env")
-    if not isinstance(env_config, Mapping):
-        return []
-    value = env_config.get("NODE_REPL_NODE_PATH")
-    configured = _configured_node_runtime_from_value(value if isinstance(value, str) else None)
-    return [configured] if configured is not None else []
-
-
 def _registered_node_runtime_path(env: dict[str, str], active_platform: str | None) -> Path | None:
     if active_platform not in SUPPORTED_PLATFORMS:
         return None
@@ -119,32 +110,36 @@ def _registered_node_runtime_path(env: dict[str, str], active_platform: str | No
     return _configured_node_runtime_from_value(value if isinstance(value, str) else None)
 
 
-def _path_node_runtime(env: dict[str, str]) -> Path | None:
-    for executable in ("node", "node.exe"):
-        resolved = shutil.which(executable, path=env.get("PATH"))
-        if resolved:
-            configured = _configured_node_runtime_from_value(resolved)
-            if configured is not None:
-                return configured
-    return None
-
-
 def node_runtime_candidates(env: dict[str, str], active_platform: str | None) -> list[Path]:
-    """Return configured runtimes and the first usable PATH runtime in launch order.
+    """Return host-isolated configured runtimes and the first usable PATH runtime in launch order.
 
     The runner separately authorizes exact paths found under either PATH name;
     only the selected PATH runtime supplies same-file trust to other paths.
     """
-    candidates = [_configured_node_runtime_from_value(env.get(name))
-                  for name in ("GHOST_ALICE_NODE", "NODE_REPL_NODE_PATH")]
-    codex_configured = _codex_configured_node_runtime_paths(env)
-    if active_platform == "codex":
-        candidates.extend(codex_configured)
-    candidates.append(_registered_node_runtime_path(env, active_platform))
-    candidates.append(_path_node_runtime(env))
-    if active_platform != "codex":
-        candidates.extend(codex_configured)
-    return [candidate for candidate in candidates if candidate is not None]
+    return runtime_resolver.node_runtime_candidates(
+        env,
+        active_platform,
+        registered_path=_registered_node_runtime_path(env, active_platform),
+        platform_name=os.name,
+        access_fn=os.access,
+        x_ok=os.X_OK,
+    )
+
+
+def _codex_configured_node_runtime_paths(env: dict[str, str] | None = None) -> list[Path]:
+    """Return usable Node paths configured in Codex `config.toml` (Codex-only, never Claude)."""
+    source_env = dict(os.environ if env is None else env)
+    cfg_path = runtime_resolver.codex_config_toml_path(source_env)
+    raw = runtime_resolver._read_codex_node_path_value(cfg_path)
+    if not raw:
+        return []
+    candidate = Path(raw).expanduser()
+    if not is_usable_node_runtime(candidate):
+        return []
+    try:
+        return [candidate.resolve()]
+    except OSError:
+        return [candidate]
 
 
 def _apply_env_overrides(config: dict[str, Any], env: dict[str, str]) -> None:
@@ -189,6 +184,13 @@ def load_config(env: dict[str, str] | None = None, home: Path | None = None, *, 
         config["hook_runtime"]["node"] = _normalized_node_registrations(
             hook_runtime.get("node")
         )
+        if "python" in hook_runtime:
+            if isinstance(hook_runtime.get("python"), dict):
+                config["hook_runtime"]["python"] = _normalized_python_registrations(
+                    hook_runtime.get("python")
+                )
+            elif strict:
+                raise ValueError(f'Installation config hook_runtime.python must be an object: {path}')
     if isinstance(loaded.get("install_locations"), dict):
         config["install_locations"] = loaded["install_locations"]
     elif strict and "install_locations" in loaded:
@@ -199,6 +201,12 @@ def load_config(env: dict[str, str] | None = None, home: Path | None = None, *, 
         except ValueError:
             if strict:
                 raise
+    if "ledger_migration_barrier" in loaded:
+        barrier = loaded["ledger_migration_barrier"]
+        if isinstance(barrier, dict):
+            config["ledger_migration_barrier"] = copy.deepcopy(barrier)
+        elif barrier is not None and strict:
+            raise ValueError(f'Installation config ledger_migration_barrier must be an object: {path}')
     config["schema_version"] = "ghost-alice-config.v1"
     config["agent_visibility"]["profile"] = canonical_agent_visibility_profile(
         config["agent_visibility"].get("profile")
@@ -233,6 +241,14 @@ def prepare_config(config: dict[str, Any], path: Path) -> dict[str, Any]:
         normalized.setdefault("install_locations",{}).update(config["install_locations"])
     if 'retired_ledger_roots' in config:
         normalized['retired_ledger_roots'] = _retired_ledger_roots(config['retired_ledger_roots'], path)
+    if "ledger_migration_barrier" in config:
+        barrier = config["ledger_migration_barrier"]
+        if barrier is None:
+            normalized.pop("ledger_migration_barrier", None)
+        elif isinstance(barrier, dict):
+            normalized["ledger_migration_barrier"] = copy.deepcopy(barrier)
+        else:
+            raise ValueError(f'Installation config ledger_migration_barrier must be an object: {path}')
     agent_visibility = config.get("agent_visibility")
     if isinstance(agent_visibility, dict):
         normalized["agent_visibility"].update(agent_visibility)
@@ -240,10 +256,16 @@ def prepare_config(config: dict[str, Any], path: Path) -> dict[str, Any]:
     if isinstance(strict_session_log, dict):
         normalized["strict_session_log"].update(strict_session_log)
     hook_runtime = config.get("hook_runtime")
-    if isinstance(hook_runtime, dict) and isinstance(hook_runtime.get("node"), dict):
-        normalized["hook_runtime"]["node"].update(
-            _normalized_node_registrations(hook_runtime["node"])
-        )
+    if isinstance(hook_runtime, dict):
+        if isinstance(hook_runtime.get("node"), dict):
+            normalized["hook_runtime"]["node"].update(
+                _normalized_node_registrations(hook_runtime["node"])
+            )
+        if isinstance(hook_runtime.get("python"), dict):
+            existing_python = normalized["hook_runtime"].get("python")
+            merged_python = dict(existing_python) if isinstance(existing_python, dict) else {}
+            merged_python.update(_normalized_python_registrations(hook_runtime["python"]))
+            normalized["hook_runtime"]["python"] = merged_python
     normalized["agent_visibility"]["profile"] = canonical_agent_visibility_profile(
         normalized["agent_visibility"].get("profile")
     )

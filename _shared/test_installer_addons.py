@@ -31,7 +31,7 @@ class AddonCase(unittest.TestCase):
         self.home.mkdir()
         self.source = make_source(root / "src")
         self.enterContext(use_source(self.source))
-        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=False)
+        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}, clear=False)
         self.env.start()
         for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GHOST_ALICE_GHOST_ROOT", "GHOST_ALICE_ADDON_SOURCE_CACHE_DIR"):
             os.environ.pop(key, None)
@@ -119,15 +119,16 @@ class SourceTests(AddonCase):
             addons.prepare_sources(skipped)
         self.assertTrue(skipped.addon_sources_prepared)
         self.assertEqual(skipped.addon_sources, ["https://x/y.git"])
-        with mock.patch("installer.addons.clone_git_source", return_value=Path("/cache/key")) as clone:
+        cached = self.home / "cache" / "key"
+        with mock.patch("installer.addons.clone_git_source", return_value=cached) as clone:
             git = self.context(addon_sources=["https://x/y.git", "/tmp/local"], addon_tags=["v1"])
             self.captured(lambda: self.assertRaises(InstallerExit, addons.prepare_sources, git))
         clone.assert_called_once_with("https://x/y.git", "v1")
-        with mock.patch("installer.addons.clone_git_source", return_value=Path("/cache/key")):
+        with mock.patch("installer.addons.clone_git_source", return_value=cached):
             git = self.context(addon_sources=["https://x/y.git"], addon_tags=["v1"])
             addons.prepare_sources(git)
             addons.prepare_sources(git)
-        self.assertEqual(git.addon_sources, ["/cache/key"])
+        self.assertEqual(git.addon_sources, [str(cached)])
 
 
 class HeldAddonTests(AddonCase):

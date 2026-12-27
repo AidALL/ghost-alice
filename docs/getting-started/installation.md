@@ -8,7 +8,7 @@
 
 Ghost-ALICE saves the text of the prompts and replies it receives from the app on your computer. These records remain after you [uninstall Ghost-ALICE](./uninstall.md).
 
-Save your work. Open **PowerShell 7** from Start on Windows or **Terminal** on Linux or macOS. For WSL, open your Linux distribution.
+Save your work. On Windows, open **PowerShell 7** from Start. The Windows installer runs without WSL or Git Bash. On Linux or macOS, open **Terminal**. Use the WSL instructions only when installing inside a Linux distribution.
 
 Install [Git](https://git-scm.com/downloads) first. Windows also requires [PowerShell 7.6 or later](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows).
 
@@ -26,9 +26,9 @@ if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOM
 if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
 ```
 
-The standard installer gets `main` and sets up every detected app for your user account. Claude Code, Codex, Antigravity and Aside share the same Core. This also covers projects you create later. Open each app once so it creates its settings folder.
+The standard installer gets `main` and sets up every detected host among all four equal first-class hosts (Claude Code, Codex, Antigravity global 1A plugin, and Aside) for your user account, and a single `update` command refreshes them together. This also covers projects you create later. Open each app once so it creates its settings folder.
 
-When the installer lists apps, type `y` and press Enter to request a normal exit if you agree. If any apps stay open, the installer asks separately before forcing them to quit. Unsaved work may be lost. Reopen the apps after installation.
+When the installer lists affected apps, type `y` and press Enter to request a normal exit if you agree. If any affected apps stay open, the installer asks separately before forcing them to quit. Unsaved work may be lost. Reopen the apps after installation.
 
 [If installation stops](#if-installation-stops) · [How to answer the prompt to close apps](#close-programs-before-installation)
 
@@ -40,6 +40,7 @@ When the installer lists apps, type `y` and press Enter to request a normal exit
 - [Close Programs Before Installation](#close-programs-before-installation)
 - [Install Addons](#install-addons)
 - [Install One Platform](#install-one-platform)
+- [Install For A Single Project (Option 2)](#install-for-a-single-project-option-2)
 - [Check Status](#check-status)
 - [Update](#update)
 - [Move Existing Work Records](#move-existing-work-records)
@@ -62,9 +63,9 @@ If you previously selected specific apps or skills, see [Update](#update). If in
 - On Windows, double-click `install.cmd` or run `.\install.cmd` in PowerShell.
 - On macOS, Linux, WSL or Git Bash, run `bash install.sh`.
 
-The installer detects apps automatically. [Aside and Antigravity](../reference/project-adapters.md) record eligible new conversations across projects. The local Aside reader starts at installation and sign-in. On macOS, installing or repairing the user adapters registers `Ghost-ALICE Aside N` for each Aside profile. `N` is the numeric profile ID, for example `Ghost-ALICE Aside 0`.
+The installer detects all four equal hosts automatically. For **Antigravity**, it installs the global 1A plugin under `~/.gemini/config/plugins/ghost-alice/` (with `plugin.json`, root `hooks.json`, `rules/ghost-alice.md`, and `skills/ghost-alice/SKILL.md`) alongside legacy `~/.gemini/config/` compatibility without modifying `~/.gemini/config/config.json`. For **Aside**, it writes each numeric profile's managed `AGENTS.md` block and skill, starts the local read-only reader, and registers a sign-in item in the OS-approved login root: `~/Library/LaunchAgents` with `Ghost-ALICE Aside N` on macOS, `$XDG_CONFIG_HOME/autostart` (or `~/.config/autostart`) on Linux, and the Startup Known Folder (`SHGetKnownFolderPath(FOLDERID_Startup)`) with a visible console window on Windows. See [Aside and Antigravity adapters](../reference/project-adapters.md) for profile recording and project-level options.
 
-On Windows, `install.cmd` keeps the native wrapper path, Python 3.11+ installer contract, UTF-8 console setup, and `-NoProfile -ExecutionPolicy Bypass`. This handles PowerShell execution policy blocks and does not change the user or machine execution policy.
+On Windows, `install.cmd` keeps the native wrapper path, Python 3.11+ installer contract, UTF-8 console setup, and `-NoP -EP Bypass` (short for `-NoProfile -ExecutionPolicy Bypass`). This handles PowerShell execution policy blocks and does not change the user or machine execution policy.
 
 The Windows installer needs PowerShell 7.6 or newer. Windows PowerShell 5.1 is not supported: under an older PowerShell the installer prints the requirement and stops. Install PowerShell with `winget install --id Microsoft.PowerShell --exact`, then rerun `.\install.cmd`.
 
@@ -80,11 +81,11 @@ If installation exits with code 1 and names a command under `~/.ghost-alice/vers
 
 ## Close Programs Before Installation
 
-Save your work and run the install or update command in a separate terminal. Even if you select only one platform, the installer checks for Aside, Antigravity and Claude. It also checks for ChatGPT on Windows and Linux. On macOS it checks for the Codex app, which can appear as `ChatGPT` in the list. It also checks the programs and record-writing commands for the platforms you selected, the hosts with Core installed and the hosts involved in unfinished installations.
+Save your work and run the install or update command in a separate terminal. The installer uses a resource-based shutdown scope: it targets only running host processes and record-writing commands whose consumed resources intersect the files, active unfinished journals, or ledger-move dependencies affected by this operation. Unrelated running apps among Claude Code, Codex, Antigravity, and Aside are left untouched.
 
-1. The installer lists the desktop apps and process IDs (PIDs) it found. Answer `y` to ask them to quit normally. This can disconnect active sessions.
-2. If an app is still running after five seconds, the installer shows the remaining app processes and asks again. Only a second `y` allows it to force quit those processes. Unsaved work may be lost. Canceling at this point leaves the remaining apps running and does not reopen apps that already quit.
-3. The installer checks for remaining command-line programs and asks separately before stopping them. It continues only after it confirms that the listed programs have exited.
+1. The installer lists the affected desktop apps and process IDs (PIDs) it verified. Answer `y` to ask them to quit normally. This can disconnect active sessions.
+2. If an affected app is still running after five seconds, the installer shows the remaining verified app processes and asks again. Only a second `y` allows it to force quit those processes. Unsaved work may be lost. Canceling at this point leaves the remaining apps running and does not reopen apps that already quit.
+3. The installer checks for remaining affected command-line programs and asks separately before stopping them. It continues only after it confirms that the listed programs have exited.
 
 If another installation changes the registered checkout or remote while you decide whether to close apps, the installer stops before sending the shutdown request. Wait for the other installation to finish, check the source and try again.
 
@@ -96,9 +97,9 @@ Wait for each question before typing. The installer discards earlier keystrokes.
 | Enter, `n`, `no` or end of input (EOF) | Cancel installation with exit code 1 before changing installed files. |
 | Other input | Ask again. |
 
-The installer can recognize apps in different folders. On Windows it checks the executable’s product information or the registered Codex package. On Linux it compares the program registered in the applications menu with the running executable. An unregistered app or a menu entry that launches a different program can leave an app off the list. Close any running apps missing from the list yourself.
+The installer classifies running processes in two stages across all four equal hosts before requesting exit: candidate identity (bundle ID or executable path, product metadata, package root, and parent tree) followed by pre-action verification (PID, start time, session ID, parent start order, parsed `argv`, and resource overlap). Unverified helpers remain `unknown` and are never terminated automatically. Close any running affected apps missing from the list yourself.
 
-On macOS the installer lists each app once for its bundled helpers. On Windows the installer can also list the `ChatGPT.exe` processes that restart Codex backends. Asking Windows to close a window may leave an app running in the system tray. If a process has no main window, Windows cannot deliver the window-close request.
+On macOS the installer tracks all four host bundle trees—including Codex helper bundles (`com.openai.codex`, `com.openai.codex.cli`, `com.openai.sky.app` with symlinked `Spot.app` executable resolution, `com.openai.sky.CUAService`), Claude Desktop (`com.anthropic.claudefordesktop`, kept separate from `com.anthropic.claude-code-url-handler`), Antigravity (`com.google.antigravity`), and Aside (`at.studio.AsideBrowser`)—and groups bundled helpers with their parent app. On Windows the installer keeps `Claude.exe` (`ProductName="Claude"`) separate from bundled `claude.exe` (`ProductName="Claude Code"`), recognizes `Antigravity.exe`, `Aside.exe`, `aside-daemon.exe`, `aside-memory-engine.exe`, `codex-computer-use.exe`, and `ChatGPT.exe` processes that restart Codex backends, and verifies handles before acting. Asking Windows to close a window may leave an app running in the system tray. If a process has no main window, Windows cannot deliver the window-close request.
 
 Windows has a separate prompt for force stopping windowless `codex.exe` and `claude.exe` backends. The installer checks the start time and window state again before stopping a backend. Close other windowless programs such as record-writing commands yourself.
 
@@ -124,14 +125,16 @@ For git URL addon sources, `--addon-tag` selects the branch or tag to clone into
 
 ## Install One Platform
 
-The following commands install Core only. Add `--addon-source PATH|URL` to include an addon for the selected platform.
+The following commands install Core for one selected host among the four equal hosts. Add `--addon-source PATH|URL` to include an addon for Claude Code or Codex.
 
 | Target | macOS / Linux / WSL | Windows Command Prompt / PowerShell |
 | --- | --- | --- |
 | Claude Code | `bash install.sh --platform claude` | `.\install.cmd --platform claude` |
 | Codex | `bash install.sh --platform codex` | `.\install.cmd --platform codex` |
+| Antigravity (global 1A plugin) | `bash install.sh --platform antigravity` | `.\install.cmd --platform antigravity` |
+| Aside (profile adapters) | `bash install.sh --platform aside` | `.\install.cmd --platform aside` |
 
-To choose interactively:
+To choose interactively among all four hosts:
 
 ```bash
 bash install.sh --prompt-platform
@@ -141,9 +144,25 @@ bash install.sh --prompt-platform
 .\install.cmd --prompt-platform
 ```
 
+## Install For A Single Project (Option 2)
+
+Default global installation (Option 1) covers every project automatically. When you explicitly want project-scoped installation for Antigravity or Aside in a single folder, run the Option 2 `project` subcommand through the installed `ghost-alice` command:
+
+```bash
+~/.ghost-alice/bin/ghost-alice project install aside antigravity --project /path/to/project
+~/.ghost-alice/bin/ghost-alice project doctor aside antigravity --project /path/to/project
+```
+
+```cmd
+"%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd" project install aside antigravity --project C:\path\to\project
+"%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd" project doctor aside antigravity --project C:\path\to\project
+```
+
+Supported project subcommands are `install`, `status`, `doctor`, `update`, `repair`, and `uninstall`, with optional `--observe`/`--no-observe` and `--intent`/`--no-intent` flags for Antigravity. See [Aside and Antigravity adapters](../reference/project-adapters.md#optional-setup-for-a-single-project) for full project-scoped details.
+
 ## Check Status
 
-Doctor diagnoses the installation without changing it. It returns exit code 1 when `overall` is `error`, when an unfinished add-on removal left a `.removing` marker, or when the hook status check cannot complete. Use it before changing a suspicious install. The `hook-rejections` line lists the hook commands the Ghost-ALICE hook runner refused to run in the last 14 days, one line per session with the count and the last refusal's time, hook and reason, and it does not change `overall`.
+By default `--doctor` checks installed Claude Code, Codex, Antigravity and Aside hosts. `--platform` limits diagnosis to the selected host. Both paths check the schema of managed Aside profiles when selected. A missing Antigravity validator or an invalid plugin or hooks object fails the structure check. These checks leave host settings unchanged and skip automatic Python setup. It reports five independent verification states—`installed`, `configured`, `runtime_started`, `host_adopted`, and `recording_verified`—along with runtime binding drift (`registered_missing`, `fallback_available`, `selected_provider`, and `selection_source`) and pure-Python 6-stage Antigravity 1A plugin checks (`files_present`, `structure_valid`, `config_registered`, `user_enabled`, `surface_loaded`, `hook_executed`) that inspect `~/.gemini/config/config.json` read-only. Doctor returns exit code 1 when `overall` is `error`, when an unfinished add-on removal left a `.removing` marker, or when the hook status check cannot complete. Use it before changing a suspicious install. The `hook-rejections` line lists the hook commands the Ghost-ALICE hook runner refused to run in the last 14 days, one line per session with the count and the last refusal's time, hook and reason, and it does not change `overall`.
 
 ```bash
 bash install.sh --doctor
@@ -210,9 +229,9 @@ After a successful installation or update, the installer checks whether work rec
 | End of input (EOF) | Keep the current location. |
 | Other input | Ask again. |
 
-The record-movement step rechecks the hosts and other CLI work that use the displayed records, even after the [pre-installation exit check](#close-programs-before-installation). Keep those programs closed while moving records. If the installer finds a writer running, press Enter after stopping it to recheck, or `n` to keep the current location. If observation fails, inspect the reported setting or process-query error before rechecking; an unknown state does not establish that a program is running. Noninteractive runs and automatic post-merge installations do not ask for new moves, but automatically finish cleanup of already accepted moves after the required checks. Run `~/.ghost-alice/bin/ghost-alice` (Windows: `%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd`) from a terminal later to request a new move through the same follow-up after installation succeeds. Doctor reports the current locations without moving them. The exit check and follow-up use Korean or English according to the terminal language; other installation progress messages can remain in English.
+The record-movement step rechecks all four hosts (Claude Code, Codex, Antigravity, and Aside), managed participants (Context Gateway and per-profile Aside watchers), and CLI work that use the displayed records, even after the [pre-installation exit check](#close-programs-before-installation). During migration, the installer writes a persistent barrier (`~/.ghost-alice/ledger-migration-barrier.json`) so cooperating runtimes block new writes to both the old location and the new location until migration commits and services reach readiness. Keep affected programs closed while moving records. If the installer finds a writer running, press Enter after stopping it to recheck, or `n` to keep the current location. If observation fails or an uncooperative legacy writer cannot be ruled out, inspect the reported setting or process-query error before rechecking; an unknown state does not establish that a program is running. Noninteractive runs and automatic post-merge installations do not ask for new moves, but automatically finish cleanup of already accepted moves after the required checks. Run `~/.ghost-alice/bin/ghost-alice` (Windows: `%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd`) from a terminal later to request a new move through the same follow-up after installation succeeds. Doctor reports the current locations without moving them. The exit check and follow-up use Korean or English according to the terminal language; other installation progress messages can remain in English.
 
-The installer reports installation and record movement separately. A deferred or declined move leaves the current location in use. A move error returns a nonzero exit even when the installer restores the previous location; follow the reported recovery condition before retrying. After committing the records and settings at the new location and completing service resumption, the installer verifies and removes the old record folder. Record movement is complete only when that folder is removed; restoring the previous location never deletes it. If cleanup fails, the installer preserves the new location and new writes, reports the remaining paths and cause, and retains the cleanup journal for a later installation to retry unchanged remaining files after the reported cause is resolved. Repeating the command while that cause remains can fail again. An added or changed old file, or a host or gateway still using the old location, prevents deletion. The same follow-up handles an old folder retained by an earlier installer after verifying that its records are preserved at the new location. Other retained installation artifacts are reported separately. A successful code installation alone does not establish that records moved. The [architecture reference](../reference/installer-architecture.md#fixed-commands-policies-and-ledger-data) describes the commit and recovery conditions.
+The installer reports installation and record movement separately. A deferred or declined move leaves the current location in use. A move error returns a nonzero exit even when the installer restores the previous location; follow the reported recovery condition before retrying. Once the migration records `committed`, ledger data at the new location is never rolled back to the old location even if service resumption is incomplete. After completing service resumption and clearing the migration barrier, the installer removes the old record folder only after verifying all seven safety conditions (retirement recorded, SQLite integrity and migrated history verified at the destination, no references from installed hosts or known projects to the old root, all unknown writers resolved, zero Gateway or Aside watchers bound to the old root, no post-snapshot modifications in the old root, and non-overlapping path identity). Core checks inputs, replies, links, origins and companion files against the saved snapshot. Project checks cover installation records, configuration and observed readers. The installer has no machine-wide project registry. Record movement is complete only when that folder is removed; restoring the previous location never deletes it. If cleanup fails, the installer preserves the new location and new writes, reports the remaining paths and cause, and retains the cleanup journal for a later installation to retry unchanged remaining files after the reported cause is resolved. Repeating the command while that cause remains can fail again. An added or changed old file, or a host, Aside watcher, or gateway still using the old location, prevents deletion. The same follow-up handles an old folder retained by an earlier installer after verifying that its records are preserved at the new location. Other retained installation artifacts are reported separately. A successful code installation alone does not establish that records moved. The [architecture reference](../reference/installer-architecture.md#fixed-commands-policies-and-ledger-data) describes the 9-step migration barrier, commit, and 7-condition cleanup rules.
 
 Before records and settings are committed at the new location, moving the old source folder does not change the configured record path: a later request can recreate the old path and split old and new records. The installer does not search moved folders or merge those histories automatically. If it cannot confirm which source folder an installed record location belongs to, it reports that relationship as unknown and does not offer an inferred move. Declining the move, including with `n`, `no` or end of input, keeps the records in place and permits another update from the same source. The installer retains the three most recent distinct successful versions under its usual retention rules. Reinstalling a retained version requires its code to read the current install record. Keeping records under a checkout can require schema `3` of that record even if later updates use that same checkout; a retained package that reads only schema `2` then cannot be reinstalled directly. You can keep using the active installer and decide whether to move the records on a later interactive update.
 
@@ -249,6 +268,7 @@ The installer sets the repository's git hook path (`core.hooksPath`, which every
 | Full uninstall | `bash install.sh --uninstall` | `.\install.cmd --uninstall` |
 | Selective uninstall | `bash install.sh --platform codex --uninstall task-router` | `.\install.cmd --platform codex --uninstall task-router` |
 | Clean false pending entries | `bash install.sh --platform claude --cleanup-pending` | `.\install.cmd --platform claude --cleanup-pending` |
+| Project-scoped adapter (Option 2) | `~/.ghost-alice/bin/ghost-alice project install aside antigravity --project /path/to/project` | `"%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd" project install aside antigravity --project C:\path\to\project` |
 
 ## Runtime And Platform Reference
 
@@ -274,11 +294,15 @@ Ghost-ALICE installs `/visibility strict|dynamic|minimal` as a Claude Code works
 
 ### Python Contract
 
-The installer requires Python 3.11 or newer for every command, `--help` and `--list` included: `install.sh` only finds or prepares Python and hands the arguments to `_shared/installer/cli.py`. If Python 3.11+ is missing, it attempts automatic preparation where possible.
+The installer requires Python 3.11 or newer, including for help and listing. `install.sh` and `install.cmd` pass arguments to `_shared/installer/cli.py`. Read-only diagnostics, including `--check-commands`, `project status`, `project doctor` and Gateway launcher or detach previews, skip automatic Python setup even with leading installer options. When Python is unavailable they print a diagnostic and exit nonzero. On Windows the bootstrap checks aliases before invoking Python. It skips Store redirectors and defers automatic setup if it encounters an unknown alias provider and finds no working candidate.
 
-The optional macOS native context gateway requires Python 3.14 or newer with `compression.zstd`. Core and its hooks require Python 3.11 or newer. Install Core first so the gateway can run the published `_shared` runtime. The registration command `bash install.sh gateway --codex-dir <dir> --ledger-root <dir> --state-dir <dir> --launch-agent <plist>` checks Python support, writes the `Ghost-ALICE Context Gateway` launcher, launch agent, `state.json` and Codex provider blocks, then records the service. It copies no module.
+Consumer Python requirements stay independent in `_shared/runtime_resolver.py`: Core, hooks, Aside, and Antigravity require Python 3.11+ with isolated `-I -B -X utf8` module loading, while the optional macOS native context gateway requires Python 3.14 or newer with a working `compression.zstd` codec. Runtime resolution prioritizes verified explicit user selection (`GHOST_ALICE_PYTHON`), then verified stable system runtimes, then the host's approved provider. It preserves stable `launch_path` links and avoids pinning ephemeral Homebrew `Cellar` or Windows `WindowsApps` versioned package paths.
 
-On macOS, installing or updating Core automatically migrates an existing direct Python job registered to that runtime to `Ghost-ALICE Context Gateway`. The migration keeps the Python path, port, scope and Codex settings and leaves a stopped gateway stopped. If `state.json` is a symbolic link, Core verifies the target and keeps the current launch command to preserve the link. To inspect the launcher separately, preview with `bash install.sh gateway launcher` and apply with `bash install.sh gateway launcher --apply`. Both macOS launchers replace themselves with Python in the same process, so Activity Monitor can still show Python.
+New hook, watcher, and login registrations across all four hosts execute verified Python directly with `-I -B -X utf8` rather than generating `/bin/sh -c` Python-search wrappers, and Claude/Codex internal hook payloads use structured `ghost-alice-hook-invocation.v2` JSON. Every standalone Python entrypoint self-registers its verified `_shared` directory under `-I` isolated mode without consulting the current working directory or `PYTHONPATH`. Existing `0.8.0`/`0.8.1`/`0.8.2` shell-wrapped and legacy direct-Python registrations remain recognized by `status`, `doctor`, `update`, `--repair`, `uninstall`, and ledger moves. If an installed interpreter moves or becomes incompatible, `--doctor` reports the binding drift without mutating the system and `--repair` rebinds it transactionally.
+
+Install Core first so the optional macOS context gateway can run the published `_shared` runtime. The registration command `bash install.sh gateway --codex-dir <dir> --ledger-root <dir> --state-dir <dir> --launch-agent <plist>` checks Python 3.14+ and `compression.zstd` support, writes the `Ghost-ALICE Context Gateway` launcher, launch agent (using the `v2` 8-argument `-I -B -X utf8` execution spec), `state.json`, and Codex provider blocks, then records the service. It copies no module.
+
+On macOS, installing or updating Core automatically upgrades a registered gateway job on that runtime from the legacy `v1` 5-argument `-B` spec (direct Python or earlier launcher) to the `v2` 8-argument `-I -B -X utf8` spec with `Ghost-ALICE Context Gateway`, keeping the verified Python path, port, scope, and Codex settings while leaving a stopped gateway stopped. If `state.json` is a symbolic link, Core verifies the target and keeps the current launch command to preserve the link. To inspect the launcher separately, preview with `bash install.sh gateway launcher` and apply with `bash install.sh gateway launcher --apply`. Both macOS launchers (`Ghost-ALICE Context Gateway` and `Ghost-ALICE Aside N`) replace themselves with Python in the same process, so Activity Monitor can still show Python.
 
 Registration and detachment preserve symlinked files and their targets. The installer checks the Codex `config.toml` provider blocks, launch agent, state and launcher before changing the service. It stops on edits or unowned files at the intended destinations. If the first registration fails and the candidate service has stopped, rollback removes the new artifacts and record entry. An uncertain stop or concurrent change preserves recovery material for review. `bash install.sh gateway detach --apply` unregisters the service and removes its launcher while keeping the state directory. If launchd runs an unregistered gateway, installation and `--repair` leave it running and print the registration command. See [Update](#update) for Core and runtime updates.
 
@@ -286,17 +310,17 @@ Registration and detachment preserve symlinked files and their targets. The inst
 - Linux / WSL: available package managers such as `apt-get`, `dnf`, `yum`, or `pacman`
 - Windows: `winget`, `choco`, then `scoop`
 
-If Python 3.11+ is still unavailable, installation stops and prints manual recovery guidance.
+If Python 3.11+ is still unavailable during an installation command, installation stops and prints manual recovery guidance.
 
 ### PowerShell Contract
 
-`.\install.cmd` runs the Windows installer with PowerShell 7 (`pwsh.exe`), and with Windows PowerShell (`powershell.exe`) when `pwsh.exe` is absent. The Windows installer needs PowerShell 7.6 or newer, the 7.6 LTS line. Under an older PowerShell, Windows PowerShell 5.1 included, it prints `PowerShell 7.6 or newer is required` with the install command `winget install --id Microsoft.PowerShell --exact` and stops with exit code 1; the installer never installs PowerShell itself. After that check, it sets UTF-8 console input and output, prepares Python 3.11+ and passes every argument in order to `_shared/installer/cli.py`, the same installer that `install.sh` runs, so Windows accepts the same long flags.
+Keep the checkout path short enough for Windows to open `install.cmd`. If a deeply nested path prevents the batch file from starting, use a shorter checkout path and check that the installer prints its result. CMD can expand `%NAME%` and change embedded double quotes before Python receives the arguments.
 
-On macOS and other POSIX hosts, installed hooks try `GHOST_ALICE_PYTHON` first, then Python from the runtime `PATH` and common installation locations, and finally the interpreter used by the installer. Each candidate must pass the Python 3.11+ check. This final fallback lets a desktop app run hooks even when its `PATH` omits the installer's Python directory. It does not change the host's global Python or `PATH`; rerun the installer if that interpreter moves and no other candidate is available.
+`.\install.cmd` runs the Windows thin bootstrap with PowerShell 7 (`pwsh.exe`), and with Windows PowerShell (`powershell.exe`) when `pwsh.exe` is absent. The Windows installer needs PowerShell 7.6 or newer, the 7.6 LTS line. Under an older PowerShell, Windows PowerShell 5.1 included, it prints `PowerShell 7.6 or newer is required` with the install command `winget install --id Microsoft.PowerShell --exact` and stops with exit code 1; the installer never installs PowerShell itself. After that check, it sets UTF-8 console input and output, pre-classifies Windows Store Python aliases, prepares Python 3.11+ (skipping automatic installation for `--doctor`, `--status`, `--help`, and `--list`), and passes every argument in order to `_shared/installer/cli.py`, the same installer that `install.sh` runs, so Windows accepts the same long flags.
 
 ### Node.js Contract
 
-Claude Code and Codex hook-enabled installs require a resolvable Node.js runtime because the `tool-checkpoint` PreToolUse gate runs `ghost-alice-hook.mjs`. The installer checks configured runtimes, the platform registration and `PATH`, including the configured Codex runtime fallback. It blocks hook installation only when the target platform requires hooks and no usable Node runtime resolves.
+Claude Code and Codex need Node.js for the `tool-checkpoint` PreToolUse gate. `_shared/runtime_resolver.py` applies the same host-specific choice to installation, diagnosis and hook execution. A valid `GHOST_ALICE_NODE` takes precedence over the registered path. An invalid explicit choice stops selection. Only Codex consults its `NODE_REPL_NODE_PATH` settings. The resolver checks executability on Windows and prefers stable paths over versioned locations. Doctor reports the registration status, fallback availability, provider and selection source.
 
 ### Platform Update Behavior
 
@@ -342,8 +366,10 @@ A full install deploys:
 - Claude Code permission allowlist
 - Claude `${CLAUDE_CONFIG_DIR:-~/.claude}/CLAUDE.md` global bootstrap
 - Codex `~/.codex/AGENTS.md` loader and managed `~/.codex/ghost-alice-governance.md` common contract
-- the install record `~/.ghost-alice/installed-payload-v2.json` or `~/.ghost-alice/installed-payload-v3.json`: one file for both hosts that names every install location, its source and the fingerprints of copied files, written in the same step as each placement
-- `~/.ghost-alice/rollbacks/<txid>/`: the files one placement replaced, the install record as it was before, and the placement's journal; the next locked installer command restores a placement that stopped halfway, and [runtime state retention](../reference/repository-structure.md#runtime-state-retention) sets how many finished folders stay
+- Antigravity global 1A plugin under `~/.gemini/config/plugins/ghost-alice/` (`plugin.json`, root `hooks.json`, `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`) alongside legacy `~/.gemini/config/` compatibility files (`~/.gemini/config/config.json` is never modified)
+- Aside per-profile managed `AGENTS.md` blocks and `skills/ghost-alice/` under `~/.aside/u/<N>/`, shared adapter runtime and manifest v2 under `~/.ghost-alice/adapters/`, and OS-approved sign-in items (`LaunchAgents`, `$XDG_CONFIG_HOME/autostart`, or Windows `FOLDERID_Startup`)
+- the install record `~/.ghost-alice/installed-payload-v2.json` or `~/.ghost-alice/installed-payload-v3.json`: one file shared across hosts that names every install location, its source and the fingerprints of copied files, written in the same step as each placement
+- `~/.ghost-alice/rollbacks/<txid>/`: the files one placement replaced (plus same-volume `.ghost-alice-install-rollback` staging for cross-volume targets), the install record as it was before, and the placement's journal; the next locked installer command restores a placement that stopped halfway through composite Gateway and Aside recovery, and [runtime state retention](../reference/repository-structure.md#runtime-state-retention) sets how many finished folders stay
 - support state for install-state, pending merges, and uninstall reports
 
 An installation that registered the optional context gateway: the install record's `service` section names the service's code root, `~/.ghost-alice/runtime/current`, and its three service files. The runtime placement (`_shared` and the companion script `session-intent-analyzer/scripts/session_intent_ledger.py`) stops the service before its files change and starts it after. The installer handles this restart during both installation and update. The install prints one `Context gateway:` line with the service's runtime root and whether the service is running. An installation an earlier installer registered gets its `service` section once from the gateway's installation receipt, at the first install, repair or uninstall.
@@ -352,15 +378,19 @@ The installer owns only the marked Ghost-ALICE block in each global rule file. I
 
 ### Common Governance and Project Instructions
 
-Ghost-ALICE common governance applies across projects and task domains. On a normal Codex route, the response model reads the common contract at the path rendered into the managed `~/.codex/AGENTS.md` loader. The installer writes that contract to the sibling `ghost-alice-governance.md`. Claude Code receives the common contract directly in the managed portion of `${CLAUDE_CONFIG_DIR:-~/.claude}/CLAUDE.md`. Project instruction files add project-specific constraints; they do not supply a second copy of the common procedures. The common contract's [Operating Model](https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#operating-model) defines the precedence of instructions that the human user enters in the conversation and the constraints stated in instruction files.
+Ghost-ALICE common governance applies across projects and task domains for all four equal hosts. On a normal Codex route, the response model reads the common contract at the path rendered into the managed `~/.codex/AGENTS.md` loader; the installer writes that contract to the sibling `ghost-alice-governance.md`. Claude Code receives the common contract directly in the managed portion of `${CLAUDE_CONFIG_DIR:-~/.claude}/CLAUDE.md`. Antigravity receives a global 1A plugin under `~/.gemini/config/plugins/ghost-alice/` (`rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`, and root `hooks.json`) pointing to `~/.ghost-alice/adapters/common-governance.md`, and Aside receives per-profile managed `AGENTS.md` blocks and `skills/ghost-alice/` pointing to the same shared contract. Project instruction files add project-specific constraints; they do not supply a second copy of the common procedures. The common contract's [Operating Model](https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#operating-model) defines the precedence of instructions that the human user enters in the conversation and the constraints stated in instruction files.
 
 ```mermaid
 flowchart LR
-    S["Platform common-contract source"] --> I["Installer replaces owned block"]
-    I --> C["Codex loader + common-contract file"]
-    I --> H["Claude global common-contract block"]
+    S["Common contract source (platforms/common-governance.md)"] --> I["Installer publishes host-owned pointers and blocks"]
+    I --> C["Codex loader + ghost-alice-governance.md"]
+    I --> H["Claude global CLAUDE.md block"]
+    I --> A["Antigravity 1A plugin (rules, skill, root hooks.json)"]
+    I --> AS["Aside profile AGENTS.md + skill + watcher"]
     C --> M["Model applies common procedures"]
     H --> M
+    A --> M
+    AS --> M
     P["Project-specific constraints"] --> M
     U["Objective and instructions the human user enters in the conversation"] --> M
 ```

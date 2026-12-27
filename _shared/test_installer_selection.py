@@ -16,6 +16,8 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import install_transaction  # noqa: E402
+from installer_assets import path_entry_kind  # noqa: E402
 from installer import cli  # noqa: E402
 from installer import report  # noqa: E402
 from installer import runner  # noqa: E402
@@ -45,7 +47,7 @@ class SelectionCase(unittest.TestCase):
         self.home.mkdir()
         self.source = make_source(self.root / "src")
         self.enterContext(use_source(self.source))
-        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=False)
+        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}, clear=False)
         self.env.start()
         for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GHOST_ALICE_GHOST_ROOT"):
             os.environ.pop(key, None)
@@ -189,11 +191,13 @@ class TargetTests(SelectionCase):
         (skills_root / "task-router").rmdir()
         (self.source / "coding-convention" / "writing-plans").mkdir(parents=True)
         (self.source / "coding-convention" / "writing-plans" / "SKILL.md").write_text("x", encoding="utf-8")
-        (skills_root / "writing-plans").symlink_to(self.source / "coding-convention" / "writing-plans")
+        installed = skills_root / "writing-plans"
+        source = self.source / "coding-convention" / "writing-plans"
+        kind = install_transaction._create_directory_link(source, installed)
         self.assertTrue(selection.has_managed_installs(skills_root, "claude"))
-        self.assertFalse(selection.has_managed_installs(skills_root, "claude",
-            excluding=(skills_root / "writing-plans",)))
-        self.assertTrue((skills_root / "writing-plans").is_symlink())
+        self.assertFalse(selection.has_managed_installs(skills_root, "claude", excluding=(installed,)))
+        self.assertEqual(path_entry_kind(installed), kind)
+        self.assertTrue(installed.samefile(source))
         self.assertFalse(selection.has_managed_installs(self.home / "nowhere", "claude"))
 
 

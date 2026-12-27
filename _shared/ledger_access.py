@@ -4,12 +4,14 @@ Marker operations load sibling helpers on demand. Importing this module requires
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
 from itertools import chain
 import json
+import os
 from pathlib import Path
 import sys
 import uuid
@@ -18,6 +20,9 @@ LEDGER_PATH = Path(__file__).resolve().parents[1] / "session-intent-analyzer" / 
 MODULE_NAME = "session_intent_ledger"
 DEGRADE_MARKER_FILE = "ledger-degraded.json"
 DEGRADE_MARKER_SCHEMA = "session-intent-degrade.v1"
+MIGRATION_BARRIER_FILE = "ledger-migration-barrier.json"
+MIGRATION_BARRIER_SCHEMA = "ghost-alice-ledger-migration-barrier.v1"
+MIGRATION_BARRIER_PHASES = frozenset({"blocking", "committed", "resuming"})
 INPUT_RECORDING_UNFINISHED = "input-recording-unfinished"
 UNRECORDED_INPUT_KEYS = ('transport_observation_id', 'input_event_id', 'input_digest', 'turn_id')
 
@@ -41,16 +46,197 @@ class RetiredLedgerRoot(ValueError):
     """This installation ended writes to the requested ledger root."""
 
 
-def require_writable_root(root, *, env=None):
-    """Check the installation's retirement fact; never redirect the requested root."""
+class MigrationBarrierActive(ValueError):
+    """Writes to the requested ledger root are blocked by an active ledger migration barrier."""
+
+
+def _valid_barrier_path(value) -> Path | None:
+    if not isinstance(value, str) or not value or "\0" in value:
+        return None
+    candidate = Path(value)
+    if not candidate.is_absolute():
+        return None
+    return candidate
+
+
+def _roots_overlap(first: Path, second: Path) -> bool:
+    first_resolved = first.expanduser().resolve()
+    second_resolved = second.expanduser().resolve()
+    return (
+        first_resolved == second_resolved
+        or first_resolved.is_relative_to(second_resolved)
+        or second_resolved.is_relative_to(first_resolved)
+    )
+
+
+def migration_barrier_path(ghost_root: Path | None = None, *, env=None) -> Path:
+    """Path to the persistent ledger migration barrier under the installation's ghost root."""
+    if ghost_root is None:
+        import install_destination
+        root = install_destination.ghost_root(env=env)
+    else:
+        root = Path(ghost_root)
+    return root / MIGRATION_BARRIER_FILE
+
+
+def _validate_migration_barrier(data: object, path: Path) -> dict:
+    if not isinstance(data, dict):
+        raise MigrationBarrierActive(f"Invalid ledger migration barrier (not an object): {path}")
+    if data.get("schema_version") != MIGRATION_BARRIER_SCHEMA:
+        raise MigrationBarrierActive(f"Invalid ledger migration barrier schema_version: {path}")
+    source_root = _valid_barrier_path(data.get("source_root"))
+    destination_root = _valid_barrier_path(data.get("destination_root"))
+    if source_root is None or destination_root is None or _roots_overlap(source_root, destination_root):
+        raise MigrationBarrierActive(f"Invalid ledger migration barrier roots: {path}")
+    generation = data.get("generation")
+    if not isinstance(generation, str) or not generation.strip():
+        raise MigrationBarrierActive(f"Invalid ledger migration barrier generation: {path}")
+    participants = data.get("participants")
+    if not isinstance(participants, list) or any(not isinstance(item, str) or not item for item in participants):
+        raise MigrationBarrierActive(f"Invalid ledger migration barrier participants: {path}")
+    phase = data.get("phase")
+    if not isinstance(phase, str) or phase not in MIGRATION_BARRIER_PHASES:
+        raise MigrationBarrierActive(f"Invalid ledger migration barrier phase: {path}")
+    return data
+
+
+def read_migration_barrier(ghost_root: Path | None = None, *, env=None, strict: bool = False) -> dict | None:
+    """Read and validate the persistent ledger migration barrier; fail closed when strict=True."""
+    path = migration_barrier_path(ghost_root, env=env)
+    if not os.path.lexists(path):
+        return None
+    try:
+        if path.is_symlink():
+            raise MigrationBarrierActive(f"Ledger migration barrier must not be a symlink: {path}")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return _validate_migration_barrier(data, path)
+    except FileNotFoundError:
+        return None
+    except MigrationBarrierActive:
+        if strict:
+            raise
+        return None
+    except (OSError, UnicodeDecodeError, ValueError, RuntimeError) as exc:
+        if strict:
+            raise MigrationBarrierActive(f"Unreadable or invalid ledger migration barrier {path}: {exc}") from exc
+        return None
+
+
+def write_migration_barrier(
+    ghost_root: Path,
+    *,
+    source_root: Path,
+    destination_root: Path,
+    generation: str,
+    participants: Sequence[str] = (),
+    phase: str = "blocking",
+) -> Path:
+    """Atomically publish or update the persistent ledger migration barrier."""
+    import atomic_write
+
+    source = Path(source_root)
+    destination = Path(destination_root)
+    if not source.is_absolute() or "\0" in str(source):
+        raise ValueError(f"Ledger migration barrier source_root must be an absolute path: {source_root}")
+    if not destination.is_absolute() or "\0" in str(destination):
+        raise ValueError(f"Ledger migration barrier destination_root must be an absolute path: {destination_root}")
+    source_resolved = source.expanduser().resolve()
+    destination_resolved = destination.expanduser().resolve()
+    if _roots_overlap(source_resolved, destination_resolved):
+        raise ValueError("Ledger migration barrier requires separate non-overlapping source and destination roots")
+    if not isinstance(generation, str) or not generation.strip():
+        raise ValueError("Ledger migration barrier requires a non-empty generation string")
+    if not isinstance(phase, str) or phase not in MIGRATION_BARRIER_PHASES:
+        raise ValueError(f"Ledger migration barrier phase must be one of {sorted(MIGRATION_BARRIER_PHASES)}")
+    if isinstance(participants, (str, bytes)):
+        raise ValueError("Ledger migration barrier participants must be a sequence of participant names")
+    participant_list = list(participants)
+    if any(not isinstance(item, str) or not item for item in participant_list):
+        raise ValueError("Ledger migration barrier participants must contain non-empty strings")
+
+    path = migration_barrier_path(ghost_root)
+    if path.is_symlink():
+        raise ValueError(f"Ledger migration barrier target must not be a symlink: {path}")
+    payload = {
+        "schema_version": MIGRATION_BARRIER_SCHEMA,
+        "source_root": str(source_resolved),
+        "destination_root": str(destination_resolved),
+        "generation": generation,
+        "participants": participant_list,
+        "phase": phase,
+        "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    atomic_write.write_bytes(
+        path, (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    )
+    return path
+
+
+def clear_migration_barrier(ghost_root: Path, *, generation: str) -> bool:
+    """Remove the migration barrier only when its generation matches; return False if absent."""
+    import install_destination
+
+    if not isinstance(generation, str) or not generation.strip():
+        raise ValueError("Clearing a ledger migration barrier requires a non-empty generation string")
+    path = migration_barrier_path(ghost_root)
+    if not os.path.lexists(path):
+        return False
+    barrier = read_migration_barrier(ghost_root, strict=True)
+    if barrier is None:
+        return False
+    if barrier["generation"] != generation:
+        raise ValueError(
+            f"Ledger migration barrier generation mismatch: expected {generation!r}, found {barrier['generation']!r}"
+        )
+    install_destination.assert_mutation_path(path)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def managed_adapter_root(ghost: Path | None, host: str) -> Path | None:
+    """Resolve a managed reader's ledger from its installation, independent of caller overrides."""
+    if ghost is None:
+        return None
     import runtime_config
+
+    ghost = ghost.resolve()
+    config = runtime_config.load_config(env={'GHOST_ALICE_GHOST_ROOT': str(ghost)}, strict=True)
+    binding = config.get('install_locations', {}).get(host, {})
+    if not isinstance(binding, dict):
+        raise ValueError('Invalid adapter registration')
+    registered = binding.get('ghost_root', str(ghost))
+    root = binding.get('ledger_root', str(ghost / 'session-intent'))
+    if (not isinstance(registered, str) or not Path(registered).is_absolute()
+            or Path(registered).resolve() != ghost or not isinstance(root, str) or not Path(root).is_absolute()):
+        raise ValueError('Conflicting registered adapter roots')
+    return Path(root).resolve()
+
+
+def require_writable_root(root, *, env=None):
+    """Check retirement and any active migration barrier; never redirect the requested root."""
+    import runtime_config
+
     config = runtime_config.load_config(env=env, strict=True)
     retired = config.get('retired_ledger_roots', [])
     if (not isinstance(retired, list) or any(not isinstance(path, str) or not Path(path).is_absolute()
                                             for path in retired)):
         raise ValueError('Installation config has invalid retired ledger roots')
-    if Path(root).expanduser().resolve() in {Path(path).resolve() for path in retired}:
+    resolved = Path(root).expanduser().resolve()
+    if resolved in {Path(path).resolve() for path in retired}:
         raise RetiredLedgerRoot(f'This installation retired ledger root {root}; use the next host session receipt')
+    barrier = read_migration_barrier(env=env, strict=True)
+    if barrier is not None:
+        blocked = (
+            Path(barrier['source_root']).expanduser().resolve(),
+            Path(barrier['destination_root']).expanduser().resolve(),
+        )
+        if any(resolved == target or resolved.is_relative_to(target) for target in blocked):
+            raise MigrationBarrierActive(
+                f"Ledger migration barrier {barrier['generation']} ({barrier['phase']}) blocks writes to {root}"
+            )
 
 
 def degrade_marker_path(root, platform, session_id):

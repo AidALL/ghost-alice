@@ -33,7 +33,15 @@ if [ "${GHOST_ALICE_INSTALL_LOCALE+x}" != x ]; then
   export GHOST_ALICE_INSTALL_LOCALE="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_script_source="${BASH_SOURCE[0]}"
+case "$OSTYPE" in
+  msys*|cygwin*) _script_source="${_script_source//\\//}" ;;
+esac
+case "$_script_source" in
+  */*) _script_parent="${_script_source%/*}"; [ -n "$_script_parent" ] || _script_parent="/" ;;
+  *) _script_parent="." ;;
+esac
+SCRIPT_DIR="$(cd "$_script_parent" && pwd)"
 
 # ── Messages for the Python runtime step only ─────────────
 if [ -t 1 ]; then
@@ -105,21 +113,23 @@ _find_python_runtime() {
     search_dirs+=("/opt/homebrew/bin" "/usr/local/bin" "/usr/bin" "/bin")
   fi
 
-  for path_dir in "${search_dirs[@]}"; do
-    [ -n "$path_dir" ] || continue
-    [ -d "$path_dir" ] || continue
-    for candidate in "$path_dir"/python3.[0-9]* "$path_dir"/python3 "$path_dir"/python; do
-      [ -e "$candidate" ] || continue
-      [ -x "$candidate" ] || continue
-      if _is_working_python "$candidate"; then
-        key="$(_python_version_key "$candidate" || true)"
-        if [ -n "$key" ] && { [ -z "$best_key" ] || [ "$key" \> "$best_key" ]; }; then
-          best_key="$key"
-          best_cmd="$candidate"
+  if [ "${#search_dirs[@]}" -gt 0 ]; then
+    for path_dir in "${search_dirs[@]}"; do
+      [ -n "$path_dir" ] || continue
+      [ -d "$path_dir" ] || continue
+      for candidate in "$path_dir"/python3.[0-9]* "$path_dir"/python3 "$path_dir"/python; do
+        [ -e "$candidate" ] || continue
+        [ -x "$candidate" ] || continue
+        if _is_working_python "$candidate"; then
+          key="$(_python_version_key "$candidate" || true)"
+          if [ -n "$key" ] && { [ -z "$best_key" ] || [ "$key" \> "$best_key" ]; }; then
+            best_key="$key"
+            best_cmd="$candidate"
+          fi
         fi
-      fi
+      done
     done
-  done
+  fi
 
   if [ -n "$best_cmd" ]; then
     printf '%s\n' "$best_cmd"
@@ -201,10 +211,62 @@ _ensure_python_runtime_for_install() {
   return 1
 }
 
+_is_readonly_command() {
+  if [ "${1:-}" = "--management-entry" ]; then
+    shift
+  fi
+  if [ "$#" -gt 0 ]; then
+    local arg
+    for arg in "$@"; do
+      case "$arg" in
+        --doctor|--status|-s|--help|-h|--list|-l|--list-addons|--check-commands|--dry-run)
+          return 0
+          ;;
+      esac
+    done
+  fi
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --platform|-p|--merged-checkout|--addon-source|--addon-id|--addon-tag|--visibility|--agent-visibility)
+        [ "$#" -ge 2 ] || return 0
+        shift 2
+        ;;
+      --verbose|-v|--auto|-a|--prompt-platform|--skip-source-health|--local-source|--adopt-source|--addon-skip|--cleanup-pending|--update-source)
+        shift
+        ;;
+      *)
+        break
+        ;;
+    esac
+  done
+  if [ "${1:-}" = "gateway" ]; then
+    case "${2:-}" in
+      launcher|detach)
+        for arg in "$@"; do
+          case "$arg" in --apply|--confirm) return 1 ;; esac
+        done
+        return 0
+        ;;
+    esac
+  elif [ "${1:-}" = "project" ]; then
+    case "${2:-}" in
+      status|doctor)
+        return 0
+        ;;
+    esac
+  fi
+  return 1
+}
+
 _python_required_notice() {
+  local mode="${1:-install}"
   echo ""
   error "Python 3.11+ is required."
-  error "The installer tried automatic setup but could not find a working Python 3.11+ runtime."
+  if [ "$mode" = "readonly" ]; then
+    error "No working Python 3.11+ runtime was found; automatic setup is skipped for read-only diagnostic commands."
+  else
+    error "The installer tried automatic setup but could not find a working Python 3.11+ runtime."
+  fi
   echo ""
   echo "  Install Python:"
   echo "    macOS:   brew install python3"
@@ -220,8 +282,15 @@ ensure_utf8_locale
 export PYTHONUTF8=1
 export PYTHONIOENCODING=utf-8
 
-if ! _ensure_python_runtime_for_install; then
-  exit 1
+if _is_readonly_command "$@"; then
+  if ! _find_python_runtime >/dev/null 2>&1; then
+    _python_required_notice readonly
+    exit 1
+  fi
+else
+  if ! _ensure_python_runtime_for_install; then
+    exit 1
+  fi
 fi
 py="$(_find_python_runtime)"
 entry="${SCRIPT_DIR}/_shared/installer/cli.py"

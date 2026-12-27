@@ -29,6 +29,8 @@ from installer import diagnostics, hosts, preservation, selection  # noqa: E402
 from installer.runner import ToolResult  # noqa: E402
 from installer.selection import ALL_SKILLS, Target  # noqa: E402
 from installer_testing import FakeRunner, hook_status, make_context, make_source, quiet, use_source  # noqa: E402
+from installer_testing import installer_observations  # noqa: E402
+from symlink_testing import fixture_symlink  # noqa: E402
 
 
 class HostCase(unittest.TestCase):
@@ -39,7 +41,8 @@ class HostCase(unittest.TestCase):
         self.home.mkdir()
         self.source = make_source(root / "src")
         self.enterContext(use_source(self.source))
-        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=False)
+        self.env = mock.patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home),
+                                   GHOST_ALICE_INSTALL_LOCALE="en")
         self.env.start()
         for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GHOST_ALICE_RUNTIME_SHARED_DIR", "GHOST_ALICE_GHOST_ROOT"):
             os.environ.pop(key, None)
@@ -224,7 +227,7 @@ class WriterObservationTests(unittest.TestCase):
             seen = hosts.observe_writers(['claude', 'codex'], platform='win32')
         self.assertEqual((seen['codex'].state, seen['codex'].pids), ('running', (10,)))
         self.assertEqual((seen['claude'].state, seen['claude'].pids), ('running', (11,)))
-        self.assertEqual(seen['codex'].manual_pids, ())
+        self.assertEqual(seen['codex'].manual_pids, (10,))  # A visible window alone cannot prove the instance.
         self.assertEqual(seen['claude'].manual_pids, (11,))
         self.assertEqual(seen['claude'].programs, ((11, 'python.exe (session_intent_ledger.py)'),))
         self.assertIn('No main window was observed', seen['claude'].detail)
@@ -421,11 +424,18 @@ class WriterTerminationTests(unittest.TestCase):
                             '$ErrorActionPreference="Stop"; Add-Type -TypeDefinition $env:FIXTURE_CODE '
                             '-OutputAssembly $env:FIXTURE_EXE -OutputType ConsoleApplication'],
                            env=dict(os.environ, FIXTURE_CODE=program, FIXTURE_EXE=str(exe)), check=True)
-            with subprocess.Popen([str(exe)], stdin=subprocess.PIPE,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                  creationflags=subprocess.CREATE_NO_WINDOW) as child:
+            try:
+                child = subprocess.Popen([str(exe)], stdin=subprocess.PIPE,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         creationflags=subprocess.CREATE_NO_WINDOW)
+            except OSError as exc:
+                if getattr(exc, 'winerror', None) == 4551:
+                    self.skipTest('Windows App Control blocked the compiled desktop fixture (4551)')
+                raise
+            with child:
                 try:
                     pid = child.pid
+                    self.enterContext(installer_observations(child_pid=pid))
                     seen = hosts.observe_writers(['codex'], include_desktops=True)['desktop']
                     app = seen.desktop_apps[pid]
                     self.assertEqual(Path(app.identity), exe)
@@ -451,6 +461,7 @@ class WriterTerminationTests(unittest.TestCase):
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                        creationflags=subprocess.CREATE_NO_WINDOW)
             try:
+                self.enterContext(installer_observations(child_pid=process.pid))
                 seen = hosts.observe_writers(['codex'])['codex']
                 self.assertIn(process.pid, seen.pids, seen.detail)
                 self.assertEqual(Path(dict(seen.programs)[process.pid]), backend)
@@ -506,7 +517,9 @@ class WriterTerminationTests(unittest.TestCase):
         results = [ToolResult(0), ToolResult(1, '', 'refused'), ToolResult(1, 'command failed', ''),
                    ToolResult(1), PermissionError('denied')]
         with mock.patch.object(hosts.runner, 'run_command', side_effect=results) as run:
-            errors = hosts.request_writer_termination([11, 12, 11, 13, 14, 15], platform='win32')
+            instances = {pid: hosts.DesktopApp(r'C:\Tools\codex.exe', pid * 100) for pid in range(11, 16)}
+            errors = hosts.request_writer_termination([11, 12, 11, 13, 14, 15], platform='win32',
+                                                     desktop_apps=instances)
         self.assertEqual({pid: errors[pid] for pid in (12, 13, 15)},
                          {12: 'refused', 13: 'command failed', 15: 'denied'})
         self.assertEqual(set(errors), {12, 13, 14, 15})
@@ -626,7 +639,7 @@ class HookRegistrationTests(HostCase):
         settings = self.home / '.claude/settings.json'
         settings.parent.mkdir(exist_ok=True)
         data = dict(custom='command-start', hooks={'UserPromptSubmit': [dict(hooks=[
-            dict(type='command', command='echo [session-intent-analyzer]')])]})
+            dict(type='command', command='python3 /runtime/_shared/hook_profile_gate.py run session-intent claude ZWNobyBvaw== # [session-intent-analyzer]')])]})
         original = json.dumps(data).encode()
         data['custom'] = 'earlier-owner-effect'
         settings.write_text(json.dumps(data))
@@ -759,7 +772,7 @@ class PreservationTests(HostCase):
         ctx = self.context("claude")
         with mock.patch("installer.addons.collect_addon_targets", return_value=[Target("noop", self.home / "addon" / "noop", "noop")]):
             collected = selection.collect_targets(ctx, ["alpha", "fam"])
-        (ctx.skills_dir / "_shared").symlink_to(self.source / "_shared")
+        (ctx.skills_dir / "_shared").mkdir()
         with self.runner.patch():
             self.assertTrue(preservation.encoding_guard(ctx, collected))
         calls = self.runner.tool_calls("encoding_guard.py")
@@ -768,6 +781,14 @@ class PreservationTests(HostCase):
         self.assertEqual(calls[2], ["--repo-root", str(ctx.skills_dir), "--exclude-root", str(ctx.skills_dir / "_shared"),
                                     "--exclude-root", str(ctx.skills_dir / "alpha"), "--exclude-root", str(ctx.skills_dir / "one"),
                                     "--exclude-root", str(ctx.skills_dir / "two"), "--exclude-root", str(ctx.skills_dir / "noop")])
+        with self.subTest(shared="link"):
+            shared = ctx.skills_dir / "_shared"
+            shared.rmdir()
+            fixture_symlink(shared, self.source / "_shared", target_is_directory=True)
+            linked = FakeRunner()
+            with linked.patch():
+                self.assertTrue(preservation.encoding_guard(ctx, collected))
+            self.assertEqual(linked.tool_calls("encoding_guard.py"), calls)
         failing = FakeRunner()
         failing.respond_to("encoding_guard.py", ToolResult(1))
         with failing.patch():
@@ -785,7 +806,6 @@ class PreservationTests(HostCase):
         collected = selection.collect_targets(ctx, ["alpha", "fam"])
         (ctx.skills_dir / "_shared").mkdir()
         (ctx.skills_dir / "alpha").mkdir()
-        (ctx.skills_dir / "one").symlink_to(self.source / "fam" / "one")
         self.runner.respond(lambda s, a: a[:1] == ["classify-clean"] and "alpha" in a, ToolResult(1))
         with self.runner.patch():
             self.assertTrue(preservation.preflight(ctx, collected))
@@ -806,6 +826,15 @@ class PreservationTests(HostCase):
             ok, out = self.captured(preservation.preflight, ctx, collected)
         self.assertFalse(ok)
         self.assertIn("[ERROR] unowned target quarantine failed; aborting install: _shared", out)
+
+    def test_preflight_without_snapshot_leaves_linked_targets_alone(self):
+        ctx = self.context("codex")
+        collected = selection.collect_targets(ctx, ["fam"])
+        fixture_symlink(ctx.skills_dir / "one", self.source / "fam" / "one", target_is_directory=True)
+        with self.runner.patch():
+            self.assertTrue(preservation.preflight(ctx, collected))
+        self.assertEqual(self.runner.tool_calls("installer_assets_cli.py"), [])
+        self.assertEqual(self.runner.tool_calls("quarantine_legacy_cli.py"), [])
 
     def test_preflight_with_snapshot_runs_the_diff_collector(self):
         # install.sh:339-362
@@ -858,11 +887,12 @@ class InspectTests(HostCase):
     def test_print_target_status(self):
         # uninstall.sh:142-155
         link = self.home / "linked"
-        link.symlink_to(self.source / "alpha")
         copy = self.home / "copied"
         copy.mkdir()
-        _, out = self.captured(diagnostics.print_target_status, "alpha", link)
-        self.assertEqual(out, f"  ● alpha  →  {self.source / 'alpha'}\n")
+        with self.subTest(target="link"):
+            fixture_symlink(link, self.source / "alpha", target_is_directory=True)
+            _, out = self.captured(diagnostics.print_target_status, "alpha", link)
+            self.assertEqual(out, f"  ● alpha  →  {os.readlink(link)}\n")
         _, out = self.captured(diagnostics.print_target_status, "beta", copy, "    ")
         self.assertEqual(out, "    ■ beta  (copied)\n")
         _, out = self.captured(diagnostics.print_target_status, "gamma", self.home / "none")
@@ -1091,42 +1121,44 @@ class InstallRecordReportTests(HostCase):
             target = {'root-link': install_transaction.rollbacks_root(self.ghost),
                       'entry-link': journal.folder, 'journal-link': journal_path}.get(case)
             outside = self.home / ('outside-' + case)
-            if target is not None:
-                target.rename(outside)
-                target.symlink_to(outside, target_is_directory=outside.is_dir())
-            else:
-                data = json.loads(original_journal)
-                if case == 'cleanup-shape':
-                    data['source_cleanup'] = []
-                elif case == 'cleanup-path':
-                    data['source_cleanup']['path'] = 'relative-records'
-                elif case == 'unsupported-schema':
-                    data['schema_version'] = 99
-                elif case == 'wrong-txid':
-                    data['txid'] = 'another-publish'
-                elif case == 'target-element':
-                    data['targets'] = ['not-a-target']
-                else:
-                    data['record_files'] = ['../installed-payload.json']
-                journal_path.write_text(json.dumps(data))
-            try:
-                before = content_digest.state(self.home, include_generated=True)
-                for name, rc, output in self.run_both(ctx):
-                    with self.subTest(case=case, command=name):
-                        self.assertIn('Could not inspect record cleanup journal', output)
-                        self.assertIn(str(target or journal_path), output)
-                        self.assertNotIn('Old record folder deletion is pending', output)
-                        if case == 'unsupported-schema':
-                            self.assertIn('unsupported schema version 99', output)
-                            self.assertNotIn('cannot be read', output)
-                        self.assertEqual(rc, 1 if name == 'run_doctor' else 0)
-                        self.assertEqual(content_digest.state(self.home, include_generated=True), before)
-            finally:
+            with self.subTest(case=case):
                 if target is not None:
-                    target.unlink()
-                    outside.rename(target)
-                else:
-                    journal_path.write_bytes(original_journal)
+                    target.rename(outside)
+                try:
+                    if target is not None:
+                        fixture_symlink(target, outside, target_is_directory=outside.is_dir())
+                    else:
+                        data = json.loads(original_journal)
+                        if case == 'cleanup-shape':
+                            data['source_cleanup'] = []
+                        elif case == 'cleanup-path':
+                            data['source_cleanup']['path'] = 'relative-records'
+                        elif case == 'unsupported-schema':
+                            data['schema_version'] = 99
+                        elif case == 'wrong-txid':
+                            data['txid'] = 'another-publish'
+                        elif case == 'target-element':
+                            data['targets'] = ['not-a-target']
+                        else:
+                            data['record_files'] = ['../installed-payload.json']
+                        journal_path.write_text(json.dumps(data))
+                    before = content_digest.state(self.home, include_generated=True)
+                    for name, rc, output in self.run_both(ctx):
+                        with self.subTest(command=name):
+                            self.assertIn('Could not inspect record cleanup journal', output)
+                            self.assertIn(str(target or journal_path), output)
+                            self.assertNotIn('Old record folder deletion is pending', output)
+                            if case == 'unsupported-schema':
+                                self.assertIn('unsupported schema version 99', output)
+                                self.assertNotIn('cannot be read', output)
+                            self.assertEqual(rc, 1 if name == 'run_doctor' else 0)
+                            self.assertEqual(content_digest.state(self.home, include_generated=True), before)
+                finally:
+                    if target is not None:
+                        target.unlink(missing_ok=True)
+                        outside.rename(target)
+                    else:
+                        journal_path.write_bytes(original_journal)
 
     def test_doctor_reports_known_location_despite_other_host_error_without_changing_its_result(self):
         import runtime_config
@@ -1148,9 +1180,9 @@ class InstallRecordReportTests(HostCase):
     def test_the_summary_and_every_difference_of_this_hosts_targets(self):
         ctx = self.context("claude")
         linked = ctx.skills_dir / "alpha"
-        linked.symlink_to(self.source / "alpha")
+        fixture_symlink(linked, self.source / "alpha", target_is_directory=True)
         moved = ctx.skills_dir / "one"
-        moved.symlink_to(self.home / "elsewhere")
+        fixture_symlink(moved, self.home / "elsewhere", target_is_directory=True)
         runtime = self.ghost / "runtime" / "current" / "_shared"
         runtime.mkdir(parents=True)
         (runtime / "a.py").write_text("a", encoding="utf-8")
@@ -1161,7 +1193,7 @@ class InstallRecordReportTests(HostCase):
         (runtime / "c.py").write_text("new", encoding="utf-8")
         codex_copy = self.home / ".agents" / "skills" / "alpha"
         self.write_record({
-            str(linked): self.entry("link", ["claude"], link_target=str(self.source / "alpha")),
+            str(linked): self.entry("link", ["claude"], link_target=os.readlink(linked)),
             str(moved): self.entry("link", ["claude"], link_target=str(self.source / "fam" / "one")),
             str(runtime): self.entry("copy", ["claude", "codex"], kind="runtime", files=files),
             str(ctx.skills_dir / "two"): self.entry("copy", ["claude"], baseline="unknown"),
@@ -1184,8 +1216,8 @@ class InstallRecordReportTests(HostCase):
     def test_matching_targets_are_reported_as_matching(self):
         ctx = self.context("claude")
         linked = ctx.skills_dir / "alpha"
-        linked.symlink_to(self.source / "alpha")
-        self.write_record({str(linked): self.entry("link", ["claude"], link_target=str(self.source / "alpha"))})
+        fixture_symlink(linked, self.source / "alpha", target_is_directory=True)
+        self.write_record({str(linked): self.entry("link", ["claude"], link_target=os.readlink(linked))})
         for name, rc, out in self.run_both(ctx):
             with self.subTest(command=name):
                 self.assertIn("[INFO] Install record (", out)
@@ -1213,10 +1245,17 @@ class InstallRecordReportTests(HostCase):
 
     def test_targets_without_a_baseline_are_counted_and_never_reported_as_matching(self):
         ctx = self.context("claude")
-        linked = ctx.skills_dir / "alpha"
-        linked.symlink_to(self.source / "alpha")
+        target = ctx.skills_dir / "alpha"
+        shutil.copytree(self.source / "alpha", target)
+        self.check_unknown_baselines(ctx, target, "copy", files=content_digest.tree(target))
+        with self.subTest(target="link"):
+            shutil.rmtree(target)
+            fixture_symlink(target, self.source / "alpha", target_is_directory=True)
+            self.check_unknown_baselines(ctx, target, "link", link_target=os.readlink(target))
+
+    def check_unknown_baselines(self, ctx, target, mode, **baseline):
         self.write_record({
-            str(linked): self.entry("link", ["claude"], link_target=str(self.source / "alpha")),
+            str(target): self.entry(mode, ["claude"], **baseline),
             str(ctx.skills_dir / "two"): self.entry("copy", ["claude"], baseline="unknown"),
             str(ctx.skills_dir / "one"): self.entry("copy", ["claude"], baseline="unknown"),
         })
@@ -1228,7 +1267,7 @@ class InstallRecordReportTests(HostCase):
                 self.assertNotIn("Installed targets match the install record", out)
         self.write_record({str(ctx.skills_dir / name): self.entry("copy", ["claude"], baseline="unknown")
                            for name in ("one", "two")} | {
-            str(linked): self.entry("link", ["claude"], baseline="unknown")})
+            str(target): self.entry(mode, ["claude"], baseline="unknown")})
         for name, rc, out in self.run_both(ctx):
             with self.subTest(command=name, compared="none"):
                 self.assertIn("[INFO] Not compared, no baseline in the install record: 3 targets", out)

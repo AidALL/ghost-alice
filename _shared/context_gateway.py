@@ -24,6 +24,10 @@ import urllib.request
 import uuid
 import zlib
 
+_SHARED_DIR = str(Path(__file__).resolve().parent)
+if _SHARED_DIR not in sys.path:
+    sys.path.insert(0, _SHARED_DIR)
+
 import state_retention
 from hook_definitions import SUPPORTED_PLATFORMS
 

@@ -1,6 +1,8 @@
 """Exercise artifact detection through the real Bash helper and a disposable runner."""
 
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -10,6 +12,24 @@ SCRIPT = (
     Path(__file__).resolve().parents[2]
     / "coding-convention/systematic-debugging/references/find-polluter.sh"
 )
+
+
+def native_bash():
+    bash = shutil.which("bash")
+    if os.name != "nt":
+        return bash
+    # Git for Windows can put git.exe on PATH while leaving bash.exe off it.
+    git = shutil.which("git")
+    if git:
+        git_bash = Path(git).parent.parent / "bin/bash.exe"
+        if git_bash.is_file():
+            return str(git_bash)
+    if bash and not Path(bash).as_posix().lower().endswith(("/system32/bash.exe", "/windowsapps/bash.exe")):
+        return bash
+    return None
+
+
+BASH = native_bash()
 
 
 def run_polluter(tmp_path, candidates, pattern, expected_test="", npm_exit=0):
@@ -30,6 +50,7 @@ def run_polluter(tmp_path, candidates, pattern, expected_test="", npm_exit=0):
         'fi\n'
         'exit "$NPM_EXIT"\n',
         encoding="utf-8",
+        newline="\n",
     )
     npm.chmod(0o755)
     home = tmp_path / "home"
@@ -38,27 +59,36 @@ def run_polluter(tmp_path, candidates, pattern, expected_test="", npm_exit=0):
     temporary.mkdir()
     artifact = project / "artifact"
     calls = tmp_path / "calls"
+    # Git Bash can expand wildcard arguments before the shell sees them. Pass the pattern as data
+    # and supply it to the real helper inside this Bash process.
     result = subprocess.run(
-        ["/bin/bash", str(SCRIPT), "artifact", pattern],
+        [BASH, "-c", 'export PATH="$PWD/../bin:/usr/bin:/bin"; source "$0" artifact "$POLLUTER_PATTERN"',
+         SCRIPT.as_posix()],
         cwd=project,
         env={
-            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            **{k: v for k, v in os.environ.items() if k.upper() in {"SYSTEMROOT", "WINDIR", "COMSPEC"}},
             "HOME": str(home),
+            "USERPROFILE": str(home),
             "TMPDIR": str(temporary),
+            "TEMP": str(temporary),
+            "TMP": str(temporary),
             "LC_ALL": "C",
+            "POLLUTER_PATTERN": pattern,
             "EXPECTED_TEST": expected_test,
-            "POLLUTION_TARGET": str(artifact),
-            "CALLS": str(calls),
+            "POLLUTION_TARGET": "artifact",
+            "CALLS": "../calls",
             "NPM_EXIT": str(npm_exit),
         },
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=10,
     )
     arguments = calls.read_bytes().split(b"\0")[:-1] if calls.exists() else []
     return result, artifact, arguments
 
 
+@unittest.skipUnless(BASH, "A native Bash is required for find-polluter.sh")
 class FindPolluterTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -75,14 +105,17 @@ class FindPolluterTests(unittest.TestCase):
 
     def test_single_candidate_keeps_exact_path_and_detects_artifact(self):
         for pattern in ("src/**/*.test.ts", "./src/**/*.test.ts"):
-            for filename in ("one.test.ts", "space name.test.ts", "line\nbreak.test.ts"):
+            for filename in ("one.test.ts", "space name.test.ts", "literal [name] $x.test.ts", "line\nbreak.test.ts"):
                 with self.subTest(pattern=pattern, filename=filename), tempfile.TemporaryDirectory(dir=self.root) as directory:
+                    if os.name == "nt" and "\n" in filename:
+                        self.skipTest("Win32 filenames cannot contain a newline")
                     candidate = f"src/nested/{filename}"
                     result, artifact, arguments = run_polluter(
                         Path(directory), [candidate], pattern, expected_test=f"./{candidate}", npm_exit=7
                     )
 
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(f"Test pattern: {pattern}\n", result.stdout)
                     self.assertIn("Found 1 test files", result.stdout)
                     self.assertIn("FOUND POLLUTER!", result.stdout)
                     self.assertEqual(artifact.read_text(encoding="utf-8"), f"created by ./{candidate}\n")

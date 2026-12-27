@@ -117,6 +117,18 @@ class AtomicWriteTests(unittest.TestCase):
             atomic_write.write_bytes(outside, b"escape", env={"GHOST_ALICE_OWNED_ROOT": str(owned)})
         self.assertFalse(outside.parent.exists())
 
+    def test_adapter_write_refuses_a_link_introduced_after_inspection(self):
+        target = self.root / "external"
+        target.write_bytes(b"preserve")
+        path = self.root / "entry"
+        with mock.patch.object(Path, "is_symlink", return_value=True), \
+                mock.patch.object(atomic_write, "link_target", return_value=target) as resolve:
+            with self.assertRaisesRegex(ValueError, "linked destination"):
+                atomic_write.write_bytes(path, b"changed", follow_symlinks=False)
+            resolve.assert_not_called()
+        self.assertEqual(target.read_bytes(), b"preserve")
+        self.assertFalse(path.exists())
+
     def test_atomic_write_replaces_resolved_symlink_destination(self):
         path = self.root / "config.json"
         path.write_bytes(b"symlink entry sentinel")

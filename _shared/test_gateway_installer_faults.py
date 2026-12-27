@@ -94,6 +94,11 @@ import os, pathlib, sys
 sys.path.insert(0, sys.argv.pop(1))
 import context_gateway_install as gateway
 gateway.sys.platform = 'darwin'
+if not hasattr(os, 'getuid'):
+    os.getuid = lambda: 1000
+if os.name != 'posix' and '--dry-run' in sys.argv:
+    # A preview queries launchctl but never runs the generated /bin/sh launcher.
+    gateway._service_state = lambda domain: 'absent'
 mode = os.environ.get('FAULT_CASE', '')
 real_write, real_ready, real_record = gateway._write, gateway._ready, gateway._record
 if mode in ('config-write-error', 'recovery-write-error'):
@@ -144,7 +149,7 @@ class GatewayInstallerSubprocessTests(unittest.TestCase):
         shim = self.root / 'bin/launchctl'
         shim.write_text('#!' + sys.executable + '\n' + NATIVE)
         shim.chmod(0o700)
-        self.environment = dict(os.environ, HOME=str(self.home), PATH=str(shim.parent),
+        self.environment = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), PATH=str(shim.parent),
             FAKE_NATIVE_ROOT=str(self.root), FAULT_CASE='', PYTHONDONTWRITEBYTECODE='1')
         self.arguments = ['--codex-dir', str(self.codex), '--ledger-root', str(self.ledger),
             '--state-dir', str(self.state), '--launch-agent', str(self.agent)]
@@ -184,6 +189,7 @@ class GatewayInstallerSubprocessTests(unittest.TestCase):
             error_code=body.get('error_code'), phase=body.get('phase'))), flush=True)
         return result, body
 
+    @unittest.skipUnless(os.name == 'posix', 'private launchctl shim starts a /bin/sh gateway launcher')
     def seed(self):
         result, body = self.run_cli()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -535,6 +541,7 @@ class GatewayInstallerSubprocessTests(unittest.TestCase):
         self.assertTrue(json.loads((self.root / 'native.json').read_text())['active'])
         self.assertTrue(list((self.state / 'backups').glob('*-artifacts/manifest.json')))
 
+    @unittest.skipUnless(os.name == 'posix', 'private launchctl shim starts a /bin/sh gateway launcher')
     def test_failed_recovery_and_independent_first_install_content_are_preserved(self):
         result, body = self.run_cli(fault='unowned-state-content')
         self.assertEqual((result.returncode, body['error_code']), (5, 'GATEWAY_RECOVERY_UNCONFIRMED'))

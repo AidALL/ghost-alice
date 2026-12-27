@@ -21,6 +21,7 @@ import atomic_write  # noqa: E402
 import install_transaction  # noqa: E402
 from installer import cli, git_hooks, locations, report, runner, source  # noqa: E402
 from installer_testing import make_context, use_source  # noqa: E402
+from symlink_testing import fixture_symlink  # noqa: E402
 from test_install_transaction_publish import PublishCase  # noqa: E402
 from test_installer_source import SourceCase, git, init_repo  # noqa: E402
 
@@ -516,7 +517,7 @@ class RefusedRegistrationTests(GitHooksCase):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 path.parent.mkdir(exist_ok=True)
                 target.mkdir() if name == "git-hooks" else target.write_text("[]")
-                path.symlink_to(target, target_is_directory=target.is_dir())
+                fixture_symlink(path, target, target_is_directory=target.is_dir())
                 self.refused()
                 self.assertTrue(path.is_symlink())
                 self.assertEqual(list(target.iterdir()) if target.is_dir() else target.read_text(),

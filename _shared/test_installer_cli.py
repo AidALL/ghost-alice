@@ -35,9 +35,12 @@ HELP = """Usage:
   bash install.sh                              # Install to detected AI tools
   bash install.sh --platform claude            # Install only to Claude Code
   bash install.sh --platform codex             # Install to Codex
+  bash install.sh --platform antigravity       # Install to Antigravity
+  bash install.sh --platform aside             # Install to Aside
+  bash install.sh project install antigravity --project PATH # Install explicit project adapter
 
 Common commands:
-  --platform, -p PLAT    Choose claude | codex
+  --platform, -p PLAT    Choose claude | codex | antigravity | aside
   --prompt-platform      Ask which AI tool to install
   --status, -s           Show install status
   --visibility strict|dynamic|minimal
@@ -46,6 +49,8 @@ Common commands:
                           Alias for --visibility
   --doctor               Run install diagnostics
   update [--remote URL]  Update installed Core skills from the remote main branch
+  project ACTION HOST... --project PATH
+                          Manage explicit project adapters (install|status|doctor|update|repair|uninstall)
   --repair               Re-provision missing managed targets (never overwrites an occupied slot that is not a clean managed target)
   --verbose, -v          Show per-target install details
 
@@ -97,7 +102,8 @@ class CliCase(unittest.TestCase):
         self.home.mkdir()
         self.source = make_source(root / "src")
         self.enterContext(use_source(self.source))
-        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home), "GHOST_ALICE_INSTALL_LOCALE": "en"}, clear=False)
+        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home),
+                                               "GHOST_ALICE_INSTALL_LOCALE": "en"}, clear=False)
         self.env.start()
         self.addCleanup(self.env.stop)
         for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GHOST_ALICE_INSTALL_REPORT_CHILD", "GHOST_ALICE_INSTALL_LOG_FILE",
@@ -234,8 +240,8 @@ class OptionTests(CliCase):
 
     def test_value_errors(self):
         for argv, message in (
-            (["--platform"], "--platform requires a value (claude|codex)"),
-            (["--platform", "windows"], "Unknown platform: windows (must be claude or codex)"),
+            (["--platform"], "--platform requires a value (claude|codex|antigravity|aside)"),
+            (["--platform", "windows"], "Unknown platform: windows (must be claude, codex, antigravity, or aside)"),
             (["--addon-source"], "--addon-source requires a value"),
             (["--addon-tag"], "--addon-tag requires a value"),
             (["--post-merge", "--merged-checkout"], "--merged-checkout requires a value"),
@@ -324,6 +330,7 @@ class OptionTests(CliCase):
             "--status, -s": (None, True, None, False, False),
             "--doctor": (None, True, None, False, False),
             "update [--remote URL]": (None, False, None, False, False),
+            "project ACTION HOST... --project PATH": (None, False, None, False, False),
             "--repair": ("repair", True, None, True, False),
             "--uninstall, -u": ("uninstall", True, None, False, False),
             "SKILL_NAMES": ("install", True, None, True, True),
@@ -355,9 +362,10 @@ class OptionTests(CliCase):
         with mock.patch.dict(os.environ, {"GHOST_ALICE_INSTALL_COMMAND": ".\\install.cmd"}):
             _, out = self.captured(cli.print_help)
         lines = HELP.splitlines(keepends=True)
-        for index in range(1, 4):
+        for index in range(1, 1 + len(cli.HELP_USAGE)):
             usage, comment = lines[index].split("#", 1)
-            lines[index] = f"  {usage.strip().replace('bash install.sh', '.' + chr(92) + 'install.cmd'):<45}#{comment}"
+            replaced = usage.strip().replace('bash install.sh', '.' + chr(92) + 'install.cmd')
+            lines[index] = f"  {replaced:<44} #{comment}"
         self.assertEqual(out, "".join(lines))
 
     def test_help_text(self):
@@ -513,8 +521,9 @@ class CandidateHandoffTests(CliCase):
             active = {11: hosts.DesktopApp('com.google.antigravity', 101),
                       12: hosts.DesktopApp('at.studio.AsideBrowser', 102)}
             calls = []
-            def observe(platforms, *, include_desktops):
+            def observe(platforms, *, include_desktops, desktop_hosts=None):
                 self.assertTrue(include_desktops)
+                self.assertEqual(desktop_hosts, platforms)
                 return {'desktop': hosts.WriterObservation('running' if active else 'absent',
                         pids=tuple(active), desktop_apps=active.copy(), programs=((11, 'Antigravity'), (12, 'Aside')))}
             def stop(pids, *, desktop_apps, force_desktops, **kwargs):
@@ -665,7 +674,7 @@ class CandidateHandoffTests(CliCase):
                 mock.patch.object(hosts.runner, 'run_command', side_effect=run), \
                 mock.patch('builtins.input', side_effect=['y', 'y', 'n']), \
                 mock.patch.object(cli.time, 'monotonic', side_effect=[0, 6, 7, 13]):
-            result, output = self.captured(cli.confirm_host_shutdown, ['codex', 'claude'], interactive=True)
+            result, output = self.captured(cli.confirm_host_shutdown, ['codex', 'claude', 'aside'], interactive=True)
         self.assertFalse(result)
         self.assertEqual(calls, [(10, False), (11, False), (13, False), (10, True), (13, True)], output)
 
@@ -2183,7 +2192,7 @@ class DispatchTests(DispatchCase):
         self.assertNotIn("uninstall", self.names())
         rc, out = self.dispatch([], present=())
         self.assertEqual(rc, 0)
-        self.assertIn("[WARN] No AI platform home directories detected. At least one of ~/.claude, ~/.codex is required.", out)
+        self.assertIn("[WARN] No AI platform home directories detected. At least one of ~/.claude, ~/.codex, ~/.gemini/antigravity, ~/.aside is required.", out)
         rc, out = self.dispatch(["--uninstall"], present=())
         self.assertEqual(rc, 0)
         self.assertIn("[WARN] No install targets detected. Need a platform home or ~/.ghost-alice/install-state/<platform>.json.", out)
@@ -2527,13 +2536,22 @@ class InstallOrderTests(CliCase):
         import install_lock
         import install_transaction
         import runtime_config
+        from installer_testing import installer_observations
 
+        self.enterContext(installer_observations())
         ghost = (self.home / '.ghost-alice').resolve()
         old, current = (self.home / 'old-records').resolve(), ghost / 'session-intent'
         old.mkdir()
         current.mkdir(parents=True)
+        import sqlite3
         (old / 'original.txt').write_text('verified history')
-        (current / 'ghost-state.sqlite3').write_bytes(b'current records')
+        (current / 'original.txt').write_bytes((old / 'original.txt').read_bytes())
+        db_path = current / 'ghost-state.sqlite3'
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute('CREATE TABLE marker (v TEXT)')
+            conn.execute("INSERT INTO marker VALUES ('current records')")
+            conn.commit()
+        db_before = db_path.read_bytes()
         config = runtime_config.config_path()
         config.write_text(json.dumps({'retired_ledger_roots': [str(old)]}))
         with install_lock.command_lock(ghost / 'install.lock', owner='installer:cleanup-fixture'):
@@ -2546,7 +2564,7 @@ class InstallOrderTests(CliCase):
         self.assertEqual(rc, 0, output)
         self.assertFalse(old.exists())
         self.assertFalse(journal.folder.exists())
-        self.assertEqual((current / 'ghost-state.sqlite3').read_bytes(), b'current records')
+        self.assertEqual(db_path.read_bytes(), db_before)
 
     def test_install_reports_the_cause_and_backup_for_an_unreadable_inventory(self):
         state = self.home / '.ghost-alice' / 'install-state' / 'claude.json'

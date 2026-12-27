@@ -3,7 +3,8 @@
 `write_bytes` writes a temporary file beside the file it replaces, flushes it to disk and renames it over that file;
 `write_json` writes a value with a two-space indent, unescaped text and a final newline. Both check the path with
 `install_destination.assert_mutation_path` before anything is created, create the parent folder, keep the mode of the
-file they replace unless given an explicit mode and, when the path is a symlink, replace the file the link resolves to and leave the link in place.
+file they replace unless given an explicit mode and, by default, preserve symlinks and replace their targets.
+Adapter writes use `follow_symlinks=False` to refuse a link at the destination.
 The path check follows the active install destination when one is set; otherwise it reads `GHOST_ALICE_OWNED_ROOT`
 from the caller's `env` when given and from the process environment otherwise. A new file keeps the owner-only mode of
 its temporary file. `sync_folder=True` also flushes the folder entry after the rename, so the new name survives a
@@ -32,7 +33,7 @@ def link_target(path: Path | str) -> Path:
         raise OSError(f"Cannot resolve atomic write symlink {path}: {error}") from error
 
 
-def destination(path: Path | str, *, env: Mapping[str, str] | None = None) -> Path:
+def destination(path: Path | str, *, env: Mapping[str, str] | None = None, follow_symlinks: bool = True) -> Path:
     """The file a write to `path` replaces, after checking it and creating the parent folder of `path`.
 
     An existing symlink remains in place: its fully resolved target is replaced in the target directory. A broken
@@ -44,6 +45,8 @@ def destination(path: Path | str, *, env: Mapping[str, str] | None = None) -> Pa
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.is_symlink():
         return path
+    if not follow_symlinks:
+        raise ValueError(f"Refusing to replace a linked destination: {path}")
     target = link_target(path)
     install_destination.assert_mutation_path(target, env=env)
     if not target.parent.is_dir():
@@ -55,8 +58,8 @@ def destination(path: Path | str, *, env: Mapping[str, str] | None = None) -> Pa
 
 
 def write_bytes(path: Path | str, data: bytes, *, sync_folder: bool = False, mode: int | None = None,
-                env: Mapping[str, str] | None = None) -> None:
-    target = destination(path, env=env)
+                env: Mapping[str, str] | None = None, follow_symlinks: bool = True) -> None:
+    target = destination(path, env=env, follow_symlinks=follow_symlinks)
     try:
         existing_mode = stat.S_IMODE(target.stat().st_mode)
     except FileNotFoundError:

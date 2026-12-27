@@ -1208,7 +1208,18 @@ def _verify_moved_database(source: Path, current: Path) -> None:
             fail(table)
 
 
-def verify_moved_source(source: Path, current: Path) -> dict:
+def moved_history_digest(snapshot: Path) -> str:
+    """Bind the installer's private snapshot to all logical databases, links and companion files."""
+    if not _ledger_directory(snapshot):
+        raise ValueError(f'Missing or linked ledger snapshot: {snapshot}')
+    try:
+        return json_digest(_snapshot_files(snapshot))
+    except sqlite3.Error as exc:
+        raise ValueError(f'Ledger snapshot cannot be read: {exc}') from exc
+
+
+def verify_moved_source(source: Path, current: Path, *, expected_digest: str | None = None,
+                        link_origin: Path | None = None) -> dict:
     """Verify retained source data and return its physical baseline for installer cleanup.
 
     This check neither retires nor deletes a root. Unknown tables and original companion files retain
@@ -1223,6 +1234,8 @@ def verify_moved_source(source: Path, current: Path) -> dict:
         raise ValueError('Moved ledger verification needs separate source and current roots')
     try:
         original, retained = (_snapshot_files(root) for root in (source, current))
+        if expected_digest is not None and json_digest(original) != expected_digest:
+            raise ValueError('Ledger snapshot no longer matches the migration journal')
         for relative, value in original.items():
             if value[0] == 'sqlite':
                 paths = (source / relative, current / relative)
@@ -1231,7 +1244,7 @@ def verify_moved_source(source: Path, current: Path) -> dict:
                 _verify_moved_database(*paths)
             elif value[0] in _LINK_KINDS:
                 if (retained.get(relative, (None,))[0] != value[0]
-                        or not _moved_link_matches(source, current, relative, value[1], retained[relative][1])):
+                        or not _moved_link_matches(link_origin or source, current, relative, value[1], retained[relative][1])):
                     raise ValueError(f'Moved ledger does not retain source companion: {relative}')
             elif retained.get(relative) != value:
                 parts = Path(relative).parts
@@ -1785,6 +1798,11 @@ def _write_turn_events(connection, state, observation, *, has_input, intent_delt
             event["input_char_count"] = observation["input_char_count"]
             if "observed_at_microseconds" in observation:
                 event["observed_at_microseconds"] = observation["observed_at_microseconds"]
+            if recording_path == "profile-watch" and "watch_scope" in observation:
+                scope = observation["watch_scope"]
+                if not isinstance(scope, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", scope):
+                    raise ValueError("Invalid profile watch scope")
+                event["watch_scope"] = scope
             if link_key is not None:
                 event["link_key"] = link_key
         if delta:
@@ -3009,10 +3027,27 @@ def _archive_host_reply(db, root, owner, event, origin, text, observation_id=Non
                              registration_sequence=sequence, intent_at_delivery=intent, origin=origin)
 
 
-def _link_host_reply(db, root, owner, *, link_key, prompt, turn_id, response_id, text, observation_id=None):
+def host_reply_recorded(*, transaction, platform, session_id, input_event_id):
+    """Check for a committed host reply while holding the same writer lock as the adapter."""
+    validate_identity(platform, session_id)
+    return transaction.execute("""SELECT 1 FROM core_reply_origins WHERE platform=? AND session_id=?
+            AND json_extract(origin_json,'$.observed_input_id')=? LIMIT 1""",
+            (platform, session_id, input_event_id)).fetchone() is not None
+
+
+def _link_host_reply(db, root, owner, *, link_key, prompt, turn_id, response_id, text, observation_id=None,
+                     source_profile=None, trigger=None, input_event_id=None):
     """Return (address, inserted). A second final cannot replace an observed pair."""
     if not all(isinstance(s, str) and s.strip() for s in (link_key, prompt, turn_id, response_id, text)):
         return None, False
+    staged = owner['platform'] == 'aside'
+    if staged:
+        if (not all(isinstance(s, str) and s.strip() for s in (source_profile, trigger, input_event_id))
+                or link_key != 'host-profile:' + json.dumps([source_profile, turn_id, trigger])):
+            raise ValueError('Incomplete or conflicting staged native input')
+        rows = _keyed_inputs(db, **owner).get(link_key, ())
+        if len(rows) != 1 or rows[0][0] != input_event_id or rows[0][2] != text_digest(prompt):
+            raise ValueError('Staged native input changed')
     previous = db.execute("""SELECT o.reply_key, o.origin_json, t.body_digest FROM core_reply_origins o
         JOIN core_reply_texts t USING(platform,session_id,reply_key)
         WHERE o.platform=? AND o.session_id=? AND o.reply_event_id=?""",
@@ -3024,17 +3059,18 @@ def _link_host_reply(db, root, owner, *, link_key, prompt, turn_id, response_id,
                 and prior.get('prompt_digest') == text_digest(prompt) and digest == text_digest(text)):
             return address, False
         return None, False
-    rows = _keyed_inputs(db, **owner).get(link_key, ())
+    if not staged:
+        rows = _keyed_inputs(db, **owner).get(link_key, ())
     if len(rows) != 1 or rows[0][2] != text_digest(prompt):
         return None, False
     event = rows[0][0]
-    if db.execute("""SELECT 1 FROM core_reply_origins WHERE platform=? AND session_id=?
-            AND json_extract(origin_json,'$.observed_input_id')=? LIMIT 1""",
-            (owner['platform'], owner['session_id'], event)).fetchone():
+    if host_reply_recorded(transaction=db, input_event_id=event, **owner):
         return None, False
     origin = dict(kind='direct', status='host-turn', trigger='native-transcript', turn_id=turn_id, requests=[],
                   link_key=link_key, reply_event_id=response_id, observed_input_id=event,
                   prompt_digest=text_digest(prompt))
+    if staged:
+        origin.update(source_profile=source_profile, trigger=trigger, receipt_only=True)
     return _archive_host_reply(db, root, owner, event, origin, text, observation_id), True
 
 
@@ -3056,20 +3092,42 @@ def record_host_reply(*, root, platform, session_id, transaction, **pair):
         return inserted
 
 
-def record_host_input(*, root, platform, session_id, source_profile, turn_id, trigger, prompt, transaction):
+def _require_host_profile(db, owner, source_profile):
+    """Accept a legacy missing profile only when its exact staged input proves the profile."""
+    keys = None
+    for raw, in db.execute("""SELECT origin_json FROM core_reply_origins
+            WHERE platform=? AND session_id=? AND json_extract(origin_json,'$.status')='host-turn'""",
+            (owner['platform'], owner['session_id'])):
+        prior = json.loads(raw)
+        if prior.get('source_profile') == source_profile:
+            continue
+        if (owner['platform'] == 'aside' and prior.get('source_profile') is None
+                and prior.get('trigger') == 'native-transcript'):
+            link = prior.get('link_key')
+            expected = 'host-profile:' + json.dumps([source_profile, prior.get('turn_id'), 'new-tab'])
+            if link == expected:
+                if keys is None:
+                    keys = _keyed_inputs(db, **owner)
+                rows = keys.get(link, ())
+                if (len(rows) == 1 and rows[0][0] == prior.get('observed_input_id')
+                        and rows[0][2] == prior.get('prompt_digest')):
+                    continue
+        raise ValueError('Conflicting or unknown native task profile')
+
+
+def record_host_input(*, root, platform, session_id, source_profile, turn_id, trigger, prompt, transaction,
+                      profile_watch=False, watch_scope=None, explicit_receipt=False):
     """Stage an open native task without re-activating an older input on polling."""
     validate_identity(platform, session_id)
     if not all(isinstance(s, str) and s.strip() for s in (source_profile, turn_id, trigger, prompt)):
         raise ValueError('Incomplete native input')
     owner = dict(platform=platform, session_id=session_id)
     with _transaction(root, transaction) as db:
-        prior = db.execute("""SELECT json_extract(origin_json,'$.source_profile') FROM core_reply_origins
-            WHERE platform=? AND session_id=? AND json_extract(origin_json,'$.status')='host-turn'
-            LIMIT 1""", (platform, session_id)).fetchone()
-        if prior is not None and prior[0] != source_profile:
-            raise ValueError('Conflicting or unknown native task profile')
+        _require_host_profile(db, owner, source_profile)
         prefix = 'host-profile:'
         key = prefix + json.dumps([source_profile, turn_id, trigger])
+        task = platform == 'aside' and trigger == 'tasks-page'
+        receipt = task and explicit_receipt is True
         keys = _keyed_inputs(db, **owner)
         for previous in keys:
             if previous.startswith(prefix):
@@ -3083,30 +3141,37 @@ def record_host_input(*, root, platform, session_id, source_profile, turn_id, tr
             if len(rows) != 1 or rows[0][2] != text_digest(prompt):
                 raise ValueError('Conflicting native input')
             event = rows[0][0]
+            if receipt and not db.execute("""SELECT 1 FROM intent_events WHERE platform=? AND session_id=?
+                    AND json_extract(event_json,'$.input_event_id')=?
+                    AND json_extract(event_json,'$.recording_path')='aside-receipt' LIMIT 1""",
+                    (platform, session_id, event)).fetchone():
+                # Grant only this already staged input, preserving its ID and the current input.
+                _write_state_and_event(db, _stored_state(db, **owner), dict(
+                    **owner, event='receipt-issued', recording_path='aside-receipt',
+                    ts=utc_now(), input_event_id=event))
         else:
             if turn_id in keys:
                 raise ValueError('Native turn already archived with a legacy key')
             observation = build_input_observation(**owner, raw_input=prompt)
-            record_turn(root=root, **owner, transaction=db, raw_input=prompt, recording_path='host-turn',
-                        observation=observation, link_key=key)
+            watched = task and profile_watch is True and not receipt
+            if watched and watch_scope is not None:
+                observation['watch_scope'] = watch_scope
+            path = 'aside-receipt' if receipt else 'profile-watch' if watched else 'host-turn'
+            record_turn(root=root, **owner, transaction=db, raw_input=prompt,
+                        recording_path=path, observation=observation, link_key=key)
             event = observation['input_event_id']
         return dict(**owner, ledger_root=str(root), input_event_id=event, turn_id=turn_id)
 
 
 def record_host_turn(*, root, platform, session_id, source_profile, turn_id, trigger, prompt, response_id, text,
-                     transaction):
+                     transaction, profile_watch=False, watch_scope=None):
     """Store one completed host pair without inventing an intent or a model-declared answer target."""
     validate_identity(platform, session_id)
     if not all(isinstance(s, str) and s.strip() for s in (source_profile, turn_id, trigger, prompt, response_id, text)):
         raise ValueError('Incomplete native turn')
     owner = dict(platform=platform, session_id=session_id)
     with _transaction(root, transaction) as db:
-        # Keep native task IDs addressable, but never merge separate profiles into one archive.
-        prior = db.execute("""SELECT json_extract(origin_json,'$.source_profile') FROM core_reply_origins
-            WHERE platform=? AND session_id=? AND json_extract(origin_json,'$.status')='host-turn'
-            LIMIT 1""", (platform, session_id)).fetchone()
-        if prior is not None and prior[0] != source_profile:
-            raise ValueError('Conflicting or unknown native task profile')
+        _require_host_profile(db, owner, source_profile)
         saved = db.execute("""SELECT reply_event_id,origin_json,reply_key FROM core_reply_origins
             WHERE platform=? AND session_id=? AND (reply_event_id=? OR json_extract(origin_json,'$.turn_id')=?)""",
             (platform, session_id, response_id, turn_id)).fetchall()
@@ -3119,7 +3184,8 @@ def record_host_turn(*, root, platform, session_id, source_profile, turn_id, tri
                 return False
             raise ValueError('Conflicting native turn or response ID')
         receipt = record_host_input(root=root, **owner, source_profile=source_profile, turn_id=turn_id,
-                                    trigger=trigger, prompt=prompt, transaction=db)
+                                    trigger=trigger, prompt=prompt, transaction=db, profile_watch=profile_watch,
+                                    watch_scope=watch_scope)
         event = receipt['input_event_id']
         origin = dict(kind='direct', status='host-turn', trigger=trigger, turn_id=turn_id, requests=[],
                       source_profile=source_profile,
