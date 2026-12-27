@@ -164,33 +164,37 @@ Supported project subcommands are `install`, `status`, `doctor`, `update`, `repa
 
 ## Check Status
 
-Run the check below before changing settings. It inspects all installed apps. To check one app, add `--platform` and the app name from [Install One Platform](#install-one-platform). The check leaves settings unchanged and skips automatic Python installation.
+After installation, run the command for your system from any folder. It checks installed apps without changing their settings or installing Python.
+
+Windows · PowerShell
+
+```text
+& "$HOME/.ghost-alice/bin/ghost-alice.cmd" --doctor
+```
+
+macOS · Linux
 
 ```bash
-bash install.sh --doctor
-bash install.sh --status
+~/.ghost-alice/bin/ghost-alice --doctor
 ```
 
-```cmd
-.\install.cmd --doctor
-.\install.cmd --status
-```
+Claude Code and Codex report `overall: ok` when the installation checks pass. For Antigravity and Aside, read each field in the app’s summary. Use the following guide to interpret the results.
 
-The healthy target is `overall: ok`.
-
-| Result | Question it answers |
+| Field | What to look for |
 | --- | --- |
 | `installed` | Are the managed files present? |
-| `configured` | Is the integration registered? |
-| `runtime_started` | Did the required process start? |
-| `host_adopted` | Is there evidence that the app loaded the integration? |
-| `recording_verified` | Did the ledger receive a verified record? |
+| `configured` | Is the integration configured? |
+| `runtime_started` | Could the installer confirm that the required process started? |
+| `host_adopted` | Core 0.9.0 reports `unknown`. The check cannot tell whether the app loaded the integration. |
+| `recording_verified` | Core 0.9.0 reports `unknown`. The check does not inspect the contents of a conversation. |
 
-Check each result separately. If the app has no recent activity, open it and try a new task before checking again. An installed file alone cannot establish that recording works.
+To confirm a specific input or reply, compare the session and turn with the [stored reply trace](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#reply-traces). A missing link means the available evidence did not establish an association. Check the [input diagnostics](./troubleshooting.md#input-records-and-diagnostics) if you cannot find an expected entry.
+
+For a brief listing, replace `--doctor` with `--status`. To focus on one app, use the name from [Install One Platform](#install-one-platform) after `--platform`.
 
 The report includes missing runtime paths and available alternatives (`registered_missing`, `fallback_available`, `selected_provider`, `selection_source`). For Aside it checks the managed profile schema. For Antigravity it checks the plugin and hooks, reads `config.json` without changing it and distinguishes file presence, structure, registration, user enablement, loading and hook execution. A missing validator or an invalid plugin or hooks object fails the structure check.
 
-The check returns exit code 1 if `overall` is `error`, an unfinished addon removal left a `.removing` marker or the hook check could not finish. The `hook-rejections` line lists the count and most recent refusal for each affected session in the past 14 days, including the time, hook and reason. The list does not change `overall`.
+For Claude Code and Codex, the check returns exit code 1 if `overall` is `error`, an unfinished addon removal left a `.removing` marker or the hook check could not finish. The `hook-rejections` line lists the count and most recent refusal for each affected session in the past 14 days, including the time, hook and reason. The list does not change `overall`.
 
 Doctor reports the failures described in [input records and diagnostics](./troubleshooting.md#input-records-and-diagnostics). These lists do not change `overall` or the exit code. Doctor and status also report old record paths whose cleanup remains pending in existing move journals. These diagnostics do not move records, retry deletion or decide that the current files may be deleted.
 

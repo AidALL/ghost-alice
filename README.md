@@ -48,7 +48,7 @@ When the installer lists apps, type `y` and press Enter to request a normal exit
 | Antigravity | The plugin matches a prompt to the user step in the transcript the app names. A repeated call for that step reuses the input ID. |
 | Aside | A read-only profile reader follows eligible new Tasks conversations and excludes private and temporary tasks. |
 
-Use the [status guide](./docs/getting-started/installation.md#check-status) to check installation and recording separately. See [project adapters](./docs/reference/project-adapters.md) for optional Antigravity and Aside setup in a single folder.
+Use the [status guide](./docs/getting-started/installation.md#check-status) to check your installation. Confirm recording separately in the session’s local records. See [project adapters](./docs/reference/project-adapters.md) for optional Antigravity and Aside setup in a single folder.
 
 ## How Ghost-ALICE handles a request
 

@@ -164,33 +164,37 @@ bash install.sh --prompt-platform
 
 ## 상태 확인
 
-설정을 바꾸기 전에 아래 명령으로 설치한 앱을 진단하세요. 앱 하나만 확인하려면 [플랫폼 하나만 설치](#플랫폼-하나만-설치)에 나온 앱 이름을 `--platform` 뒤에 붙이세요. 진단은 설정을 변경하거나 Python을 자동으로 설치하지 않습니다.
+설치가 끝나면 어느 폴더에서든 운영체제에 맞는 명령 하나를 실행하세요. 앱 설정을 바꾸거나 Python을 설치하지 않고 설치 상태를 진단합니다.
+
+Windows · PowerShell
+
+```text
+& "$HOME/.ghost-alice/bin/ghost-alice.cmd" --doctor
+```
+
+macOS · Linux
 
 ```bash
-bash install.sh --doctor
-bash install.sh --status
+~/.ghost-alice/bin/ghost-alice --doctor
 ```
 
-```cmd
-.\install.cmd --doctor
-.\install.cmd --status
-```
+Claude Code와 Codex는 설치 검사에 문제가 없으면 `overall: ok`를 표시합니다. Antigravity와 Aside는 앱별 요약에 나온 항목을 각각 확인하세요.
 
-정상 목표는 `overall: ok`입니다.
-
-| 결과 | 확인할 내용 |
+| 항목 | 확인할 내용 |
 | --- | --- |
 | `installed` | 관리 대상 파일이 있나요? |
 | `configured` | 연동 설정이 등록됐나요? |
-| `runtime_started` | 필요한 프로세스가 시작됐나요? |
-| `host_adopted` | 앱이 연동을 불러온 근거가 있나요? |
-| `recording_verified` | 원장에 실제 기록이 남았나요? |
+| `runtime_started` | 필요한 프로세스가 시작된 것을 확인할 수 있나요? |
+| `host_adopted` | Core 0.9.0에서는 `unknown`으로 표시됩니다. 이 검사로는 앱이 연동을 불러왔는지 알 수 없습니다. |
+| `recording_verified` | Core 0.9.0에서는 `unknown`으로 표시됩니다. 이 검사는 대화 내용을 조회하지 않습니다. |
 
-각 결과를 따로 확인하세요. 최근 사용 기록이 없다면 앱을 열고 새 작업을 한 번 진행한 뒤 다시 진단하세요. 파일이 설치된 것만으로 실제 기록 여부를 알 수는 없습니다.
+특정 요청이나 답변이 저장됐는지 확인하려면 [저장한 답변과 요청 조회 방법](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#reply-traces)에 따라 세션과 턴을 대조하세요. 입력과 답변의 연결이 비어 있으면 둘의 관계를 확인할 근거가 부족했다는 뜻입니다. 예상한 기록이 보이지 않으면 [입력 기록과 진단](./troubleshooting.md#입력-기록과-진단)을 참고하세요.
+
+간단한 목록만 보려면 `--doctor`를 `--status`로 바꾸세요. 특정 앱만 확인하려면 [플랫폼 하나만 설치](#플랫폼-하나만-설치)에 나온 앱 이름을 `--platform` 뒤에 붙이세요.
 
 보고서에는 사라진 런타임 경로와 대체 경로 정보(`registered_missing`, `fallback_available`, `selected_provider`, `selection_source`)가 표시됩니다. Aside는 관리 프로필의 데이터 구조를 검사합니다. Antigravity는 설정 파일 `config.json`을 읽기 전용으로 열고 플러그인 파일 유무, 구조, 등록, 사용자 활성화, 로드, 훅 실행을 구분합니다. 검증기가 없거나 플러그인 또는 훅 객체가 유효하지 않으면 구조 검사에 실패합니다.
 
-`overall`이 `error`이거나, 애드온 제거 중 `.removing` 표시가 남았거나, 훅 검사를 마치지 못하면 종료 코드 1을 반환합니다. `hook-rejections`에는 최근 14일 동안 훅 실행을 거부한 횟수와 마지막 거부 시각, 훅, 이유가 세션별로 표시됩니다. 이 목록은 `overall`을 변경하지 않습니다.
+Claude Code와 Codex는 `overall`이 `error`이거나, 애드온 제거 중 `.removing` 표시가 남았거나, 훅 검사를 마치지 못하면 종료 코드 1을 반환합니다. `hook-rejections`에는 최근 14일 동안 훅 실행을 거부한 횟수와 마지막 거부 시각, 훅, 이유가 세션별로 표시됩니다. 이 목록은 `overall`을 변경하지 않습니다.
 
 Doctor는 [입력 기록과 진단](./troubleshooting.md#입력-기록과-진단)에 설명된 오류 목록을 표시합니다. 이 목록은 `overall`과 종료 코드를 변경하지 않습니다. Doctor와 status는 기존 이동 저널에서 정리가 남은 옛 기록 경로도 안내합니다. 이 진단은 기록을 옮기거나 삭제를 재시도하지 않으며 현재 파일의 삭제 가능 여부를 다시 판정하지 않습니다.
 

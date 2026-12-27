@@ -48,7 +48,7 @@ if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/gho
 | Antigravity | 플러그인이 앱에서 지정한 대화 기록의 사용자 단계와 요청을 대조합니다. 같은 단계에서 다시 호출되면 기존 입력 ID를 사용합니다. |
 | Aside | 프로필별 기록기가 Tasks의 새 대화를 읽기 전용으로 확인합니다. 비공개 작업과 임시 작업은 제외합니다. |
 
-[상태 확인 안내](./docs/ko/getting-started/installation.md#상태-확인)에서 설치 여부와 실제 기록 여부를 각각 확인하세요. 한 폴더에서만 Antigravity나 Aside를 연동하려면 [프로젝트 어댑터 안내](./docs/ko/reference/project-adapters.md)를 참고하세요.
+[상태 확인 안내](./docs/ko/getting-started/installation.md#상태-확인)에서 설치 여부를 확인하세요. 실제 기록 여부는 해당 세션의 로컬 기록에서 따로 확인해야 합니다. 한 폴더에서만 Antigravity나 Aside를 연동하려면 [프로젝트 어댑터 안내](./docs/ko/reference/project-adapters.md)를 참고하세요.
 
 ## 요청을 처리하는 과정
 
