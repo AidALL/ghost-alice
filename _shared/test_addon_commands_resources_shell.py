@@ -13,7 +13,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -23,7 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 RICH = REPO_ROOT / "_shared" / "tests" / "fixtures" / "rich-addon"
 if str(REPO_ROOT / "_shared") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "_shared"))
-from installer_testing import checkout_copy, installer_env  # noqa: E402
+from installer_testing import checkout_copy, installer_env, temporary_installer_home  # noqa: E402
 
 
 def _python_311() -> bool:
@@ -45,7 +44,7 @@ class CommandResourceLifecycleTest(unittest.TestCase):
             self.skipTest("working bash required")
         if not _python_311():
             self.skipTest("python 3.11+ required")
-        with tempfile.TemporaryDirectory() as home:
+        with temporary_installer_home() as home:
             env = installer_env(home)
             env.pop("GHOST_ALICE_CORE_ROOT", None)
             env["GHOST_ALICE_INSTALL_PROGRESS"] = "off"
@@ -85,10 +84,11 @@ class CommandResourceLifecycleTest(unittest.TestCase):
             doctor = run("--platform", "claude", "--doctor")
             self.assertEqual(doctor.returncode, 0, msg=doctor.stderr + doctor.stdout)
             # tamper a resource -> doctor must flag content_hash mismatch
+            original = resource.read_bytes()
             resource.write_text("TAMPERED\n", encoding="utf-8")
             doctor2 = run("--platform", "claude", "--doctor")
             self.assertNotEqual(doctor2.returncode, 0, msg="doctor missed resource tamper")
-            resource.write_text("rich addon resource fixture payload\n", encoding="utf-8")  # restore
+            resource.write_bytes(original)  # Preserve the installed line endings for the hash check.
 
             uninstall = run("--platform", "claude", "--uninstall", "--addon", "rich")
             self.assertEqual(uninstall.returncode, 0, msg=uninstall.stderr + uninstall.stdout)
@@ -108,7 +108,7 @@ class CommandResourceLifecycleTest(unittest.TestCase):
             self.skipTest("working bash required")
         if not _python_311():
             self.skipTest("python 3.11+ required")
-        with tempfile.TemporaryDirectory() as home:
+        with temporary_installer_home() as home:
             env = installer_env(home)
             env["GHOST_ALICE_INSTALL_PROGRESS"] = "off"
 
@@ -138,7 +138,7 @@ class CommandResourceLifecycleTest(unittest.TestCase):
             self.skipTest("working bash required")
         if not _python_311():
             self.skipTest("python 3.11+ required")
-        with tempfile.TemporaryDirectory() as home:
+        with temporary_installer_home() as home:
             env = installer_env(home)
             env["GHOST_ALICE_INSTALL_PROGRESS"] = "off"
 

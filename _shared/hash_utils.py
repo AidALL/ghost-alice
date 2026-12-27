@@ -1,7 +1,7 @@
 """Shared content-hash helper for install-state targets and addon sidecars.
 
 Both writers use the same ``content_hash`` calculation. Dependencies: Python
-standard library.
+standard library and source_reference.
 """
 
 from __future__ import annotations
@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+
+from source_reference import io_path
 
 # The Ghost-ALICE ownership marker (installer_assets.GHOST_ALICE_MARKER_FILENAME) carries a per-install installed_at timestamp, so it changes on every reinstall. It is our own bookkeeping, not addon content, and must be excluded from the content hash; otherwise a copy-mode target's recorded hash drifts from its live hash across reinstalls and falsely trips the same-addon drift gate.
 _MANAGED_MARKER_FILENAME = ".ghost-alice-install.json"
@@ -39,6 +41,9 @@ def hash_target(path, install_mode: str, *, recorded_hash: str | None = None) ->
         except OSError:
             link_target = as_posix(path)
         return hashlib.sha256(f"link:{link_target}".encode("utf-8")).hexdigest()
+    # A short skill root may contain files past MAX_PATH. Include them in
+    # both the recorded baseline and the comparison before removal.
+    target = io_path(target, walk=True)
     if install_mode == "missing" or not target.exists():
         return "missing"
     if target.is_file():

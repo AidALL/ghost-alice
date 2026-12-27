@@ -14,10 +14,11 @@ import install_hooks
 import hook_profile_gate
 import pytest
 from installer_testing import destination_fixture
+from symlink_testing import fixture_symlink
 
 
-def test_explicit_ledger_is_independent_of_source_and_runtime():
-    root = Path('/owned/authoritative-ledger')
+def test_explicit_ledger_is_independent_of_source_and_runtime(tmp_path):
+    root = tmp_path / 'owned' / 'authoritative-ledger'
     with patch.dict(os.environ, {'GHOST_ALICE_SESSION_INTENT_ROOT':str(root)}):
         assert install_hooks._session_intent_root() == root
 
@@ -163,13 +164,21 @@ def test_powershell_destination_option_rejects_before_effects_when_available(tmp
     script=Path(install_hooks.__file__).resolve().parents[1]/'install.ps1'
     home=tmp_path/'home';home.mkdir()
     env={**os.environ,'HOME':str(home),'USERPROFILE':str(home)}
-    result=subprocess.run([pwsh,'-NoLogo','-NoProfile','-NonInteractive','-File',str(script),*args],
+    shell = [pwsh, '-NoLogo', '-NoProfile', '-NonInteractive']
+    if os.name == 'nt':
+        from installer_testing import powershell_startup_paths
+        startup_paths = powershell_startup_paths(shell, home, env)
+    result=subprocess.run([*shell,'-File',str(script),*args],
         cwd=tmp_path,env=env,text=True,capture_output=True)
     assert result.returncode==2,result.stdout+result.stderr
     assert 'isolated destinations require the Python hook installer' in result.stderr,result.stdout+result.stderr
     # pwsh keeps its own data, cache and config under HOME; nothing else may appear there or in the cwd.
     from installer_testing import installer_home_effects
-    assert installer_home_effects(home)==[] and list(tmp_path.iterdir())==[home]
+    if os.name == 'nt':
+        assert set(home.rglob('*')) == startup_paths
+    else:
+        assert installer_home_effects(home) == []
+    assert list(tmp_path.iterdir()) == [home]
 
 
 @pytest.mark.parametrize('mode',('normal','isolated'))
@@ -206,7 +215,8 @@ def test_isolated_validation_precedes_all_mutation(tmp_path):
     with pytest.raises(ValueError,match='escape'):
         install_hooks.install_hook('codex',destination=value)
     assert not root.exists() and not outside.exists()
-    root.mkdir();(root/'ghost').symlink_to(outside,target_is_directory=True)
+    root.mkdir()
+    fixture_symlink(root/'ghost', outside, target_is_directory=True)
     with pytest.raises(ValueError,match='escape'):
         install_hooks.install_hook('codex',destination=destination_fixture(root))
     assert not outside.exists()
@@ -362,9 +372,12 @@ def test_ledger_retarget_prepares_existing_hooks_without_changing_other_settings
                     assert binding == asdict(replace(install_destination.InstallDestination.parse(value),
                                                     ledger_root=str(root / 'new ledger')))
                     if parsed['hook_id'] in {'session-intent', 'session-start', 'session-receipt'}:
-                        command = parsed['command'].replace('\\', '/')
-                        assert (root / 'old ledger').as_posix() not in command
-                        assert (root / 'new ledger').as_posix() in command
+                        payload = hook_definitions.parse_structured_hook_payload(parsed['command'])
+                        assert payload is not None
+                        args = payload['arguments']
+                        assert args.count('--root') == 1
+                        assert args[args.index('--root') + 1] == str(root / 'new ledger')
+                        assert str(root / 'old ledger') not in args
                     if '[addon:fixture]' in handler['command']:
                         assert parsed['command'] == 'printf addon-original'
                         assert handler['timeout'] == 9
@@ -389,7 +402,7 @@ def test_ledger_retarget_holds_a_custom_environment_wrapper_without_writing(tmp_
 
 def test_normal_generated_chain_keeps_authority_across_source_and_runtime_relocation(tmp_path):
     import shutil,subprocess
-    import install_destination
+    import hook_definitions, install_destination
     root=tmp_path/'owned';root.mkdir();(root/'.codex').mkdir();(root/'project').mkdir()
     value=destination_fixture(root);value.update(mode='normal',platform_dir=str(root/'.codex'),skills_dir=str(root/'.agents/skills'))
     value['ledger_root']=str(root/'existing-authority')
@@ -413,13 +426,15 @@ def test_normal_generated_chain_keeps_authority_across_source_and_runtime_reloca
     for groups in hooks.values():
         for group in groups:
             for hook in group['hooks']:
-                args=shlex.split(hook['command'],comments=True)
-                binding=install_destination.decode_binding(args[args.index('--binding-b64')+1])
+                parsed = hook_definitions.parse_hook_runner_command(hook['command'])
+                assert parsed is not None
+                binding = install_destination.decode_binding(parsed['binding'])
                 assert binding['destination']['ledger_root']==value['ledger_root']
                 assert binding['destination']['core_source_root']==str(source)
                 assert binding['destination']['runtime_shared_dir']==str(relocated_runtime)
     command=next(h['command'] for row in hooks['UserPromptSubmit'] for h in row['hooks'] if '[hook-runner:session-intent]' in h['command'])
-    result=subprocess.run(['/bin/sh','-c',command],env=env,cwd=root/'project',
+    invocation = command if os.name == 'nt' else ['/bin/sh', '-c', command]
+    result=subprocess.run(invocation,env=env,cwd=root/'project',
         input=json.dumps(dict(hook_event_name='UserPromptSubmit',session_id='relocation-source-fixture',
             cwd=str(root/'project'),prompt='Synthetic relocation intake, no native host evidence.')),
         text=True,capture_output=True)
@@ -442,7 +457,8 @@ def test_runtime_write_rechecks_symlink_target_containment(tmp_path):
     root=tmp_path/'owned';root.mkdir();outside=tmp_path/'outside.json';outside.write_text('preserve')
     value=destination_fixture(root)
     with install_destination.use(value):
-        (root/'ghost').mkdir();(root/'ghost/config.json').symlink_to(outside)
+        (root/'ghost').mkdir()
+        fixture_symlink(root/'ghost/config.json', outside)
         with pytest.raises(ValueError,match='escape'):
             runtime_config.save_config({'agent_visibility':{'profile':'minimal'}})
     assert outside.read_text()=='preserve'

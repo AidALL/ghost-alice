@@ -79,10 +79,12 @@ def exclusive(path: Path | str, *, wait: float | None = None, must_lock: bool = 
         locked = False
         try:
             if fcntl is None:
-                if os.fstat(descriptor).st_size == 0:
-                    os.write(descriptor, b'\0')
+                # Windows permits locking a range past EOF. Only the owner may
+                # initialize that range, including during simultaneous creation.
                 _windows_lock(descriptor, path, deadline)
                 locked = True
+                if os.fstat(descriptor).st_size == 0 and os.write(descriptor, b'\0') != 1:
+                    raise OSError(errno.EIO, 'cannot initialize the lock byte')
             else:
                 locked = _flock(descriptor, path, deadline, must_lock)
             if not locked:

@@ -80,13 +80,17 @@ class SecretFileTests(unittest.TestCase):
                 ('secrets_unset DEMO_TOKEN', 'DEMO_OTHER=keep\n'),
                 ('secrets_unset DEMO_OTHER', ''),
             ]:
-                result = subprocess.run([shutil.which('bash'), '-c', 'source "$1"; ' + operation,
+                # Windows stat does not expose POSIX modes. Observe the real chmod requested by the writer.
+                script = 'source "$1"; chmod() { command chmod "$@" && printf "mode=%s\\n" "$1"; }; ' + operation
+                result = subprocess.run([shutil.which('bash'), '-c', script,
                     'test', str(SOURCE / 'load.sh')],
                     env=dict(os.environ, GHOST_ALICE_SECRETS_FILE=str(path), TMPDIR=directory),
                     text=True, capture_output=True, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(path.read_text(), expected)
-                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                self.assertTrue(result.stdout.endswith('mode=600\n'), result.stdout)
+                if os.name != 'nt':
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
     @unittest.skipUnless(shutil.which("bash"), "Bash is required for the shell credential reader")
     def test_shell_and_python_select_last_assignment_in_lf_and_crlf_files(self):

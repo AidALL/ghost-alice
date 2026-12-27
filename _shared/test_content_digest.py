@@ -10,6 +10,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import content_digest  # noqa: E402
+from symlink_testing import fixture_symlink  # noqa: E402
 
 
 def _sha(data: bytes) -> str:
@@ -40,11 +41,13 @@ class FileAndLinkTests(DigestCase):
     def test_link_target_is_the_link_text_and_never_a_digest(self):
         target = self.root / "elsewhere"
         link = self.root / "link"
-        link.symlink_to(target)
-        self.assertEqual(content_digest.link_target(link), str(target))
+        fixture_symlink(link, target)
+        # Windows can store an absolute link with an extended path prefix.
+        self.assertEqual(content_digest.link_target(link), os.readlink(link))
         relative = self.root / "relative-link"
-        relative.symlink_to("dangling/child")
-        self.assertEqual(content_digest.link_target(relative), "dangling/child")
+        destination = Path("dangling") / "child"
+        fixture_symlink(relative, destination)
+        self.assertEqual(content_digest.link_target(relative), str(destination))
 
 
 class TreeTests(DigestCase):
@@ -69,8 +72,8 @@ class TreeTests(DigestCase):
     def test_tree_never_follows_links(self):
         outside = self.write("outside/secret.md", b"outside").parent
         skill = self.write("skill/SKILL.md", b"skill").parent
-        (skill / "linked-dir").symlink_to(outside, target_is_directory=True)
-        (skill / "linked-file.md").symlink_to(outside / "secret.md")
+        fixture_symlink(skill / "linked-dir", outside, target_is_directory=True)
+        fixture_symlink(skill / "linked-file.md", outside / "secret.md")
         self.assertEqual(content_digest.tree(skill), {"SKILL.md": _sha(b"skill")})
 
     def test_a_single_file_is_its_own_one_entry(self):
@@ -91,21 +94,21 @@ class StateTests(DigestCase):
         self.write("skill/refs/a.md", b"a")
         (skill / "empty").mkdir()
         outside = self.write("outside/x.md", b"x").parent
-        (skill / "linked").symlink_to(outside, target_is_directory=True)
-        (skill / "file-link.md").symlink_to(outside / "x.md")
+        fixture_symlink(skill / "linked", outside, target_is_directory=True)
+        fixture_symlink(skill / "file-link.md", outside / "x.md")
         self.write("skill/__pycache__/x.cpython-314.pyc", b"cache")
         self.write("skill/.DS_Store", b"finder")
         self.assertEqual(content_digest.state(skill), {"folder": {
-            "SKILL.md": _sha(b"skill"), "empty": "folder", "file-link.md": f"link:{outside / 'x.md'}",
-            "linked": f"link:{outside}", "refs": "folder", "refs/a.md": _sha(b"a")}})
+            "SKILL.md": _sha(b"skill"), "empty": "folder", "file-link.md": f"link:{os.readlink(skill / 'file-link.md')}",
+            "linked": f"link:{os.readlink(skill / 'linked')}", "refs": "folder", "refs/a.md": _sha(b"a")}})
 
     def test_the_state_of_a_link_a_file_and_nothing(self):
         path = self.write("a.md", b"a")
         link = self.root / "link"
-        link.symlink_to(self.root / "elsewhere")
         self.assertEqual(content_digest.state(path), {"file": _sha(b"a")})
-        self.assertEqual(content_digest.state(link), {"link": str(self.root / "elsewhere")})
         self.assertIsNone(content_digest.state(self.root / "absent"))
+        fixture_symlink(link, self.root / "elsewhere")
+        self.assertEqual(content_digest.state(link), {"link": os.readlink(link)})
 
 
 class CompareTests(DigestCase):
@@ -140,7 +143,7 @@ class CompareTests(DigestCase):
     def test_a_copy_replaced_by_a_link_has_none_of_the_recorded_files(self):
         self.write("source/SKILL.md", b"skill")
         entry = self.copy_entry(content_digest.tree(self.root / "source"))
-        (self.root / "skill").symlink_to(self.root / "source", target_is_directory=True)
+        fixture_symlink(self.root / "skill", self.root / "source", target_is_directory=True)
         self.assertEqual(content_digest.compare(entry, self.root / "skill")["missing"], ["SKILL.md"])
 
     def test_a_copied_file_compares_like_a_folder_of_one_file(self):
@@ -162,12 +165,12 @@ class CompareTests(DigestCase):
         source = self.root / "source"
         source.mkdir()
         link = self.root / "skill"
-        link.symlink_to(source, target_is_directory=True)
-        entry = {"mode": "link", "link_target": str(source), "baseline": "recorded"}
+        fixture_symlink(link, source, target_is_directory=True)
+        entry = {"mode": "link", "link_target": os.readlink(link), "baseline": "recorded"}
         self.assertEqual(content_digest.compare(entry, link),
                          {"missing": [], "changed": [], "extra": [], "link_target_differs": False})
         link.unlink()
-        link.symlink_to(self.root / "other", target_is_directory=True)
+        fixture_symlink(link, self.root / "other", target_is_directory=True)
         self.assertTrue(content_digest.compare(entry, link)["link_target_differs"])
         link.unlink()
         link.mkdir()

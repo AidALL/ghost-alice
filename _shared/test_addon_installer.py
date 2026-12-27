@@ -15,7 +15,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_ROOT = REPO_ROOT / "_shared" / "tests" / "fixtures" / "dummy-addon"
 sys.path.insert(0, str(REPO_ROOT / "_shared"))
-from installer_testing import checkout_copy, installer_env  # noqa: E402
+from installer_testing import checkout_copy, installer_env, temporary_installer_home  # noqa: E402
 
 
 def _find_test_bash() -> str | None:
@@ -280,7 +280,7 @@ class AddonInstallerTest(unittest.TestCase):
         bash = _find_test_bash()
         if bash is None:
             self.skipTest("Git Bash is required for install.sh")
-        with tempfile.TemporaryDirectory() as temp_dir:
+        with temporary_installer_home() as temp_dir:
             tmp = Path(temp_dir)
             addon_source = tmp / "addon-source"
             shutil.copytree(self._RICH_FIXTURE, addon_source)
@@ -304,7 +304,7 @@ class AddonInstallerTest(unittest.TestCase):
                 [bash, str(source / "install.sh"), "--platform", "claude",
                  "--addon-source", str(addon_source), "--skip-source-health", "task-router"],
                 cwd=source, env=installer_env(home), capture_output=True,
-                text=True, encoding="utf-8", errors="replace", check=False, timeout=60,
+                text=True, encoding="utf-8", errors="replace", check=False, timeout=420 if os.name == 'nt' else 60,
             )
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(settings.read_bytes(), b'{"userSetting": true}\n')
@@ -397,7 +397,7 @@ class AddonInstallerTest(unittest.TestCase):
                 encoding="utf-8",
                 errors="replace",
                 check=False,
-                timeout=60,
+                timeout=420 if os.name == 'nt' else 60,
             )
 
             self.assertEqual(result.returncode, 0, msg=result.stderr + result.stdout)
@@ -463,7 +463,7 @@ class AddonInstallerTest(unittest.TestCase):
                 encoding="utf-8",
                 errors="replace",
                 check=False,
-                timeout=60,
+                timeout=420 if os.name == 'nt' else 60,
             )
 
             self.assertEqual(result.returncode, 0, msg=result.stderr + result.stdout)

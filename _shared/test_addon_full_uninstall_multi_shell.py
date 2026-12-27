@@ -31,7 +31,7 @@ RICH = REPO_ROOT / "_shared" / "tests" / "fixtures" / "rich-addon"
 DUMMY = REPO_ROOT / "_shared" / "tests" / "fixtures" / "dummy-addon"
 if str(REPO_ROOT / "_shared") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "_shared"))
-from installer_testing import checkout_copy, installer_env  # noqa: E402
+from installer_testing import checkout_copy, installer_env, temporary_installer_home  # noqa: E402
 
 
 def _python_311() -> bool:
@@ -52,7 +52,7 @@ class FullUninstallMultiAddonDriftTest(unittest.TestCase):
             self.skipTest("bash required")
         if not _python_311():
             self.skipTest("python 3.11+ required")
-        with __import__("tempfile").TemporaryDirectory() as home:
+        with temporary_installer_home() as home:
             env = installer_env(home)
 
             source = checkout_copy(self)

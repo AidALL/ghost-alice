@@ -18,6 +18,7 @@ import install_transaction  # noqa: E402
 import installed_payload  # noqa: E402
 from context_gateway_model import GatewayFailure, GatewayServiceError  # noqa: E402
 from installer import participant  # noqa: E402
+from symlink_testing import fixture_symlink  # noqa: E402
 from test_install_transaction_publish import PublishCase  # noqa: E402
 
 
@@ -71,7 +72,7 @@ class PublishOrderTests(PublishCase):
     def test_publish_calls_before_publish_then_after_publish_with_the_replaced_locations(self):
         recorder = Recorder()
         current = self.claude / "alpha"
-        current.symlink_to(self.src / "alpha", target_is_directory=True)
+        fixture_symlink(current, self.src / "alpha", target_is_directory=True)
         new = self.claude / "beta"
         seen = {}
 
@@ -95,7 +96,7 @@ class PublishOrderTests(PublishCase):
     def test_a_request_of_current_links_only_calls_no_participant(self):
         recorder = Recorder()
         current = self.claude / "alpha"
-        current.symlink_to(self.src / "alpha", target_is_directory=True)
+        fixture_symlink(current, self.src / "alpha", target_is_directory=True)
         install_transaction.publish(self.request("claude", self.target("alpha", current, "link", status="current")),
                                     [recorder])
         self.assertEqual(recorder.calls, [])

@@ -1,6 +1,6 @@
 """Verify installed copy targets before recording postflight baselines.
 
-Dependencies: Python 3.11+ standard library, local file_walker and sibling _shared/install_state_writer.
+Dependencies: Python 3.11+ standard library, local file_walker and sibling _shared/install_state_writer and source_reference.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ if str(_SHARED) not in sys.path:
     sys.path.insert(0, str(_SHARED))
 
 from install_state_writer import record_partial_failure
+from source_reference import io_path
 
 COPY_MODES = {"copy", "copy-fallback"}
 LINK_MODES = {"symlink", "junction"}
@@ -47,6 +48,8 @@ def _file_hash(path: Path) -> str:
 
 
 def tree_hash(path: Path) -> str:
+    # A short root can contain children beyond the Windows path limit.
+    path = io_path(path, walk=True)
     if not path.exists():
         return "missing"
     if path.is_symlink():

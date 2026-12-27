@@ -4,12 +4,12 @@
 `publish(request, participants)` places the targets one request names and writes
 their install record entries in the same step. The original each target replaces
 moves into `~/.ghost-alice/rollbacks/<txid>/`, whose `journal.json` says what the
-publish replaces and how far it got (`prepare`, then `done` or `restored`). The
+publish replaces and how far it got (`prepare`, optional `committed`, then `done` or `restored`). The
 participants are called before and after the publish and, when it fails, before
 and after the restore; this module knows only their interface
 (`installer.participant`). An ordinary failure attempts file, record and participant
 restoration with the cause's exit code. `recover --txid` restores an uncommitted publish;
-after a ledger migration reaches `committed`, it finishes service resumption without
+after a publish reaches `committed`, it finishes service resumption without
 replacing data. `unfinished` lists both kinds until recovery finishes.
 """
 
@@ -40,6 +40,7 @@ from installer_assets import is_link_or_reparse_point, path_entry_kind, remove_p
 import pending_manifest
 import state_retention
 from installer.participant import PublishContext
+from source_reference import io_path
 
 EXCLUDED_COPY_DIR_NAMES = {
     "__pycache__",
@@ -54,6 +55,8 @@ EXCLUDED_COPY_FILE_SUFFIXES = {".pyc"}
 REQUEST_SCHEMA_VERSION = 1
 JOURNAL_SCHEMA_VERSION = 1
 ROLLBACKS_DIRNAME = "rollbacks"
+ROLLBACK_SIBLING_DIRNAME = ".ghost-alice-install-rollback"
+STAGING_SIBLING_DIRNAME = ".ghost-alice-install-staging"
 JOURNAL_FILENAME = "journal.json"
 FINISHED_PHASES = ("done", "restored")
 TARGET_STATUSES = ("current", "updated", "new")
@@ -77,6 +80,8 @@ def _is_excluded_copy_file(path: Path) -> bool:
 
 
 def _copy_to_stage(source: Path, stage: Path) -> None:
+    source = io_path(source, walk=True)
+    stage = io_path(stage, walk=True)
     if source.is_dir() and not source.is_symlink():
         shutil.copytree(
             source,
@@ -99,6 +104,52 @@ def _copy_to_stage(source: Path, stage: Path) -> None:
     raise InstallTransactionError(f"source does not exist: {source}")
 
 
+def _is_cross_device_error(exc: OSError) -> bool:
+    return exc.errno == errno.EXDEV or getattr(exc, "winerror", None) == 17
+
+
+def _nearest_existing_ancestor(path: Path) -> Path | None:
+    candidate = Path(path)
+    while True:
+        if os.path.lexists(candidate):
+            return candidate
+        parent = candidate.parent
+        if parent == candidate:
+            return None
+        candidate = parent
+
+
+def _same_volume(first: Path, second: Path) -> bool:
+    first_anchor = _nearest_existing_ancestor(first)
+    second_anchor = _nearest_existing_ancestor(second)
+    if first_anchor is None or second_anchor is None:
+        return True
+    try:
+        return first_anchor.stat().st_dev == second_anchor.stat().st_dev
+    except OSError:
+        return True
+
+
+def _ensure_rollback_dir(directory: Path) -> None:
+    existed = directory.exists()
+    if directory.name == ROLLBACK_SIBLING_DIRNAME:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not existed and os.name != "nt":
+            os.chmod(directory, 0o700)
+    else:
+        directory.mkdir(parents=True, exist_ok=True)
+
+
+def _remove_empty_dir(directory: Path, *, policy_name: str) -> None:
+    try:
+        directory.rmdir()
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except OSError as exc:
+        if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+            state_retention.record_failure(policy_name, directory, exc)
+
+
 def _rename_path(source: Path, dest: Path) -> None:
     attempts = 5 if os.name == "nt" else 1
     last_error: OSError | None = None
@@ -108,7 +159,7 @@ def _rename_path(source: Path, dest: Path) -> None:
             return
         except OSError as exc:
             last_error = exc
-            if attempt + 1 >= attempts:
+            if _is_cross_device_error(exc) or attempt + 1 >= attempts:
                 break
             time.sleep(0.05 * (attempt + 1))
     if last_error is not None:
@@ -144,6 +195,7 @@ def _file_hash(path: Path) -> str:
 
 
 def _tree_fingerprint(path: Path, *, include_generated: bool = False) -> str:
+    path = io_path(path, walk=True)
     if path.is_symlink():
         return hashlib.sha256(f"link\0{os.readlink(path)}".encode("utf-8")).hexdigest()
     if not path.exists():
@@ -245,10 +297,12 @@ class ReplacementBatch:
     """Reversible filesystem participant; its caller owns service recovery and names the rollback folder the
     replaced originals move into."""
     def __init__(self, targets, *, rollback_root,
-                 progress_callback=None, progress_event_file=None, progress_events=None):
+                 progress_callback=None, progress_event_file=None, progress_events=None,
+                 on_rollback_relocated=None):
         self.targets = [(Path(src), Path(dst), mode) for src, dst, mode in targets]
         self.root = Path(rollback_root)
         self.callback, self.event_file, self.events = progress_callback, progress_event_file, progress_events
+        self._on_rollback_relocated = on_rollback_relocated
         if self.events is not None and len(self.events) != len(self.targets):
             raise InstallTransactionError('progress event count must match target count')
         self.prepared, self.phase = [], 'prepare'
@@ -265,10 +319,14 @@ class ReplacementBatch:
     def stage(self):
         for src, dst, mode in self.targets:
             self.source, self.dest = src, dst
-            stage_root = dst.parent / '.ghost-alice-install-staging'
+            stage_root = dst.parent / STAGING_SIBLING_DIRNAME
             stage = _unique_path(stage_root, 'stage', dst.name)
+            rollback_parent = (
+                self.root if _same_volume(dst.parent, self.root)
+                else dst.parent / ROLLBACK_SIBLING_DIRNAME
+            )
             item = dict(source=src, dest=dst, stage=stage, mode=mode,
-                rollback=_unique_path(self.root, 'rollback', dst.name),
+                rollback=_unique_path(rollback_parent, 'rollback', dst.name),
                 before=self.identity(dst, mode=mode), moved=False, attempted=False, after=None)
             self.prepared.append(item)
             stage_root.mkdir(parents=True, exist_ok=True)
@@ -300,8 +358,21 @@ class ReplacementBatch:
             item['attempted'] = True
             try:
                 if item['before'] is not None:
-                    item['rollback'].parent.mkdir(parents=True, exist_ok=True)
-                    _rename_path(self.dest, item['rollback'])
+                    _ensure_rollback_dir(item['rollback'].parent)
+                    try:
+                        _rename_path(self.dest, item['rollback'])
+                    except OSError as exc:
+                        if not _is_cross_device_error(exc):
+                            raise
+                        sibling_dir = self.dest.parent / ROLLBACK_SIBLING_DIRNAME
+                        if item['rollback'].parent == sibling_dir:
+                            raise
+                        _ensure_rollback_dir(sibling_dir)
+                        relocated = _unique_path(sibling_dir, 'rollback', self.dest.name)
+                        item['rollback'] = relocated
+                        if self._on_rollback_relocated is not None:
+                            self._on_rollback_relocated(index - 1, relocated)
+                        _rename_path(self.dest, relocated)
                     item['moved'] = True
                 _rename_path(item['stage'], self.dest)
             finally:
@@ -349,13 +420,12 @@ class ReplacementBatch:
         # The staging folder this batch created beside each target goes once it is empty; an entry another
         # install still stages there keeps it. Any other failure to remove it is recorded.
         for stage_root in dict.fromkeys(item['stage'].parent for item in self.prepared):
-            try:
-                stage_root.rmdir()
-            except (FileNotFoundError, NotADirectoryError):
-                continue
-            except OSError as exc:
-                if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
-                    state_retention.record_failure("install-staging", stage_root, exc)
+            _remove_empty_dir(stage_root, policy_name="install-staging")
+        for rollback_root in dict.fromkeys(
+            item['rollback'].parent for item in self.prepared
+            if item['rollback'].parent.name == ROLLBACK_SIBLING_DIRNAME
+        ):
+            _remove_empty_dir(rollback_root, policy_name="cross-volume-rollbacks")
 
 
 def _wrapped_failure(exc, batch=None, detail=None):
@@ -371,6 +441,14 @@ def _wrapped_failure(exc, batch=None, detail=None):
             setattr(wrapped, name, getattr(exc, name))
     wrapped.phase = getattr(exc, 'phase', batch.phase if batch is not None else 'rollback')
     return wrapped
+
+
+def _publish_hold(exc, batch, detail):
+    """Keep service-specific codes but never allow a second publish via link-to-copy fallback."""
+    failure = _wrapped_failure(exc, batch, detail)
+    if getattr(failure, "exit_code", 1) == 1:
+        failure.exit_code = 5
+    return failure
 
 
 def rollbacks_root(ghost_root) -> Path:
@@ -429,7 +507,7 @@ class Journal:
 
     `prepare` is written before anything changes, `done` after the files, the install
     record and the gateway coordination all finished, `restored` after a restore.
-    Ledger migration records `committed` before resuming writers; recovery then
+    Migration and publishes with staged writers record `committed` before enabling writes. Recovery then
     completes service resumption and never restores the committed data.
     The install record as it was before the publish is kept next to the journal.
     """
@@ -527,6 +605,14 @@ class Journal:
         self.data["phase"] = phase
         self.save()
 
+    def reconcile_commit(self, ghost_root) -> bool:
+        """After an interrupted mark, restore only if the journal still says prepare."""
+        saved = Journal.load(ghost_root, self.txid)
+        if saved.phase not in ('prepare', self.phase):
+            raise InstallTransactionError(f"Unexpected publish phase {saved.phase!r}; review {self.folder}")
+        self.data['phase'] = saved.phase
+        return saved.phase != 'prepare'
+
     def checkpoint(self, participant: str, state: dict) -> None:
         """Save the participant's recovery facts before it changes an external service."""
         self.data["participants"][participant] = state
@@ -605,6 +691,17 @@ class Journal:
             invalid('host')
         if 'participants' in data and not isinstance(data['participants'], dict):
             invalid('participant recovery facts')
+        if 'recovery_state' in data:
+            recovery_state = data['recovery_state']
+            if not isinstance(recovery_state, dict):
+                invalid('recovery state')
+            for key in ('before_restore_done', 'files_restored', 'record_restored', 'after_restore_done', 'committed_resumed'):
+                if key in recovery_state and type(recovery_state[key]) is not bool:
+                    invalid('recovery state')
+            for key in ('before_restore_participants', 'after_restore_participants', 'committed_resumed_participants'):
+                if key in recovery_state and (not isinstance(recovery_state[key], list)
+                                              or any(type(item) is not int or item < 0 for item in recovery_state[key])):
+                    invalid('recovery state')
         for target in data['targets']:
             if not path_string(target.get('dest')):
                 invalid('target destination')
@@ -776,7 +873,7 @@ def unfinished(ghost_root) -> list[str]:
 def record_path_after_recovery(ghost_root) -> Path | None:
     """Select the oldest rollback-capable publish's saved detail, else the current record's path.
 
-    Committed ledger migrations resume services without restoring the old record.
+    Committed publishes resume services without restoring the old record.
     """
     pending = unfinished(ghost_root)
     for txid in reversed(pending):
@@ -803,9 +900,13 @@ def _links_to_its_source(target: dict) -> bool:
     if target["mode"] != "link" or target.get("status") != "current":
         return False
     try:
-        return content_digest.link_target(target["dest"]) == target["source"]
+        stored = content_digest.link_target(target["dest"])
     except OSError:
         return False
+    if os.name == "nt":
+        # readlink() returns extended drive and UNC names even for ordinary installer paths.
+        return installer_assets.reference_path(Path(stored)) == installer_assets.reference_path(Path(target["source"]))
+    return stored == target["source"]
 
 
 class PublishBatch(ReplacementBatch):
@@ -829,7 +930,12 @@ class PublishBatch(ReplacementBatch):
                           for target in replaced],
                          rollback_root=journal.folder,
                          progress_callback=progress_callback, progress_event_file=progress.get("event_file"),
-                         progress_events=progress_events)
+                         progress_events=progress_events,
+                         on_rollback_relocated=self._record_relocated_rollback)
+
+    def _record_relocated_rollback(self, target_index: int, relocated: Path) -> None:
+        self.journal.data["targets"][target_index]["rollback"] = str(relocated)
+        self.journal.save()
 
     def stage(self):
         super().stage()
@@ -1079,27 +1185,43 @@ def cleanup_completed(ghost_root: Path | str, *,
                 retained.append(f"{folder}: unavailable-installed-baseline: {exc}")
                 continue
             unrecognized_original = False
+            retained_originals = False
+            cleaned_sibling_dirs = []
             for target in journal.data.get("targets", []):
                 value = target.get("rollback")
                 if not isinstance(value, str):
                     continue
                 original = Path(value)
-                if original.parent != folder or not original.name.startswith("rollback-"):
+                sibling_dir = Path(target["dest"]).parent / ROLLBACK_SIBLING_DIRNAME if target.get("dest") else None
+                in_journal_folder = original.parent == folder
+                in_sibling_folder = (
+                    sibling_dir is not None
+                    and original.parent == sibling_dir
+                    and not is_link_or_reparse_point(original.parent)
+                )
+                if not (in_journal_folder or in_sibling_folder) or not original.name.startswith("rollback-"):
                     retained.append(f"{folder}: unrecognized-original-path: {original}")
                     unrecognized_original = True
                     continue
                 if not os.path.lexists(original):
+                    if in_sibling_folder:
+                        cleaned_sibling_dirs.append(original.parent)
                     continue
                 reason = (_reference_reason(original, references, ghost_root=ghost_root, platform=journal.data.get('host', ''))
                           or _original_cleanup_reason(original, target, before or {}))
                 if reason:
                     retained.append(f"{original}: {reason}")
+                    retained_originals = True
                 else:
                     try:
                         _remove_path(original)
                     except OSError as exc:
                         raise InstallTransactionError(f"cannot remove saved original {original}: {exc}") from exc
-            if unrecognized_original:
+                    if in_sibling_folder:
+                        cleaned_sibling_dirs.append(original.parent)
+            for sibling_dir in dict.fromkeys(cleaned_sibling_dirs):
+                _remove_empty_dir(sibling_dir, policy_name="cross-volume-rollbacks")
+            if unrecognized_original or retained_originals:
                 continue
             preparation = journal.data.get('preparation_dir')
             if preparation is not None:
@@ -1158,7 +1280,8 @@ def publish(request: dict, participants: Sequence = ()) -> str:
 
     When the request replaces targets, every participant's `before_publish` runs after
     the staging and before any install location changes, and `after_publish` once the
-    files and the record are published. On failure, `before_restore` runs first;
+    files and the record are published. Staged writers receive write permission
+    only after the journal commits. On pre-commit failure, `before_restore` runs first;
     the batch restores files and the record, then `after_restore` runs. Only a
     complete restore writes `restored` to the journal; an unfinished participant
     leaves recovery pending even when the files and record are already back.
@@ -1197,6 +1320,7 @@ def publish(request: dict, participants: Sequence = ()) -> str:
                          progress_callback=callback, progress_events=events)
     # Only current links change no file, so the participants have nothing to do.
     attending = list(participants) if replaced else []
+    committed = False
     try:
         batch.stage()
         for participant in attending:
@@ -1204,8 +1328,24 @@ def publish(request: dict, participants: Sequence = ()) -> str:
         batch.publish()
         for participant in attending:
             participant.after_publish(context)
+        ready = [item for item in attending if getattr(item, 'stage', None) == 'ready'
+                 and callable(getattr(item, 'enable_writes', None))]
+        if ready:
+            journal.mark('committed')
+            committed = True
+            for item in ready:
+                item.enable_writes()
         batch.finalize()
     except Exception as exc:
+        if not committed and journal.phase in ('committed', 'done'):
+            try:
+                committed = journal.reconcile_commit(request['ghost_root'])
+            except (OSError, InstallTransactionError) as failure:
+                raise _publish_hold(exc, batch, f"{exc}; commit outcome unknown ({failure}); review {journal.folder}") from exc
+            if committed and journal.phase == 'done':
+                raise _publish_hold(exc, batch, f"Publish completed despite journal error ({exc}); review {journal.folder}") from exc
+        if committed:
+            raise _publish_hold(exc, batch, f"Committed publish needs service recovery ({exc}); review {journal.folder}") from exc
         wrapped = _wrapped_failure(exc, batch)
         try:
             for participant in attending:
@@ -1216,7 +1356,7 @@ def publish(request: dict, participants: Sequence = ()) -> str:
             journal.mark("restored")
         except Exception as recovery:
             cause = recovery if hasattr(recovery, "exit_code") else exc
-            wrapped = _wrapped_failure(cause, batch, f"{wrapped}; restore failed ({recovery}); review {journal.folder}")
+            wrapped = _publish_hold(cause, batch, f"{wrapped}; restore failed ({recovery}); review {journal.folder}")
         event_log = request.get("event_log")
         _write_failure_event(Path(event_log) if event_log else None, source=batch.source, dest=batch.dest,
                              phase=wrapped.phase, error=str(wrapped))
@@ -1256,6 +1396,72 @@ def _recovery_action(folder: Path, target: dict):
                                   f"review {folder}")
 
 
+def _journal_migration_barrier(ghost_root: Path | str, journal_data: dict) -> dict | None:
+    """Check ownership before any recovery effects, including rollback of an older, ambiguous commit."""
+    if "migration_barrier" not in journal_data or journal_data["migration_barrier"] is None:
+        return
+    barrier_meta = journal_data["migration_barrier"]
+    if not isinstance(barrier_meta, dict):
+        raise InstallTransactionError("Journal migration_barrier metadata is malformed")
+    generation = barrier_meta.get("generation")
+    expected_source = barrier_meta.get("source_root")
+    expected_destination = barrier_meta.get("destination_root")
+    if (
+        not isinstance(generation, str)
+        or not generation.strip()
+        or not isinstance(expected_source, str)
+        or not expected_source.strip()
+        or not isinstance(expected_destination, str)
+        or not expected_destination.strip()
+    ):
+        raise InstallTransactionError("Journal migration_barrier metadata is incomplete")
+    import ledger_access
+    try:
+        current = ledger_access.read_migration_barrier(Path(ghost_root), strict=True)
+    except Exception as exc:
+        raise InstallTransactionError(f"Active ledger migration barrier is invalid or unreadable: {exc}") from exc
+    if current is None:
+        # A prepared journal can predate barrier creation. Once staging has
+        # finished, rollback needs the writer fence until restoration is durable.
+        if (journal_data.get("phase") != "committed"
+                and not journal_data.get("recovery_state", {}).get("files_restored")
+                and any("candidate" in target for target in journal_data.get("targets", []))):
+            raise InstallTransactionError("Missing migration barrier for an uncommitted ledger publication")
+        return
+    if current.get("generation") != generation:
+        raise InstallTransactionError(
+            f"Ledger migration barrier generation mismatch: expected {generation!r}, found {current.get('generation')!r}"
+        )
+    if (
+        Path(current["source_root"]).expanduser().resolve() != Path(expected_source).expanduser().resolve()
+        or Path(current["destination_root"]).expanduser().resolve() != Path(expected_destination).expanduser().resolve()
+    ):
+        raise InstallTransactionError(
+            "Ledger migration barrier coordinates do not match the journal: "
+            f"expected ({expected_source!r} -> {expected_destination!r}), "
+            f"found ({current['source_root']!r} -> {current['destination_root']!r})"
+        )
+    if journal_data.get("phase") != "committed" and current["phase"] != "blocking":
+        raise InstallTransactionError("Committed migration barrier conflicts with an uncommitted journal")
+    return current
+
+
+def _clear_journal_migration_barrier(ghost_root: Path | str, journal_data: dict) -> None:
+    """Revalidate ownership at the point of removal, including after participant effects."""
+    current = _journal_migration_barrier(ghost_root, journal_data)
+    if current is None:
+        return
+    import ledger_access
+    generation = current["generation"]
+    try:
+        ledger_access.clear_migration_barrier(Path(ghost_root), generation=generation)
+        remaining = ledger_access.read_migration_barrier(Path(ghost_root), strict=True)
+    except Exception as exc:
+        raise InstallTransactionError(f"Could not clear ledger migration barrier {generation!r}: {exc}") from exc
+    if remaining is not None:
+        raise InstallTransactionError(f"Ledger migration barrier {generation!r} remained active after clear")
+
+
 def recover(ghost_root, txid: str, *,
             participant_factory: Callable[[PublishContext, dict | None, dict | None], Sequence] | None = None) -> list[str]:
     """Restore an uncommitted publish, or finish service resumption after data commit.
@@ -1266,23 +1472,28 @@ def recover(ghost_root, txid: str, *,
     when service recovery facts need interpretation; without it only proven file-only
     recovery is allowed. Reconstructed participants confirm service
     absence before the originals and record return, then restore prior service state.
-    Only a complete restoration marks `restored`. A committed migration checks its
+    Only a complete restoration marks `restored`. A committed publish checks its
     published configuration and resumes services before marking `done`; it never
     restores data or the prior record. Returns the actions completed.
     """
     journal = Journal.load(ghost_root, txid)
     if journal.phase in FINISHED_PHASES:
         return []
+    if journal.data['targets'] and journal.phase not in ('prepare', 'committed'):
+        raise InstallTransactionError(f"Unexpected publish phase {journal.phase!r}; review {journal.folder}")
     try:
+        _journal_migration_barrier(ghost_root, journal.data)
         for target in journal.data.get('targets', []):
             if ('logical_dest' in target and Path(target['logical_dest']).resolve() != Path(target['dest'])):
                 raise InstallTransactionError(f"Configuration link changed: {target['logical_dest']}; review {journal.folder}")
         context = PublishContext(ghost_root=Path(ghost_root), host=journal.data.get("host", ""), txid=txid,
                                  destinations=tuple(Path(target["dest"]) for target in journal.data.get("targets", []))
                                  + tuple(Path(target['logical_dest']) for target in journal.data.get('targets', []) if 'logical_dest' in target)
-                                 + tuple(Path(item['path']) for item in journal.data.get('metadata_records', [])))
+                                 + tuple(Path(item['path']) for item in journal.data.get('metadata_records', [])),
+                                 checkpoint=journal.checkpoint)
         copy = journal.record_copy()
         states = journal.data.get("participants")
+        saved_recovery = journal.data.get("recovery_state") or {}
         if journal.phase == 'committed':
             # A resumed writer may have changed ledger data. Only immutable bindings
             # and service ownership constrain resumption; committed data never rolls back.
@@ -1296,12 +1507,33 @@ def recover(ghost_root, txid: str, *,
             if states and participant_factory is None:
                 raise InstallTransactionError('Participant recovery requires the installer owner; run the installer again')
             attending = participant_factory(context, states, installed_payload.read(ghost_root)) if participant_factory else ()
-            for participant in attending:
+            recovery_state = journal.data.setdefault('recovery_state', {})
+            resumed = list(recovery_state.get('committed_resumed_participants', []))
+            for index, participant in enumerate(attending):
+                # A resumable service's previous checkpoint is not proof it is still alive.
+                if index in resumed and not getattr(participant, 'recovering', False):
+                    continue
                 participant.after_publish(context)
+                if index not in resumed:
+                    resumed.append(index)
+                    recovery_state['committed_resumed_participants'] = list(resumed)
+                    journal.save()
+            recovery_state['committed_resumed'] = True
+            journal.save()
+            if not recovery_state.get('barrier_cleared'):
+                _clear_journal_migration_barrier(ghost_root, journal.data)
+            for participant in attending:
+                enable_fn = getattr(participant, 'enable_writes', None)
+                if callable(enable_fn) and getattr(participant, 'stage', None) == 'ready':
+                    enable_fn()
+            recovery_state['barrier_cleared'] = True
+            journal.save()
             journal.mark('done')
             return [f'Completed service resumption for committed publish {txid}']
-        actions = [action for action in (_recovery_action(journal.folder, target)
-                                         for target in reversed(journal.data.get("targets", []))) if action]
+        actions = [] if saved_recovery.get("files_restored") else [
+            action for action in (_recovery_action(journal.folder, target)
+                                  for target in reversed(journal.data.get("targets", []))) if action
+        ]
         # An empty checkpoint set establishes that no participant reached its effects;
         # an unreadable original record can still return byte-for-byte in this case.
         original_record = installed_payload.read(copy.parent) if copy is not None and states != {} else None
@@ -1311,29 +1543,77 @@ def recover(ghost_root, txid: str, *,
             attending = ()
         else:
             attending = participant_factory(context, states, original_record)
-        for participant in attending:
-            participant.before_restore(context)
+        recovery_state = journal.data.setdefault("recovery_state", {})
+        has_participants = bool(attending)
+        if has_participants and not recovery_state.get("before_restore_done"):
+            before_done = list(recovery_state.get("before_restore_participants", []))
+            for index, participant in enumerate(attending):
+                if index in before_done:
+                    continue
+                participant.before_restore(context)
+                before_done.append(index)
+                recovery_state["before_restore_participants"] = list(before_done)
+                journal.save()
+            recovery_state["before_restore_done"] = True
+            journal.save()
         lines = []
-        for action, dest, kept in actions:
-            if action in ("replace", "remove"):
-                _remove_path(dest)
-            if action == "remove":
-                lines.append(f"Removed {dest}; it did not exist before publish {txid}")
-                continue
-            _rename_path(kept, dest)
-            lines.append(f"Restored {dest} from {kept}")
-        journal.restore_record(ghost_root)
-        for participant in attending:
-            participant.after_restore(context)
+        if not recovery_state.get("files_restored"):
+            for action, dest, kept in actions:
+                if action in ("replace", "remove"):
+                    _remove_path(dest)
+                if action == "remove":
+                    lines.append(f"Removed {dest}; it did not exist before publish {txid}")
+                    continue
+                _rename_path(kept, dest)
+                lines.append(f"Restored {dest} from {kept}")
+            recovery_state["files_restored"] = True
+            if has_participants:
+                journal.save()
+        if not recovery_state.get("record_restored"):
+            journal.restore_record(ghost_root)
+            recovery_state["record_restored"] = True
+            if has_participants:
+                journal.save()
+        if not recovery_state.get("barrier_cleared"):
+            _clear_journal_migration_barrier(ghost_root, journal.data)
+            recovery_state["barrier_cleared"] = True
+            if has_participants:
+                journal.save()
+        if has_participants and not recovery_state.get("after_restore_done"):
+            after_done = list(recovery_state.get("after_restore_participants", []))
+            for index, participant in enumerate(attending):
+                if index in after_done:
+                    continue
+                participant.after_restore(context)
+                after_done.append(index)
+                recovery_state["after_restore_participants"] = list(after_done)
+                journal.save()
+            recovery_state["after_restore_done"] = True
+            journal.save()
         journal.mark("restored")
     except Exception as exc:
         raise _wrapped_failure(exc, detail=f"publish recovery failed ({exc}); review {journal.folder}") from exc
     try:
+        stage_dirs = []
+        rollback_dirs = []
         for target in journal.data.get("targets", []):
             stage = target.get("stage")
-            if (stage and os.path.lexists(stage)
-                    and content_digest.state(stage, include_generated=target.get('mode') == 'data') == target.get("candidate")):
-                _remove_path(Path(stage))
+            if stage:
+                stage_path = Path(stage)
+                if (os.path.lexists(stage_path)
+                        and content_digest.state(stage_path, include_generated=target.get('mode') == 'data') == target.get("candidate")):
+                    _remove_path(stage_path)
+                if stage_path.parent.name == STAGING_SIBLING_DIRNAME:
+                    stage_dirs.append(stage_path.parent)
+            rollback = target.get("rollback")
+            if rollback:
+                rollback_path = Path(rollback)
+                if rollback_path.parent.name == ROLLBACK_SIBLING_DIRNAME:
+                    rollback_dirs.append(rollback_path.parent)
+        for stage_dir in dict.fromkeys(stage_dirs):
+            _remove_empty_dir(stage_dir, policy_name="install-staging")
+        for rollback_dir in dict.fromkeys(rollback_dirs):
+            _remove_empty_dir(rollback_dir, policy_name="cross-volume-rollbacks")
     except Exception as exc:
         raise _wrapped_failure(exc, detail=(
             "The installer restored the files, install record and required service state for this publish, "

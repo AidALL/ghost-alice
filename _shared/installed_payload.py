@@ -696,7 +696,7 @@ def _receipt(binding_path: Path) -> dict:
 def _companions(receipt: dict, targets: dict, runtime_shared: Path) -> dict[str, dict]:
     """The runtime companion files the receipt fingerprinted (under the runtime root, outside `_shared`)
     that the record does not name yet, as runtime targets of the hosts the runtime `_shared` serves."""
-    runtime_entry = targets.get(target_key(runtime_shared))
+    runtime_entry = targets.get(target_key(runtime_shared, targets))
     if not isinstance(runtime_entry, dict) or runtime_entry.get("kind") != "runtime":
         return {}
     runtime_root = runtime_shared.parent
@@ -708,7 +708,7 @@ def _companions(receipt: dict, targets: dict, runtime_shared: Path) -> dict[str,
         file = Path(path)
         if runtime_root not in file.parents or file == runtime_shared or runtime_shared in file.parents:
             continue
-        key = target_key(file)
+        key = target_key(file, targets)
         if key in targets:
             continue
         relative = file.relative_to(runtime_root).as_posix()

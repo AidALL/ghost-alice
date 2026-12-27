@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import sys
 import tempfile
 import unittest
@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import install_lock  # noqa: E402
 import installed_payload  # noqa: E402
+from symlink_testing import fixture_symlink  # noqa: E402
 
 
 def _hex(data: bytes) -> str:
@@ -98,10 +99,7 @@ class PendingSourceTests(RecordCase):
         self.file.rmdir()
         outside = self.home / 'outside.json'
         outside.write_text(json.dumps(self.pending), encoding='utf-8')
-        try:
-            self.file.symlink_to(outside)
-        except OSError as exc:
-            self.skipTest(f'symbolic links are unavailable: {exc}')
+        fixture_symlink(self.file, outside)
         with self.assertRaises(installed_payload.RecordError):
             installed_payload.pending_source(self.ghost)
         self.assertTrue(self.file.is_symlink())
@@ -359,17 +357,23 @@ class SchemaAndWriteTests(RecordCase):
 
 
 class ReleaseTargetTests(RecordCase):
+    def setUp(self):
+        super().setUp()
+        self.destination = (self.home / "alpha").as_posix()
+
     def test_record_lookup_uses_the_published_destination_spelling(self):
-        from pathlib import PureWindowsPath
         import install_transaction
         destination = PureWindowsPath(r'C:\skills\alpha')
         original = self.home / 'old'
-        original.symlink_to('expected')
+        fixture_symlink(original, 'expected')
         targets = {destination.as_posix(): _entry(link_target='expected')}
         self.assertIsNone(install_transaction._original_cleanup_reason(original, {'dest': destination}, {'targets': targets}))
         native = {str(destination): _entry(link_target='expected')}
         self.assertIsNone(install_transaction._original_cleanup_reason(original, {'dest': destination}, {'targets': native}))
-    def release(self, destination="/a", provider="core", platform="codex"):
+
+    def release(self, destination=None, provider="core", platform="codex"):
+        if destination is None:
+            destination = self.destination
         self.assertTrue(callable(getattr(installed_payload, "release_target", None)),
                         "installed_payload must own removal of a confirmed host reference")
         return installed_payload.release_target(self.ghost, destination=destination,
@@ -380,8 +384,8 @@ class ReleaseTargetTests(RecordCase):
         record = {
             "schema_version": 2,
             "targets": {
-                "/a": _entry(used_by=["claude", "codex"]),
-                "/alphabet": _entry(),
+                self.destination: _entry(used_by=["claude", "codex"]),
+                self.destination + "bet": _entry(),
                 "/runtime/_shared": _entry(kind="runtime", used_by=["codex"]),
                 "/addon": _entry(provider="addon-x", used_by=["codex"]),
             },
@@ -393,7 +397,7 @@ class ReleaseTargetTests(RecordCase):
         rollback.write_bytes(self.record.read_bytes())
         saved = rollback.read_bytes()
         expected = json.loads(json.dumps(record))
-        expected["targets"]["/a"]["used_by"] = ["claude"]
+        expected["targets"][self.destination]["used_by"] = ["claude"]
 
         self.assertEqual(self.release(), expected)
         self.assertEqual(json.loads(self.record.read_text()), expected)
@@ -405,16 +409,17 @@ class ReleaseTargetTests(RecordCase):
     def test_releasing_the_last_host_removes_only_the_exact_provider_and_path(self):
         self.hold_lock()
         installed_payload.update(self.ghost, {"targets": {
-            "/a": _entry(used_by=["codex"]),
-            "/a/child": _entry(used_by=["codex"]),
-            "/alphabet": _entry(used_by=["codex"]),
+            self.destination: _entry(used_by=["codex"]),
+            self.destination + "/child": _entry(used_by=["codex"]),
+            self.destination + "bet": _entry(used_by=["codex"]),
         }})
         before = self.record.read_bytes()
         self.release(provider="addon-x")
-        self.release(destination="/missing")
+        self.release(destination=self.home / "missing")
         self.assertEqual(self.record.read_bytes(), before)
         self.release()
-        expected = {"/a/child": _entry(used_by=["codex"]), "/alphabet": _entry(used_by=["codex"])}
+        expected = {self.destination + "/child": _entry(used_by=["codex"]),
+                    self.destination + "bet": _entry(used_by=["codex"])}
         self.assertEqual(installed_payload.read(self.ghost)["targets"], expected)
         after = self.record.read_bytes()
         self.release()
@@ -435,7 +440,7 @@ class ReleaseTargetTests(RecordCase):
         values = ["{broken", "[]", '{"schema_version": 3, "targets": {}}',
                   '{"schema_version": 1, "targets": []}']
         for entry in (None, {}, _entry(used_by="codex"), _entry(used_by=[42]), _entry(provider=None)):
-            values.append(json.dumps({"schema_version": 1, "targets": {"/a": entry}}))
+            values.append(json.dumps({"schema_version": 1, "targets": {self.destination: entry}}))
         for raw in values:
             with self.subTest(raw=raw):
                 self.record.write_text(raw, encoding="utf-8")
@@ -446,7 +451,7 @@ class ReleaseTargetTests(RecordCase):
 
     def test_failed_release_write_keeps_record_and_can_be_retried(self):
         self.hold_lock()
-        installed_payload.update(self.ghost, {"targets": {"/a": _entry(used_by=["codex"])}})
+        installed_payload.update(self.ghost, {"targets": {self.destination: _entry(used_by=["codex"])}})
         before = self.record.read_bytes()
         with mock.patch.object(installed_payload.os, "replace", side_effect=OSError("disk full")):
             with self.assertRaisesRegex(OSError, "disk full"):
@@ -500,6 +505,7 @@ class MigrationTests(RecordCase):
     """A home that only the earlier installer wrote: install-state, markers, snapshot and sidecars."""
 
     def setUp(self):
+        import install_transaction
         super().setUp()
         self.claude_skills = self.home / ".claude" / "skills"
         self.codex_skills = self.home / ".agents" / "skills"
@@ -511,8 +517,8 @@ class MigrationTests(RecordCase):
         self.addon.mkdir(parents=True)
         self.claude_skills.mkdir(parents=True)
         for name in ("_shared", "alpha"):
-            (self.claude_skills / name).symlink_to(self.source / name, target_is_directory=True)
-        (self.claude_skills / "noop").symlink_to(self.addon, target_is_directory=True)
+            install_transaction._create_directory_link(self.source / name, self.claude_skills / name)
+        install_transaction._create_directory_link(self.addon, self.claude_skills / "noop")
         for name in ("_shared", "alpha", "beta", "noop"):
             (self.codex_skills / name).mkdir(parents=True)
             (self.codex_skills / name / "SKILL.md").write_text(f"{name} as installed", encoding="utf-8")
@@ -614,7 +620,7 @@ class MigrationTests(RecordCase):
         self.assertEqual(entry, {
             "name": "alpha", "kind": "skill", "mode": "link", "provider": "core",
             "source": (self.source / "alpha").as_posix(), "source_commit": "aaa111", "used_by": ["claude"],
-            "link_target": str(self.source / "alpha"), "installed_at": "2026-10-01T00:00:00+00:00",
+            "link_target": os.readlink(self.claude_skills / "alpha"), "installed_at": "2026-10-01T00:00:00+00:00",
             "baseline": "migrated"})
         self.assertEqual(installed_payload.read(self.ghost)["targets"][(self.claude_skills / "_shared").as_posix()]
                          ["kind"], "support")
@@ -705,13 +711,11 @@ class MigrationTests(RecordCase):
                 self.assertEqual(installed_payload.read(self.ghost)["source"]["commit"], "bbb222")
 
     def test_a_saved_package_is_not_recorded_as_the_development_root(self):
+        import install_transaction
         self.hold_lock()
         state_file = self.ghost / "install-state" / "codex.json"
         linked = self.ghost.parent / "linked"
-        try:
-            linked.symlink_to(self.ghost, target_is_directory=True)
-        except OSError:  # Windows without the privilege to create links
-            linked = self.ghost
+        install_transaction._create_directory_link(self.ghost, linked)
         for source_root, recorded in ((self.ghost / "versions" / ("0" * 64) / "core", None),
                                       (linked / "versions" / ("0" * 64) / "core", None), (self.source, self.source.as_posix())):
             with self.subTest(source_root=source_root):
@@ -770,14 +774,16 @@ class MigrationTests(RecordCase):
         self.assertFalse(self.record.exists())
 
 
-def _service(**overrides) -> dict:
-    section = {"label": "org.ghost-alice.context-gateway", "runtime_root": "/home/u/.ghost-alice/runtime/current",
-               "program": "/home/u/.ghost-alice/runtime/current/_shared/context_gateway.py",
-               "launch_agent": "/home/u/Library/LaunchAgents/org.ghost-alice.context-gateway.plist",
+def _service(home: Path, **overrides) -> dict:
+    runtime = home / ".ghost-alice/runtime/current"
+    state = home / ".ghost-alice/context-gateway"
+    section = {"label": "org.ghost-alice.context-gateway", "runtime_root": str(runtime),
+               "program": str(runtime / "_shared/context_gateway.py"),
+               "launch_agent": str(home / "Library/LaunchAgents/org.ghost-alice.context-gateway.plist"),
                "launch_agent_digest": "sha256:" + "a" * 64,
-               "state_path": "/home/u/.ghost-alice/context-gateway/state.json", "state_digest": "sha256:" + "b" * 64,
-               "config_path": "/home/u/.codex/config.toml", "config_block_digest": "sha256:" + "c" * 64,
-               "config_backup": "/home/u/.ghost-alice/context-gateway/backups/x-config.toml",
+               "state_path": str(state / "state.json"), "state_digest": "sha256:" + "b" * 64,
+               "config_path": str(home / ".codex/config.toml"), "config_block_digest": "sha256:" + "c" * 64,
+               "config_backup": str(state / "backups/x-config.toml"),
                "registered_at": "2026-10-20T00:00:00+00:00", "restarted_at": "2026-10-20T01:00:00+00:00",
                "listener_ready": True}
     section.update(overrides)
@@ -791,36 +797,36 @@ class ServiceSectionTests(RecordCase):
         self.hold_lock()
         self.assertIn("service", installed_payload.SECTIONS)
         installed_payload.update(self.ghost, {"targets": {"/a": _entry()}})
-        written = installed_payload.update(self.ghost, {"service": _service()})
-        self.assertEqual(written["service"], _service())
+        written = installed_payload.update(self.ghost, {"service": _service(self.home)})
+        self.assertEqual(written["service"], _service(self.home))
         record = installed_payload.read(self.ghost)
-        self.assertEqual(record["service"], _service())
+        self.assertEqual(record["service"], _service(self.home))
         self.assertEqual(record["targets"], {"/a": _entry()})
 
     def test_a_service_section_missing_a_key_or_with_a_wrong_value_is_refused(self):
         self.hold_lock()
         for key in installed_payload.SERVICE_KEYS:
             with self.subTest(missing=key):
-                section = _service()
+                section = _service(self.home)
                 del section[key]
                 with self.assertRaises(installed_payload.RecordError):
                     installed_payload.update(self.ghost, {"service": section})
         for key, value in (("runtime_root", "relative/path"), ("launch_agent_digest", "sha256:short"),
-                           ("listener_ready", "yes"), ("label", ""), ("program", "/outside/context_gateway.py")):
+                           ("listener_ready", "yes"), ("label", ""), ("program", str(self.home / "outside/context_gateway.py"))):
             with self.subTest(key=key):
                 with self.assertRaises(installed_payload.RecordError):
-                    installed_payload.update(self.ghost, {"service": _service(**{key: value})})
+                    installed_payload.update(self.ghost, {"service": _service(self.home, **{key: value})})
         self.assertFalse(self.record.exists())
 
     def test_digests_that_are_not_recorded_yet_and_a_restart_that_did_not_happen_are_none(self):
         self.hold_lock()
-        section = _service(config_block_digest=None, config_backup=None, restarted_at=None, listener_ready=False)
+        section = _service(self.home, config_block_digest=None, config_backup=None, restarted_at=None, listener_ready=False)
         installed_payload.update(self.ghost, {"service": section})
         self.assertEqual(installed_payload.read(self.ghost)["service"], section)
 
     def test_service_none_deletes_the_section(self):
         self.hold_lock()
-        installed_payload.update(self.ghost, {"targets": {"/a": _entry()}, "service": _service()})
+        installed_payload.update(self.ghost, {"targets": {"/a": _entry()}, "service": _service(self.home)})
         installed_payload.update(self.ghost, {"service": None})
         record = installed_payload.read(self.ghost)
         self.assertNotIn("service", record)
@@ -879,8 +885,9 @@ class ServiceMigrationTests(RecordCase):
         self.binding = self.ghost / "context-gateway-binding.json"
         self.state_dir.mkdir(parents=True)
         self.companion_digest = "sha256:" + _hex(b"companion bytes")
+        self.checkout = self.home / "src/checkout"
         receipt = {"schema_version": "context-gateway-installation.v1", "status": "installed",
-                   "observed_at": "2026-10-14T10:00:00+00:00", "source_root": "/src/checkout",
+                   "observed_at": "2026-10-14T10:00:00+00:00", "source_root": str(self.checkout),
                    "files": {str(self.shared / "context_gateway.py"): "sha256:" + _hex(b"gateway"),
                              str(self.codex_shared / "context_gateway.py"): "sha256:" + _hex(b"gateway"),
                              str(self.companion): self.companion_digest},
@@ -898,7 +905,7 @@ class ServiceMigrationTests(RecordCase):
                                             "installation_digest": "sha256:" + _hex(self.receipt.read_bytes())}),
                                 encoding="utf-8")
         self.runtime_entry = _entry(name="_shared", kind="runtime", mode="copy", used_by=["claude", "codex"],
-                                    source="/src/checkout/_shared", source_commit="abc123",
+                                    source=str(self.checkout / "_shared"), source_commit="abc123",
                                     files={"context_gateway.py": "sha256:" + _hex(b"gateway")})
         del self.runtime_entry["link_target"]
 
@@ -993,18 +1000,34 @@ class ServiceMigrationTests(RecordCase):
         self.assertEqual(install_transaction.unfinished(self.ghost), [])
         self.assertEqual(installed_payload.read(self.ghost)["source"]["root"], "/new-success")
 
+    def test_windows_companion_migration_reads_native_keys_and_writes_posix_keys(self):
+        shared = PureWindowsPath(r"C:\runtime\_shared")
+        companion = shared.parent / "scripts" / "ledger.py"
+        receipt = {"files": {str(companion): self.companion_digest}, "observed_at": "2026-10-14T10:00:00+00:00"}
+        with mock.patch.object(installed_payload, "Path", PureWindowsPath):
+            for key in (str(shared), shared.as_posix()):
+                with self.subTest(shared=key):
+                    targets = {key: self.runtime_entry}
+                    found = installed_payload._companions(receipt, targets, shared)
+                    self.assertEqual(list(found), [companion.as_posix()])
+                    self.assertEqual(found[companion.as_posix()]["used_by"], ["claude", "codex"])
+                    for existing in (str(companion), companion.as_posix()):
+                        with self.subTest(existing=existing):
+                            recorded = {**targets, existing: {"baseline": "recorded"}}
+                            self.assertEqual(installed_payload._companions(receipt, recorded, shared), {})
+
     def test_the_companion_the_receipt_lists_becomes_a_runtime_target(self):
         self.hold_lock()
         installed_payload.update(self.ghost, {"targets": {str(self.shared): self.runtime_entry}})
         installed_payload.migrate_service(self.ghost)
         targets = installed_payload.read(self.ghost)["targets"]
-        self.assertEqual(targets[str(self.companion)], {
+        self.assertEqual(targets[self.companion.as_posix()], {
             "name": "session-intent-analyzer/scripts/session_intent_ledger.py", "kind": "runtime", "mode": "copy",
-            "provider": "core", "source": "/src/checkout/session-intent-analyzer/scripts/session_intent_ledger.py",
+            "provider": "core", "source": str(self.checkout / "session-intent-analyzer/scripts/session_intent_ledger.py"),
             "source_commit": "unknown", "used_by": ["claude", "codex"], "files": {".": self.companion_digest},
             "installed_at": "2026-10-14T10:00:00+00:00", "baseline": "migrated"})
         # The Codex copy the receipt also lists is a Codex install target, not a runtime target.
-        self.assertEqual(sorted(targets), sorted([str(self.shared), str(self.companion)]))
+        self.assertEqual(sorted(targets), sorted([str(self.shared), self.companion.as_posix()]))
         self.assertEqual(targets[str(self.shared)], self.runtime_entry)
 
     def test_a_companion_already_recorded_by_a_publish_is_kept(self):
@@ -1024,7 +1047,7 @@ class ServiceMigrationTests(RecordCase):
         self.assertEqual(summary["companions"], 0)
         record = installed_payload.read(self.ghost)
         self.assertEqual(record["service"], self.expected_service())
-        self.assertNotIn(str(self.companion), record["targets"])
+        self.assertEqual(set(record["targets"]), {"/a"})
 
     def test_without_a_binding_nothing_is_written(self):
         self.hold_lock()
@@ -1034,7 +1057,7 @@ class ServiceMigrationTests(RecordCase):
 
     def test_a_record_that_already_has_a_service_section_is_left_alone(self):
         self.hold_lock()
-        installed_payload.update(self.ghost, {"service": _service()})
+        installed_payload.update(self.ghost, {"service": _service(self.home)})
         written = self.record.read_bytes()
         self.assertIsNone(installed_payload.migrate_service(self.ghost))
         self.assertEqual(self.record.read_bytes(), written)

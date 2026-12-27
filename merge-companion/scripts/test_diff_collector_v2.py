@@ -5,6 +5,7 @@ Dependencies: Python 3.11+ standard library + local merge-companion modules.
 
 import tempfile
 import os
+import sys
 import shutil
 import threading
 import unittest
@@ -17,6 +18,9 @@ from diff_collector import README_FIRST_TEMPLATE, collect_external_changes, regi
 from file_walker import walk_installed_copy_files
 from manifest_io import read_manifest, mark_decided
 from snapshot import capture_snapshot, file_hash
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "_shared"))
+from symlink_testing import fixture_symlink  # noqa: E402
 
 
 class TestDiffCollectorV2(unittest.TestCase):
@@ -69,7 +73,7 @@ class TestDiffCollectorV2(unittest.TestCase):
         now = datetime(2026, 11, 10, tzinfo=timezone.utc)
         existing = self.pending / 'legacy-targets' / '2026-11-10T00-00-00Z-legacy'
         existing.parent.mkdir(parents=True)
-        existing.symlink_to(self.root / 'absent')
+        fixture_symlink(existing, self.root / 'absent')
         with mock.patch('diff_collector.datetime') as clock:
             clock.now.return_value = now
             backup = quarantine_legacy_target(source, 'legacy', self.pending, self.manifest, 'codex')
@@ -366,7 +370,7 @@ class TestDiffCollectorV2(unittest.TestCase):
                 target = "../missing" if dangling else "../referent"
                 if not dangling:
                     (self.skills_dir / "referent").write_bytes(b"referent bytes are not the link")
-                source.symlink_to(target)
+                fixture_symlink(source, target)
                 changes = collect_external_changes(snap, walk_installed_copy_files(self.skills_dir, [skill.name]), skills_dir=self.skills_dir)
                 self.assertEqual(changes[0]["change_kind"], "type-changed")
                 register_changes_in_manifest(changes, self.pending, self.manifest, "codex")
@@ -377,7 +381,7 @@ class TestDiffCollectorV2(unittest.TestCase):
                 self.assertIsNone(entry["backup_path"])
                 shutil.rmtree(skill)
                 recovered = self.root / f"recovered-{dangling}"
-                recovered.symlink_to(entry["current_link_target"])
+                fixture_symlink(recovered, entry["current_link_target"])
                 self.assertEqual(os.readlink(recovered), target)
 
     def test_different_link_targets_are_distinct_pending_changes(self):
@@ -388,7 +392,7 @@ class TestDiffCollectorV2(unittest.TestCase):
         capture_snapshot(snap, [source], "codex", skills_dir=self.skills_dir)
         for target in ("first-missing", "second-missing"):
             source.unlink()
-            source.symlink_to(target)
+            fixture_symlink(source, target)
             changes = collect_external_changes(snap, [], skills_dir=self.skills_dir)
             register_changes_in_manifest(changes, self.pending, self.manifest, "codex")
         self.assertEqual({e["current_link_target"] for e in read_manifest(self.manifest)["entries"]}, {"first-missing", "second-missing"})

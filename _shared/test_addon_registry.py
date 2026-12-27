@@ -341,6 +341,11 @@ class ReadNegativeTest(RegistryTestBase):
         real_open = os.open
 
         def open_replacement(candidate, flags):
+            self.assertEqual(Path(candidate), path)
+            if os.name == "nt":
+                # Windows denies renaming an open file. Return the replacement's real
+                # descriptor while both path observations still see the original.
+                return real_open(replacement, flags)
             path.rename(saved)
             replacement.rename(path)
             try:

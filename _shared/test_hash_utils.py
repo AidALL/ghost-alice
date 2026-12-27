@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sys
 import hashlib
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "_shared"))
 
 import hash_utils  # noqa: E402
+from source_reference import io_path  # noqa: E402
 
 
 class HashTargetMarkerTest(unittest.TestCase):
@@ -25,7 +27,7 @@ class HashTargetMarkerTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.d = Path(self._tmp.name) / "skill"
         self.d.mkdir()
-        (self.d / "SKILL.md").write_text("body\n", encoding="utf-8")
+        (self.d / "SKILL.md").write_bytes(b"body\n")
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -37,6 +39,34 @@ class HashTargetMarkerTest(unittest.TestCase):
         first.write_bytes(b"")
         (self.d / "b").write_bytes(b"c")
         self.assertNotEqual(one_file, hash_utils.hash_target(self.d, "copy"))
+
+    def test_deep_user_changes_block_addon_reinstall_and_removal(self):
+        from addon_installer import _same_addon_target_is_clean
+        from addon_uninstall import _process_target
+
+        def preview(baseline):
+            entry = {"name": "skill", "target": str(self.d), "install_mode": "copy", "content_hash": baseline}
+            return _process_target(entry, allowed_roots=[self.d.parent],
+                                   addons_dir=self.d.parent / "addons/codex", platform="codex")["action"]
+
+        truncated = hash_utils.hash_target(self.d, "copy")
+        deep = self.d / "references"
+        leaf = deep / ("a" * 120) / ("b" * 120) / "guide.md"
+        self.assertGreater(len(str(leaf)), 260)
+        deep.mkdir()
+        try:
+            io_path(leaf.parent, walk=True).mkdir(parents=True)
+            io_path(leaf).write_bytes(b"installed")
+            recorded = hash_utils.hash_target(self.d, "copy")
+            self.assertEqual(recorded, hash_utils.hash_target(io_path(self.d, walk=True), "copy"))
+            self.assertEqual(preview(truncated), "manual-review")
+            self.assertEqual(preview(recorded), "would-remove")
+            io_path(leaf).write_bytes(b"user change")
+            self.assertFalse(_same_addon_target_is_clean(self.d, recorded, "copy"))
+            self.assertEqual(preview(recorded), "manual-review")
+            self.assertEqual(io_path(leaf).read_bytes(), b"user change")
+        finally:
+            shutil.rmtree(io_path(deep, walk=True))
 
     def test_legacy_record_uses_its_original_algorithm_without_rewriting_it(self):
         from addon_installer import _same_addon_target_is_clean

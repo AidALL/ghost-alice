@@ -4,9 +4,10 @@ A publish names the install locations it replaces; a participant is an object th
 four points around that replacement: `before_publish` once the staged copies are ready and before any
 install location changes, `after_publish` once the files and the install record are published,
 `before_restore` before a failed publish puts the originals back, and `after_restore` once they are back.
-Each point receives the same `PublishContext`. `install_transaction.publish` calls the participants it is
-given and knows nothing else about them; the participants decide from the context whether the publish
-concerns them. `NullParticipant` does nothing at every point.
+Each point receives the same `PublishContext`. Participants decide from the context whether the publish
+concerns them. A writer can expose stage `ready` and an `enable_writes()` method. The coordinator records
+`committed` before granting that permission. After commit only service resumption is allowed.
+`NullParticipant` does nothing at every point.
 
 Dependencies: Python standard library.
 """

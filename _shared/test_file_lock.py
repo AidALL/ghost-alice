@@ -128,7 +128,7 @@ class FileLockTests(unittest.TestCase):
                 with file_lock.exclusive(path, must_lock=True) as held:
                     self.assertIsNotNone(held)
                     raise RuntimeError('body failed')
-        self.assertEqual([call[1:] for call in calls], [(2, 1, 0, 1), (0, 1, 0, 1)])
+        self.assertEqual([call[1:] for call in calls], [(2, 1, 0, 0), (0, 1, 0, 1)])
         with self.assertRaises(OSError):
             os.fstat(calls[0][0])
         self.assertEqual(path.read_bytes(), b'\0')
@@ -142,6 +142,7 @@ class FileLockTests(unittest.TestCase):
                 with file_lock.exclusive(path, wait=0, must_lock=True):
                     self.fail('contended lock was granted')
             fd = windows.locking.call_args.args[0]
+            self.assertEqual(path.read_bytes(), b"", "a contender cannot initialize the lock before owning it")
             with self.assertRaises(OSError):
                 os.fstat(fd)
             windows.locking.side_effect = OSError(errno.ENOLCK, 'unsupported')

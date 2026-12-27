@@ -42,6 +42,7 @@ import runtime_config
 import content_digest
 import installed_payload
 from installed_payload import inventory_destination, read_inventory
+from source_reference import io_path
 from text_lines import split_lines
 
 REMOVABLE_TARGET_OWNERSHIPS = {
@@ -982,7 +983,7 @@ def _quarantine_then_remove(
     if path.is_symlink():
         os.symlink(os.readlink(path), target_backup)
     elif path.is_dir():
-        shutil.copytree(path, target_backup, symlinks=True)
+        shutil.copytree(path, io_path(target_backup, walk=True), symlinks=True)
     else:
         shutil.copy2(path, target_backup)
     return _apply_remove_action(item, path, reason=reason, backup_path=target_backup)
@@ -1174,13 +1175,15 @@ def _apply_support_artifact_item(item, *, state_path: Path | None = None):
             os.symlink(os.readlink(path), target_backup)
             shutil.copystat(path, target_backup, follow_symlinks=False)
         elif path.is_dir():
-            shutil.copytree(path, target_backup, symlinks=True)
+            # The extra recovery components can exceed MAX_PATH even with a
+            # short original. Keep the ordinary path in reports and receipts.
+            shutil.copytree(path, io_path(target_backup, walk=True), symlinks=True)
         else:
             shutil.copy2(path, target_backup)
         # copystat may silently skip unsupported link timestamps. Check every
         # root/nested link against its pre-copy metadata before deleting the tree.
         for relative, original_mtime in original_links:
-            copied_link = target_backup / relative
+            copied_link = io_path(target_backup / relative)
             if not copied_link.is_symlink() or copied_link.lstat().st_mtime_ns != original_mtime:
                 item.update(action="manual-review", reason="recovery-link-time-not-preserved",
                             backup_path=target_backup.as_posix(), link_path=(path / relative).as_posix())
@@ -1926,7 +1929,7 @@ def _retain_dependencies(items, targets, addons, hooks, *, applied, manifest_ava
     for record, _ in unresolved:
         if record is not None:
             names.update(record.get('depends_on_core', []))
-            paths.update(entry['target'] for entry in record.get('provided', [])
+            paths.update(installed_payload.target_key(entry['target']) for entry in record.get('provided', [])
                          if isinstance(entry, dict) and isinstance(entry.get('target'), str))
     for target, item in targets:
         reason = None
@@ -1934,7 +1937,9 @@ def _retain_dependencies(items, targets, addons, hooks, *, applied, manifest_ava
                 or target.get('owner') == 'addon' or target.get('addon_id')
                 or any(str(target.get('dest_path', '')) in command for command in commands)):
             reason = 'hook-detach-unresolved'
-        elif unreadable or target.get('target_name') in names or target.get('dest_path') in paths:
+        elif (unreadable or target.get('target_name') in names
+              or (isinstance(target.get('dest_path'), str)
+                  and installed_payload.target_key(target['dest_path']) in paths)):
             reason = 'addon-removal-unresolved'
         if reason and item.get('action') in {'would-remove', 'would-quarantine-remove', 'would-release-reference'}:
             item.update(action='manual-review', reason=reason)
@@ -2024,11 +2029,15 @@ def build_report(args: argparse.Namespace) -> dict[str, Any]:
             record, result = None, dict(addon_id=addon_id, status='error', items=[], errors=exception_lines(error))
         addons.append((record, result))
         items.extend(item for item in result['items'] if item.get('kind') == 'addon-target')
-    addon_paths = {item['target'] for item in items if item.get('target')}
+    # Sidecars use native paths. Inventory keys use slashes. Compare the
+    # destination slots, never the directories their links happen to reach.
+    addon_paths = {installed_payload.target_key(item['target']) for item in items
+                   if isinstance(item.get('target'), str) and item['target']}
     for target in (manifest or {}).get('targets', []):
         if not isinstance(target, dict):
             items.append(dict(kind='install-target', action='manual-review', reason='invalid-target-record'))
-        elif target.get('dest_path') not in addon_paths:
+        elif (not isinstance(target.get('dest_path'), str)
+              or installed_payload.target_key(target['dest_path']) not in addon_paths):
             item = _target_item(target, manifest=manifest, manifest_path=args.install_state_manifest,
                                 platform=args.platform, purge_modified=getattr(args, 'purge_modified', False))
             items.append(item)

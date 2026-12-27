@@ -22,6 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "_shared"))
 import uninstall_cleanup as cleanup
 from installer_testing import checkout_copy, destination_fixture, installer_home_effects, installer_env, installer_observations  # noqa: E402
+from symlink_testing import fixture_symlink  # noqa: E402
 import install_destination
 from installer import gateway_participant
 
@@ -203,7 +204,9 @@ class SelectedManagementRetirementTest(unittest.TestCase):
         peer = self.manifest.with_name('claude.json')
         peer.write_bytes(b'{bad')
         items = cleanup.retire_unused_management('codex', self.manifest)
-        self.assertTrue(any(item.get('removal_incomplete') and str(peer) in str(item) for item in items), items)
+        self.assertTrue(any(item.get('removal_incomplete') and (
+            peer.as_posix() in str(item.get('detail', '')).replace('\\', '/') or Path(item.get('path', '')) == peer
+        ) for item in items), items)
         self.assertTrue(self.command.exists() and self.runtime.exists() and self.manifest.exists())
         self.assertEqual(peer.read_bytes(), b'{bad')
 
@@ -246,8 +249,8 @@ class SelectedManagementRetirementTest(unittest.TestCase):
         record['targets'][str(self.command)]['used_by'] = None
         path.write_text(json.dumps(record))
         items = cleanup.retire_unused_management('codex', self.manifest)
-        kept = {row['path'] for row in items if row.get('removal_incomplete')}
-        self.assertTrue({str(path), str(self.manifest), str(self.runtime), str(self.command)} <= kept, items)
+        kept = {Path(row['path']) for row in items if row.get('removal_incomplete')}
+        self.assertTrue({path, self.manifest, self.runtime, self.command} <= kept, items)
         self.assertTrue(self.command.exists())
         self.assertTrue(self.runtime.exists())
         # Missing inventory must not enter a raw membership lookup before validation.
@@ -291,8 +294,8 @@ class SelectedManagementRetirementTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertFalse(result['hooks_detached'])
         self.assertTrue(hooks.called)
-        paths = {row.get('path') for row in result['items']}
-        self.assertTrue({str(payload), str(self.runtime), str(self.command)} <= paths, result)
+        paths = {Path(row['path']) for row in result['items'] if row.get('path')}
+        self.assertTrue({payload, self.runtime, self.command} <= paths, result)
         self.assertTrue(self.command.exists())
         self.assertTrue(self.runtime.exists())
 
@@ -442,7 +445,7 @@ class SelectedManagementRetirementTest(unittest.TestCase):
             if row.get('target_name') in {'management-command', 'runtime-core'}:
                 self.assertEqual(row['action'], 'reference-released')
                 self.assertTrue(Path(row['path']).exists())
-                self.assertEqual(installed_payload.read(self.ghost)['targets'][row['path']]['used_by'], ['claude'])
+                self.assertEqual(installed_payload.read(self.ghost)['targets'][str(Path(row['path']))]['used_by'], ['claude'])
         self.assertFalse(self.manifest.exists(), 'Committed metadata removal must not be reported as unexecuted')
         committed = installed_payload.path(self.ghost).read_bytes()
         retried = cleanup.retire_unused_management('codex', self.manifest)
@@ -478,7 +481,7 @@ class SelectedManagementRetirementTest(unittest.TestCase):
 
     def test_changed_runtime_preserves_its_record_and_retry_inventory(self):
         import installed_payload
-        (self.runtime / 'foreign-link').symlink_to(self.home / 'user-file')
+        fixture_symlink((self.runtime / 'foreign-link'), self.home / 'user-file')
         items = cleanup.retire_unused_management('codex', self.manifest)
         self.assertTrue(any(item.get('removal_incomplete') for item in items), items)
         self.assertTrue(self.manifest.exists())
@@ -749,7 +752,7 @@ class FinalManagementRetryTest(unittest.TestCase):
         pending, content = self._leave_pending_source()
         elsewhere = self.home / 'elsewhere.json'
         pending.rename(elsewhere)
-        pending.symlink_to(elsewhere)
+        fixture_symlink(pending, elsewhere)
         self._remove()
         self.assertIn(str(pending), self.output)
         self.assertEqual((pending.is_symlink(), elsewhere.read_bytes()), (True, content))
@@ -921,7 +924,7 @@ class FinalManagementRetryTest(unittest.TestCase):
         import install_transaction
         apply = cleanup._apply_managed_support
         def edited(item, platform, state_path):
-            if item.get('path') == str(self.command):
+            if Path(item.get('path', '')) == self.command:
                 self.command.write_text('external edit after snapshot')
             return apply(item, platform, state_path)
         with mock.patch.object(cleanup, '_apply_managed_support', edited):
@@ -1062,7 +1065,7 @@ class FinalManagementRetryTest(unittest.TestCase):
             for path, entry in installed_payload.read(self.ghost)['targets'].items()}})
         with mock.patch.object(install_transaction, 'cleanup_completed', side_effect=PermissionError('cleanup denied')):
             self._remove(selected=True)
-        journals = [install_transaction.Journal.load(self.ghost, row['path'].split('/')[-1])
+        journals = [install_transaction.Journal.load(self.ghost, Path(row['path']).name)
                     for row in self.items if row.get('target_name') == 'publish-rollbacks']
         self.assertEqual(len(journals), 1, self.items)
         journal = journals[0]
@@ -1082,9 +1085,9 @@ class FinalManagementRetryTest(unittest.TestCase):
         self._remove()
         self.assertEqual(self.code, 0, self.output)
         root = self.ghost / 'rollbacks'
-        row = next(item for item in self.items if item.get('path') == str(root))
+        row = next(item for item in self.items if item.get('path') == root.as_posix())
         self.assertEqual(row.get('shared_platforms'), ['claude'])
-        self.assertIn(str(root), self.output)
+        self.assertIn(root.as_posix(), self.output.replace('\\', '/'))
         self.assertTrue(root.is_dir(), row)
         self._remove()
         self.assertEqual(self.code, 0, self.output)
@@ -1103,9 +1106,9 @@ class FinalManagementRetryTest(unittest.TestCase):
         root = self.ghost / 'rollbacks'
         self.assertEqual(self.code, 1)
         self.assertTrue(root.is_dir())
-        row = next(item for item in self.items if item.get('path') == str(root))
+        row = next(item for item in self.items if item.get('path') == root.as_posix())
         self.assertEqual(row['action'], 'manual-review', row)
-        self.assertIn(str(root), self.output)
+        self.assertIn(root.as_posix(), self.output.replace('\\', '/'))
         self._remove()
         self.assertEqual(self.code, 0, self.output)
         self.assertFalse(root.exists())
@@ -1131,7 +1134,7 @@ class FinalManagementRetryTest(unittest.TestCase):
         self._remove()
         self.assertEqual(self.code, 1, self.output)
         for path in [pending, *changes]:
-            self.assertIn(str(path), self.output)
+            self.assertIn(path.as_posix(), self.output.replace('\\', '/'))
             self.assertTrue(path.exists())
         self.assertIn('run the same removal command', self.output)
 
@@ -1142,7 +1145,7 @@ class FinalManagementRetryTest(unittest.TestCase):
         outside.mkdir()
         config = outside / 'config.toml'
         config.write_text('[features]\nhooks = true\n')
-        config_dir.symlink_to(outside, target_is_directory=True)
+        fixture_symlink(config_dir, outside, target_is_directory=True)
         change = self.manifest.with_name('codex-hook-feature-change.json')
         change.write_text(json.dumps(dict(schema_version='codex-hook-feature-change.v1', kind='codex_hooks_feature_flag',
             path=(config_dir / 'config.toml').as_posix(), before_state='false', after_state='true')))
@@ -1163,7 +1166,7 @@ class FinalManagementRetryTest(unittest.TestCase):
             self.assertTrue(self.manifest.is_file())
             self.assertTrue(personal.is_file())
             self.assertEqual(personal.read_text(), 'my file')
-            row = next(item for item in self.items if item.get('path') == str(events))
+            row = next(item for item in self.items if item.get('path') == events.as_posix())
             self.assertEqual(row['reason'], 'support-artifact-not-regular-file')
 
     def test_selected_retry_cleans_only_its_restored_final_boundary(self):
@@ -1200,11 +1203,11 @@ class FinalManagementRetryTest(unittest.TestCase):
         self.manifest.write_text(json.dumps(manifest))
         self._remove(selected=True)
         self.assertTrue(self.manifest.is_file(), self.items)
-        self.assertTrue(any(row.get('path') == str(self.manifest) and row['action'] == 'manual-review'
+        self.assertTrue(any(row.get('path') == self.manifest.as_posix() and row['action'] == 'manual-review'
                             for row in self.items), self.items)
         self._remove()
         self.assertEqual(self.code, 1, self.output)
-        self.assertIn(str(orphan), self.output)
+        self.assertIn(orphan.as_posix(), self.output.replace('\\', '/'))
         self.assertEqual((orphan / 'SKILL.md').read_text(), 'personal skill')
 
     def _interrupt_final_cleanup(self, stage):
@@ -1250,7 +1253,7 @@ class FinalManagementRetryTest(unittest.TestCase):
         self._remove()
         self.assertEqual(self.code, 0, self.output)
         self.assertFalse(root.exists())
-        row = next(item for item in self.items if item.get('path') == str(root))
+        row = next(item for item in self.items if item.get('path') == root.as_posix())
         self.assertTrue((Path(row['backup_path']) / folder.name).is_dir(), row)
 
     def test_selected_journal_cleanup_leaves_empty_root_for_full_removal(self):
@@ -1362,15 +1365,16 @@ class ConfigurationRecoveryTest(unittest.TestCase):
             stack.enter_context(mock.patch.object(gateway_participant, 'removal',
                 side_effect=lambda *args, **kwargs: dict(kind='context-gateway', action='missing')))
             config = root / '.codex/config.toml'
+            project = (root / 'project').as_posix()
             config.parent.mkdir()
-            config.write_text(current_config if current_config is not None else
-                              '[features]\nhooks = true\n[projects."/project"]\ntrust_level = "trusted"\n')
+            config.write_text(current_config.replace('/project', project) if current_config is not None else
+                              f'[features]\nhooks = true\n[projects."{project}"]\ntrust_level = "trusted"\n')
             if kind == 'feature':
-                change = dict(kind='codex_hooks_feature_flag', path=str(config),
+                change = dict(kind='codex_hooks_feature_flag', path=config.as_posix(),
                               before_state=before_state or 'false', after_state='true')
                 record_name, owner_kind = 'codex-hook-feature-change.json', 'codex-hook-feature-config'
             elif kind == 'trust':
-                change = dict(kind='codex_project_trust', path=str(config), project_path='/project',
+                change = dict(kind='codex_project_trust', path=config.as_posix(), project_path=project,
                               before_state=before_state or 'untrusted', after_state='trusted')
                 record_name, owner_kind = 'codex-project-trust-change.json', 'codex-project-trust-config'
             else:
@@ -1616,7 +1620,7 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
         self.assertIn('codex', seen)
         self.assertEqual(self.cleanup_code, 1)
         self.assertTrue(source.exists())
-        with mock.patch.object(hosts, 'observe_writers', side_effect=lambda platforms: {
+        with mock.patch.object(hosts, 'observe_writers', side_effect=lambda platforms, **kwargs: {
                 host: hosts.WriterObservation('absent') for host in platforms}):
             self._support()
         self.assertEqual(self.cleanup_code, 0)
@@ -1699,7 +1703,7 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
         with mock.patch.object(install_transaction, 'cleanup_completed', side_effect=OSError('cleanup-input-denied')):
             self._support()
         self.assertEqual(self.cleanup_code, 1)
-        self.assertIn(str(self.ghost / 'rollbacks'), self.cleanup_output)
+        self.assertIn((self.ghost / 'rollbacks').as_posix(), self.cleanup_output.replace('\\', '/'))
         self.assertIn('cleanup-input-denied', self.cleanup_output)
 
     def _check_absent_source_with_rejected_finished_journal(self, *, invalid_inactive_host=False):
@@ -1725,7 +1729,7 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
         self.assertEqual({path: path.read_bytes() for path in destination.iterdir()}, before)
         archived = Path(support['publish-rollbacks']['backup_path']) / self.publish_rollbacks.name / 'journal.json'
         self.assertEqual(archived.read_bytes(), original)
-        self.assertIn(str(archived.parent), self.cleanup_output)
+        self.assertIn(archived.parent.as_posix(), self.cleanup_output.replace('\\', '/'))
         if invalid_inactive_host:
             self.assertEqual(config.read_bytes(), config_before)
 
@@ -1814,7 +1818,11 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
         (source / 'session.json').write_bytes(b'{"records":["before move"]}\n')
         shutil.copyfile(source / 'session.json', destination / 'session.json')
         (destination / 'new-session.json').write_bytes(b'{"records":["after move"]}\n')
-        (destination / 'ghost-state.sqlite3').write_bytes(b'destination database fixture\n')
+        import sqlite3
+        with contextlib.closing(sqlite3.connect(destination / 'ghost-state.sqlite3')) as conn:
+            conn.execute('CREATE TABLE marker (v TEXT)')
+            conn.execute("INSERT INTO marker VALUES ('destination database fixture')")
+            conn.commit()
         config = self.ghost / 'config.json'
         saved = json.loads(config.read_text()) if config.exists() else {}
         saved['retired_ledger_roots'] = [str(source.resolve())]
@@ -1842,6 +1850,23 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
         directory = self.ghost / 'addons/codex'
         addon_registry.write_record(record, addons_dir=directory)
         return target, addon_registry.sidecar_path('fixture', addons_dir=directory)
+
+    def test_manifest_and_native_addon_paths_schedule_each_destination_once(self):
+        target, sidecar = self._addon_command()
+        manifest = json.loads(self.manifest.read_bytes())
+        # Inventory uses slash paths, while the sidecar stores a native path.
+        dest = target.as_posix() if os.name == 'nt' else f'{target.parent}/./{target.name}'
+        manifest['targets'].append(dict(target_name=target.name, dest_path=dest, install_mode='copy',
+                                        owner='addon', addon_id='fixture'))
+        self.manifest.write_text(json.dumps(manifest), encoding='utf-8')
+        for apply in (False, True):
+            with self.subTest(apply=apply):
+                self._support(apply_changes=apply)
+                rows = [row for row in self.cleanup_report['items']
+                        if Path(row.get('target') or row.get('path') or '') == target]
+                self.assertEqual([row['kind'] for row in rows], ['addon-target'])
+                self.assertEqual(target.exists(), not apply)
+                self.assertEqual(sidecar.exists(), not apply)
 
     def test_skipped_addon_detach_with_absent_core_hooks_retains_files_and_ownership(self):
         target, sidecar = self._addon_command()
@@ -1980,7 +2005,7 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
                 self.assertEqual((row['action'], row['reason']), ('manual-review', 'record-source-cleanup-failed'))
                 self.assertIn('codex', '\n'.join(row['errors']))
                 self.assertIn(str(source.resolve()), self.cleanup_output)
-        with mock.patch.object(hosts, 'observe_writers', side_effect=lambda platforms: {
+        with mock.patch.object(hosts, 'observe_writers', side_effect=lambda platforms, **kwargs: {
                 host: hosts.WriterObservation('absent') for host in platforms}):
             self._support()
         self.assertEqual(self.cleanup_code, 0, self.cleanup_report)
@@ -2010,7 +2035,7 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
                 self.assertEqual(self.cleanup_code, 1)
                 self.assertEqual({path: path.read_bytes() for path in source.iterdir()}, source_before)
                 self.assertEqual({path: path.read_bytes() for path in destination.iterdir()}, destination_before)
-        with mock.patch.object(hosts, 'observe_writers', side_effect=lambda platforms: {
+        with mock.patch.object(hosts, 'observe_writers', side_effect=lambda platforms, **kwargs: {
                 host: hosts.WriterObservation('absent') for host in platforms}):
             self._support()
         self.assertEqual(self.cleanup_code, 0, self.cleanup_report)
@@ -2033,7 +2058,7 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
         (changed/'SKILL.md').write_text('user change')
         hidden = self.rollbacks/'rollback-task-router-20261001T000002Z-1-abcdef14'
         shutil.copytree(target, hidden)
-        (hidden/'attachment').symlink_to('../private-original')
+        fixture_symlink((hidden/'attachment'), '../private-original')
         (target/'SKILL.md').write_text('new')
         self.record.write_text(json.dumps(dict(schema_version=1, targets={str(target): dict(
             name='task-router', kind='skill', provider='core', mode='copy', baseline='recorded',
@@ -2071,7 +2096,7 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
         live.parent.mkdir(parents=True)
         referenced = original / 'nested'
         if mode == 'link':
-            live.symlink_to(os.path.relpath(referenced, live.parent), target_is_directory=True)
+            fixture_symlink(live, os.path.relpath(referenced, live.parent), target_is_directory=True)
         else:
             shutil.copytree(referenced, live)
             write_ownership_marker(live, platform=host, asset_id='dependent',
@@ -2167,7 +2192,7 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
                 if dependency in {'codex', 'claude'}:
                     live = base / dependency / 'skills' / target.name
                     live.parent.mkdir(parents=True)
-                    live.symlink_to(backup, target_is_directory=True)
+                    fixture_symlink(live, backup, target_is_directory=True)
                     inventory = ghost / 'install-state' / f'{dependency}.json'
                     inventory.parent.mkdir(parents=True, exist_ok=True)
                     inventory.write_text(json.dumps(dict(platform=dependency, source_root=str(backup.parent), targets=[dict(
@@ -2301,7 +2326,7 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
         active = saved(versions, {'core/_shared/other.py': 'a' * 64})
         self.record.write_text(json.dumps({'schema_version': 1, 'targets': {}, 'installer': {'active_root': str(active / 'core')}}))
         elsewhere = saved(self.root / 'elsewhere', {'core/_shared/ghost-alice-hook.mjs': digest})
-        (versions / elsewhere.name).symlink_to(elsewhere, target_is_directory=True)
+        fixture_symlink((versions / elsewhere.name), elsewhere, target_is_directory=True)
         (versions / ('b' * 64)).mkdir()
         (versions / ('b' * 64) / 'version.json').write_text('{broken')
         (versions / 'notes.txt').write_text('')
@@ -2469,11 +2494,31 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
             self.assertTrue(path.exists(), str(path))
         report = self._support()
         self.assertEqual(self.cleanup_code, 0)
-        archive = Path(report['publish-rollbacks']['backup_path']) / txid
+        from source_reference import io_path
+        archive = io_path(Path(report['publish-rollbacks']['backup_path']) / txid, walk=True)
+        self.addCleanup(shutil.rmtree, archive, True)
         self.assertFalse((archive / originals[0].name).exists())
         self.assertEqual((archive / originals[1].name / 'SKILL.md').read_text(), 'external change\n')
         self.assertFalse(journal.exists())
         self.assertFalse(self.manifest.exists())
+
+    def test_recovery_copy_can_cross_windows_path_limit_without_changing_report_paths(self):
+        from source_reference import io_path
+        # Keep the source below MAX_PATH. The archive adds several components.
+        name = 'x' * max(1, 224 - len(str(self.pending / '기록' / 'before.txt')))
+        suffix = Path('기록') / name / 'before.txt'
+        original = self.pending / suffix
+        physical = io_path(original)
+        physical.parent.mkdir(parents=True, exist_ok=True)
+        physical.write_bytes(b'preserve this file')
+        self.addCleanup(shutil.rmtree, io_path(self.ghost, walk=True), True)
+        result = self._support()
+        self.assertEqual(self.cleanup_code, 0, self.cleanup_output)
+        backup = Path(result['pending-merges']['backup_path'])
+        self.assertTrue(backup.is_relative_to(self.ghost))
+        self.assertGreater(len(str(backup / suffix)), 260)
+        self.assertEqual(io_path(backup / suffix).read_bytes(), b'preserve this file')
+        self.assertFalse(self.pending.exists())
 
     def test_last_platform_archives_recovery_material_before_removal(self):
         original_times = [(self.pending / "user-original.txt").stat().st_mtime_ns,
@@ -2523,7 +2568,7 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
         archive = Path(item['backup_path'])
         self.assertEqual((archive / 'second.txt').read_text(), 'second original')
         self.assertEqual((archive / 'user-original.txt').read_text(), 'original')
-        self.assertIn(str(archive), self.cleanup_output)
+        self.assertIn(item['backup_path'], self.cleanup_output)
 
     def test_dry_run_keeps_recovery_material_and_creates_no_archive(self):
         before = {p: p.read_bytes() for p in self.ghost.rglob("*") if p.is_file()}
@@ -2603,7 +2648,7 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
         outside.write_text("external original", encoding="utf-8")
         link = self.pending / "source-link"
         try:
-            link.symlink_to(outside)
+            fixture_symlink(link, outside)
         except OSError as exc:
             self.skipTest(f"symlink capability unavailable: {exc}")
         report = self._support()
@@ -2618,7 +2663,7 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
         (outside / "original.txt").write_text("outside original", encoding="utf-8")
         shutil.rmtree(self.pending)
         try:
-            self.pending.symlink_to(outside, target_is_directory=True)
+            fixture_symlink(self.pending, outside, target_is_directory=True)
             os.utime(self.pending, ns=(1234567800000000000, 1234567890000000000), follow_symlinks=False)
         except (OSError, NotImplementedError) as exc:
             self.skipTest(f"symlink timestamp capability unavailable: {exc}")
@@ -2642,7 +2687,7 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
                     report = self._support()
                 self.assertEqual(report["pending-merges"]["action"], "manual-review")
                 self.assertEqual(report["pending-merges"]["reason"], "recovery-junction-needs-review")
-                self.assertEqual(report["pending-merges"]["junction_path"], str(target))
+                self.assertEqual(report["pending-merges"]["junction_path"], target.as_posix())
                 self.assertEqual((self.pending / "user-original.txt").read_text(), "original")
                 self.assertTrue(self.manifest.exists())
                 self.assertTrue(self.record.exists())
@@ -2660,7 +2705,7 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
         outside.mkdir()
         shutil.rmtree(self.pending)
         try:
-            self.pending.symlink_to(outside, target_is_directory=True)
+            fixture_symlink(self.pending, outside, target_is_directory=True)
             os.utime(self.pending, ns=(1234567800000000000, 1234567890000000000), follow_symlinks=False)
         except (OSError, NotImplementedError) as exc:
             self.skipTest(f"symlink timestamp fixture unavailable: {exc}")
@@ -2693,7 +2738,7 @@ class SupportArtifactLifecycleTest(unittest.TestCase):
         outside.write_text("outside original", encoding="utf-8")
         link = self.pending / "nested-link"
         try:
-            link.symlink_to(outside)
+            fixture_symlink(link, outside)
             os.utime(link, ns=(1234567800000000000, 1234567890000000000), follow_symlinks=False)
         except (OSError, NotImplementedError) as exc:
             self.skipTest(f"symlink timestamp fixture unavailable: {exc}")
@@ -3198,7 +3243,7 @@ class UninstallCleanupTest(unittest.TestCase):
                     self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
                     (root / ".codex/config.toml").unlink()
                 # A link without a target cannot be saved before the removal.
-                (root / ".codex/config.toml").symlink_to(root / "no-such-file")
+                fixture_symlink((root / ".codex/config.toml"), root / "no-such-file")
                 report = root / "removal.json"
                 result = subprocess.run([sys.executable, str(UNINSTALL_CLEANUP), "--platform", "codex",
                                          "--install-state-manifest", str(root / ".ghost-alice/install-state/codex.json"),
@@ -3639,7 +3684,7 @@ class UninstallCleanupTest(unittest.TestCase):
                 self.assertEqual(held.returncode, 1, msg=held.stderr + held.stdout)
                 self.assertEqual({path: path.read_bytes() for path in kept}, kept)
                 self.assertTrue(manifest.exists())
-                self.assertIn(config.resolve().as_posix(),
+                self.assertIn(str(config.resolve()),
                               "\n".join(self._source_hook_item(root / "held.json")["errors"]))
                 lock.unlink(missing_ok=True)
                 config.write_bytes(content)
@@ -4127,8 +4172,13 @@ class UninstallCleanupTest(unittest.TestCase):
                 env["USERPROFILE"] = temp_dir
                 env["GHOST_ALICE_LANG"] = "en"
 
+                shell = [pwsh, "-NoLogo", "-NoProfile"]
+                if os.name == "nt":
+                    from installer_testing import powershell_startup_paths
+                    startup_paths = powershell_startup_paths(shell, Path(temp_dir), env)
+
                 result = subprocess.run(
-                    [pwsh, "-NoLogo", "-NoProfile", "-File", str(INSTALL_PS1), *args],
+                    [*shell, "-File", str(INSTALL_PS1), *args],
                     cwd=REPO_ROOT,
                     env=env,
                     capture_output=True,
@@ -4140,7 +4190,10 @@ class UninstallCleanupTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn(f"Unknown option: {args[0]}", result.stdout + result.stderr)
                 # pwsh writes its own state under HOME; the installer wrote nothing.
-                self.assertEqual(installer_home_effects(Path(temp_dir)), [])
+                if os.name == "nt":
+                    self.assertEqual(set(Path(temp_dir).rglob("*")), startup_paths)
+                else:
+                    self.assertEqual(installer_home_effects(Path(temp_dir)), [])
 
     def test_bash_uninstall_without_skill_args_runs_full_apply_cleanup(self) -> None:
         bash = _find_test_bash()
