@@ -20,16 +20,19 @@ import content_digest  # noqa: E402
 import gateway_testing  # noqa: E402
 import install_transaction  # noqa: E402
 import installed_payload  # noqa: E402
+from symlink_testing import fixture_symlink  # noqa: E402
 from installer import gateway_participant  # noqa: E402
 
 
 class ParticipantCase(unittest.TestCase):
     def setUp(self):
+        # The fake service exercises coordination independently of the native Gateway runtime.
+        self.enterContext(mock.patch.object(gateway_participant.gateway, "_require_gateway_runtime", return_value=None))
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.reg = gateway_testing.registered_home(self, self.root)
-        self.env = mock.patch.dict(os.environ, {"HOME": str(self.root)})
+        self.env = mock.patch.dict(os.environ, {"HOME": str(self.root), "USERPROFILE": str(self.root)})
         self.env.start()
         self.addCleanup(self.env.stop)
         self.source = self.root / "src"
@@ -344,7 +347,7 @@ class ListenerObservationTests(ParticipantCase):
         from context_gateway_model import GatewayBlocked
         target = self.root / 'external-state.json'
         self.reg.state_path.rename(target)
-        self.reg.state_path.symlink_to(target)
+        fixture_symlink(self.reg.state_path, target)
         effects = self.effects()
         seen = gateway_participant.loaded_service(effects=effects, platform='darwin')
         related = gateway_participant.listener_binding(seen, [self.root / 'new', self.reg.ledger], effects=effects)
@@ -721,7 +724,8 @@ from installer import gateway_participant, lock
 mode, data_path = sys.argv[2], Path(sys.argv[3])
 data = json.loads(data_path.read_text())
 effects = gateway_testing.FakeEffects(Path(data["home"]), running=data["running"], agent=Path(data["agent"]))
-with mock.patch.object(gateway_participant.gateway, "_effects", return_value=effects), \
+with mock.patch.object(gateway_participant.gateway, "_require_gateway_runtime", return_value=None), \
+        mock.patch.object(gateway_participant.gateway, "_effects", return_value=effects), \
         mock.patch.object(gateway_participant.sys, "platform", "darwin"), \
         mock.patch("subprocess.Popen", side_effect=AssertionError("native subprocess forbidden")):
     if mode == "publish":

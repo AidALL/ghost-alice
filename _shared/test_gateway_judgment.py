@@ -22,6 +22,7 @@ import installed_payload  # noqa: E402
 from context_gateway_model import GatewayBlocked, LABEL  # noqa: E402
 from hook_definitions import PROVIDER  # noqa: E402
 from installer import gateway_participant  # noqa: E402
+from symlink_testing import fixture_symlink  # noqa: E402
 
 HOME = Path("/Users/someone")
 RUNTIME_ROOT = HOME / ".ghost-alice" / "runtime" / "current"
@@ -62,7 +63,7 @@ class JudgmentTests(unittest.TestCase):
             checkout.mkdir(parents=True)
             link = home / ".agents" / "skills" / "task-router"
             link.parent.mkdir(parents=True)
-            link.symlink_to(checkout, target_is_directory=True)
+            fixture_symlink(link, checkout, target_is_directory=True)
             service = dict(SERVICE, runtime_root=str(home / ".ghost-alice" / "runtime" / "current"),
                            config_path=str(home / ".codex" / "config.toml"))
             self.assertFalse(gateway_participant.affects(service, [link]))

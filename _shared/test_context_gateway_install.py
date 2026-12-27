@@ -94,7 +94,7 @@ class ContextGatewayInstallTests(unittest.TestCase):
         self.mocked_install(args, running=True)
         argv = plistlib.loads(self.reg.agent.read_bytes())['ProgramArguments']
         launcher = self.reg.state_dir / 'Ghost-ALICE Context Gateway'
-        self.assertEqual(argv, [str(launcher), '-B', str(self.reg.program), '--config', str(self.reg.state_path)])
+        self.assertEqual(argv, [str(launcher), '-I', '-B', '-X', 'utf8', str(self.reg.program), '--config', str(self.reg.state_path)])
         if os.name == 'posix':
             self.assertEqual(launcher.stat().st_mode & 0o777, 0o700)
             with subprocess.Popen([str(launcher), '-c', 'import os; print(os.getpid())'],
@@ -150,7 +150,7 @@ class ContextGatewayInstallTests(unittest.TestCase):
         self.assertTrue(self.runtime_sync(native))
         argv = plistlib.loads(reg.agent.read_bytes())['ProgramArguments']
         self.assertEqual(argv[0], str(reg.state_dir / 'Ghost-ALICE Context Gateway'))
-        self.assertEqual(argv[1:], plistlib.loads(original[reg.agent])['ProgramArguments'][1:])
+        self.assertEqual(argv[1:], ['-I', '-B', '-X', 'utf8', *plistlib.loads(original[reg.agent])['ProgramArguments'][2:]])
         self.assertEqual(reg.config.read_bytes(), original[reg.config])
         self.assertTrue(native.running)
         self.assertEqual(self.service()['launch_agent_digest'], digest(reg.agent.read_bytes()))
@@ -230,7 +230,7 @@ class ContextGatewayInstallTests(unittest.TestCase):
         argv = plistlib.loads(reg.agent.read_bytes())['ProgramArguments']
         self.assertEqual(Path(argv[0]).name, 'Ghost-ALICE Context Gateway')
         self.assertNotIn(b'/another/python', Path(argv[0]).read_bytes())
-        self.assertEqual(argv[1:], plistlib.loads(before[reg.agent])['ProgramArguments'][1:])
+        self.assertEqual(argv[1:], ['-I', '-B', '-X', 'utf8', *plistlib.loads(before[reg.agent])['ProgramArguments'][2:]])
         self.assertEqual(self.launcher_command(native, '--apply')[1]['status'], 'unchanged')
         self.assertEqual(sum(action[0] == 'start' for action in native.calls), 1)
 
@@ -294,7 +294,7 @@ class ContextGatewayInstallTests(unittest.TestCase):
         self.assertEqual((state['port'], state['ledger_root'], state['codex_dir']),
                          (23456, str(self.reg.ledger), str(self.reg.codex)))
         plist = plistlib.loads(self.reg.agent.read_bytes())
-        self.assertEqual(plist['ProgramArguments'][1:], ['-B', str(self.reg.program), '--config', str(self.reg.state_path)])
+        self.assertEqual(plist['ProgramArguments'][1:], ['-I', '-B', '-X', 'utf8', str(self.reg.program), '--config', str(self.reg.state_path)])
         config = tomllib.loads(self.reg.config.read_text(encoding='utf-8'))
         self.assertEqual(config['model_provider'], PROVIDER)
         self.assertEqual(config['model_providers'][PROVIDER]['base_url'], 'http://127.0.0.1:23456/codex')
@@ -313,7 +313,7 @@ class ContextGatewayInstallTests(unittest.TestCase):
         args, original = self.installation_fixture()
         before = self.service()
         config = self.reg.config
-        config.write_text(config.read_text(encoding='utf-8') + '\n[features]\nhooks=true\n', encoding='utf-8')
+        config.write_bytes(config.read_bytes() + b'\n[features]\nhooks=true\n')
         installed_payload.update(self.reg.ghost, {"service": gateway_testing.service_section(self.reg)})
         before = self.service()
         with patch.object(install.socket, 'socket') as listener:
@@ -375,10 +375,10 @@ class ContextGatewayInstallTests(unittest.TestCase):
                                                                            scope='user-edited')), encoding='utf-8'),
             'provider-block': lambda reg: reg.config.write_text(
                 reg.config.read_text(encoding='utf-8').replace('wire_api = "responses"', 'wire_api = "user-choice"'),
-                encoding='utf-8'),
+                encoding='utf-8', newline='\n'),
             'missing-closing-marker': lambda reg: reg.config.write_text(
                 reg.config.read_text(encoding='utf-8').replace(install.TABLE_END, '# user removed the marker'),
-                encoding='utf-8'),
+                encoding='utf-8', newline='\n'),
             'missing-agent': lambda reg: reg.agent.unlink(),
         }
         for name, mutate in mutations.items():
@@ -416,7 +416,7 @@ class ContextGatewayInstallTests(unittest.TestCase):
                 elif change == 'state-entries':
                     (reg.state_dir / 'state.json').write_text('{"schema_version": "context-gateway.v1"}', encoding='utf-8')
                 else:
-                    reg.config.write_text(planning.render_provider('model="native"\n', 1, 'x'), encoding='utf-8')
+                    reg.config.write_text(planning.render_provider('model="native"\n', 1, 'x'), encoding='utf-8', newline='\n')
                 before = self.snapshot()
                 with patch.object(install, '_service_state') as service, patch.object(install, '_write') as write:
                     with self.assertRaises(ValueError):
@@ -433,7 +433,9 @@ class ContextGatewayInstallTests(unittest.TestCase):
                 target = {'config': reg.config, 'agent': reg.agent}.get(name, reg.state_dir / name)
                 destination = reg.root / ('user-owned-' + name)
                 destination.write_bytes(target.read_bytes())
-                target.unlink(); target.symlink_to(destination)
+                target.unlink()
+                fixture_symlink(target, destination)
+                link_target = target.readlink()
                 before = target.lstat()
                 raw = destination.read_bytes()
                 with patch.object(install, '_service_state') as service, patch.object(install, '_write') as write:
@@ -442,14 +444,16 @@ class ContextGatewayInstallTests(unittest.TestCase):
                 service.assert_not_called(); write.assert_not_called()
                 after = target.lstat()
                 self.assertEqual((target.readlink(), after.st_ino, after.st_mtime_ns),
-                                 (destination, before.st_ino, before.st_mtime_ns))
+                                 (link_target, before.st_ino, before.st_mtime_ns))
                 self.assertEqual(destination.read_bytes(), raw)
 
     def test_a_dangling_codex_config_link_is_preserved(self):
         args, _ = self.installation_fixture()
         config = self.reg.config
         target = self.reg.codex / 'user-managed.toml'
-        config.rename(target); target.unlink(); config.symlink_to(target.name)
+        config.rename(target)
+        target.unlink()
+        fixture_symlink(config, target.name)
         with patch.object(install, '_service_state') as service:
             with self.assertRaisesRegex(ValueError, '[Ss]ymlinked Codex config'):
                 self.mocked_install(args)
@@ -661,11 +665,11 @@ class ContextGatewayInstallTests(unittest.TestCase):
                 if shape == 'linked-state-dir':
                     inside.mkdir()
                     link = self.reg.root / 'linked-state'
-                    link.symlink_to(inside, target_is_directory=True)
+                    fixture_symlink(link, inside, target_is_directory=True)
                     state_dir = link
                 else:
                     link = self.reg.root / 'linked-runtime'
-                    link.symlink_to(self.reg.runtime_root, target_is_directory=True)
+                    fixture_symlink(link, self.reg.runtime_root, target_is_directory=True)
                     state_dir = link / 'gateway-state'
                 original = self.snapshot()
                 with self.assertRaisesRegex(ValueError, 'outside the Core runtime'):
@@ -693,7 +697,7 @@ class ContextGatewayInstallTests(unittest.TestCase):
                 self.assertEqual(self.mocked_install(args)['status'], 'installed')
                 runtime = other if latest else self.reg.runtime_root
                 plist = plistlib.loads(self.reg.agent.read_bytes())
-                self.assertEqual(plist['ProgramArguments'][2], str(runtime / '_shared' / 'context_gateway.py'))
+                self.assertEqual(plist['ProgramArguments'][5], str(runtime / '_shared' / 'context_gateway.py'))
                 self.assertEqual(self.service()['runtime_root'], str(runtime))
 
     def test_the_optional_claude_dir_enters_the_state_file(self):

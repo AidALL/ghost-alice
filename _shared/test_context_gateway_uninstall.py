@@ -31,6 +31,7 @@ from hook_definitions import PROVIDER  # noqa: E402
 from install_hooks import HookStatus
 from installer import report as installer_report
 from installer_testing import destination_fixture, installer_env
+from symlink_testing import fixture_symlink
 
 
 def detached_hooks(platform='claude'):
@@ -152,7 +153,7 @@ class GatewayUninstallTests(RegisteredHomeCase):
 
     def test_the_codex_full_removal_detaches_before_core_targets_and_preserves_adjacent_edits(self):
         config = self.reg.config
-        config.write_text(config.read_text() + '\n[features]\nhooks=true\n')
+        config.write_bytes(config.read_bytes() + b'\n[features]\nhooks=true\n')
         installed_payload.update(self.reg.ghost, {"service": gateway_testing.service_section(self.reg)})
         result, _ = self.report()
         self.assertFalse(self.targets[0]['active'])
@@ -202,7 +203,7 @@ class GatewayUninstallTests(RegisteredHomeCase):
     def test_externally_changed_provider_blocks_are_preserved_and_block_removal(self):
         config = self.reg.config
         changed = config.read_text().replace('wire_api = "responses"', 'wire_api = "user-choice"')
-        config.write_text(changed)
+        config.write_text(changed, encoding='utf-8', newline='\n')
         result, hooks = self.report()
         self.assertEqual(config.read_text(), changed)
         self.assertEqual(self.stops, 0)
@@ -283,10 +284,7 @@ class GatewayUninstallTests(RegisteredHomeCase):
         config.rename(target)
         if dangling:
             target.unlink()
-        try:
-            config.symlink_to(target.name)
-        except OSError as exc:
-            self.skipTest(f'symlink creation unavailable: {exc}')
+        fixture_symlink(config, target.name)
         link = config.lstat()
         link_before = (config.readlink(), link.st_ino, link.st_mode, link.st_mtime_ns)
         target_before = ((target.read_bytes(), target.stat().st_ino, target.stat().st_mode,
@@ -349,10 +347,7 @@ class GatewayUninstallTests(RegisteredHomeCase):
         config.unlink()
         target = self.root / 'dotfiles/config.toml'
         target.parent.mkdir()
-        try:
-            config.symlink_to(target)
-        except OSError as exc:
-            self.skipTest(f'symlink creation unavailable: {exc}')
+        fixture_symlink(config, target)
         for text, code, blocked in [('model="native"\n', 77, True), ('model="native"\n', 113, False),
                                     ('model_provider="ghost_alice_context"\n', 113, False)]:
             with self.subTest(text=text, native_exit=code):
@@ -386,7 +381,10 @@ class GatewayUninstallTests(RegisteredHomeCase):
                 raw = target.read_bytes()
                 destination = self.root / ('linked-user-' + name)
                 destination.write_bytes(raw)
-                target.unlink(); target.symlink_to(destination)
+                link = self.root / ('temporary-link-' + name)
+                fixture_symlink(link, destination)
+                link.replace(target)
+                link_target = target.readlink()
                 before = target.lstat()
                 result, hooks = self.report()
                 self.assertEqual((self.targets, hooks, self.stops), ([], 0, 0))
@@ -394,7 +392,7 @@ class GatewayUninstallTests(RegisteredHomeCase):
                 self.assertIn('Symlinked', result['items'][0]['detail'])
                 after = target.lstat()
                 self.assertEqual((target.readlink(), after.st_ino, after.st_mode, after.st_mtime_ns),
-                                 (destination, before.st_ino, before.st_mode, before.st_mtime_ns))
+                                 (link_target, before.st_ino, before.st_mode, before.st_mtime_ns))
                 self.assertEqual(destination.read_bytes(), raw)
                 target.unlink(); target.write_bytes(raw)
 
@@ -457,7 +455,7 @@ class DetachCommandTests(RegisteredHomeCase):
 
     def test_detach_unregisters_the_service_and_keeps_its_state_dir(self):
         config = self.reg.config
-        config.write_text(config.read_text(encoding='utf-8') + '\n[features]\nhooks=true\n', encoding='utf-8')
+        config.write_bytes(config.read_bytes() + b'\n[features]\nhooks=true\n')
         installed_payload.update(self.reg.ghost, {"service": gateway_testing.service_section(self.reg)})
         result = gateway.detach(apply_changes=True)
         self.assertEqual(result['action'], 'detached')

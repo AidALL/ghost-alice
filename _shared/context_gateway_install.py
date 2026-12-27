@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -26,6 +27,8 @@ import context_gateway_inventory as inventory
 import context_gateway_plan as planning
 import context_gateway_platform as platform
 import installed_payload
+import runtime_resolver
+import service_exec_spec
 import state_retention
 # The tests read the provider rendering, the markers and the native modules through this module.
 from context_gateway_model import (GatewayBlocked, GatewayFailure, GatewayServiceError, LABEL, Request, TABLE_BEGIN,  # noqa: F401
@@ -103,8 +106,9 @@ def install(codex_dir, ledger_root, state_dir, launch_agent, claude_dir=None, *,
         else:
             port, scope = prior['port'], prior['scope']
         now = datetime.now(timezone.utc)
+        launch_interpreter = str(runtime_resolver.stable_launch_path(Path(sys.executable)))
         plan = planning.install_plan(request, observed, prior, service, port=port, scope=scope,
-            interpreter=sys.executable, stamp=now.strftime('%Y%m%dT%H%M%S%fZ'), now=now.isoformat(),
+            interpreter=launch_interpreter, stamp=now.strftime('%Y%m%dT%H%M%S%fZ'), now=now.isoformat(),
             domain=platform.service_domain(request.platform))
         result = execute(plan, io, apply_changes=apply_changes)
         if result.get('status') == 'installed':
@@ -123,15 +127,79 @@ def _keep_recent_backups(home, backups):
     state_retention.apply('gateway-config-backups', backups, protect=[recorded] if recorded else [])
 
 
-def verify_registered_launcher(observed, service, io):
-    """Check the command against the recorded bytes without granting permission to replace a link."""
+def _verify_registered_launcher(observed, service, io):
     state = observed.file(service['state_path'])
     linked = io.snapshot(state.resolved) if state.kind == 'symlink' else None
-    prior, _ = planning.validate_launcher(observed, service, linked_state=linked)
+    return planning.validate_launcher(observed, service, linked_state=linked)
+
+
+def verify_registered_launcher(observed, service, io):
+    """Check the command against the recorded bytes without granting permission to replace a link."""
+    prior, _ = _verify_registered_launcher(observed, service, io)
     return prior
 
 
-def install_launcher(*, apply_changes=False, runtime_root=None):
+def verify_registered_interpreter(observed, service, io) -> runtime_resolver.PythonRuntimeBinding:
+    """Re-verify the registered gateway interpreter's Python 3.14+ / compression.zstd / isolated
+    execution capability before stopping a live service."""
+    state = observed.file(service['state_path'])
+    linked = io.snapshot(state.resolved) if state.kind == 'symlink' else None
+    existing_exe = planning.registered_interpreter(observed, service, linked_state=linked)
+    return _verify_gateway_interpreter(existing_exe, source_label='registered')
+
+
+def _safe_resolve_executable(raw: str | Path | None) -> Path | None:
+    if not raw:
+        return None
+    try:
+        path = Path(raw)
+        return path.resolve() if path.is_absolute() else None
+    except OSError:
+        return None
+
+
+_PROCESS_EXECUTABLE = _safe_resolve_executable(sys.executable)
+
+
+def _probe_gateway_interpreter(exe: str | Path, *, consumer: str = 'gateway'):
+    """Probe `exe` for Gateway compatibility, verifying the running interpreter in-process without a subprocess."""
+    candidate = Path(exe)
+    try:
+        resolved = candidate.resolve()
+        current_targets = {item for item in (_PROCESS_EXECUTABLE, _safe_resolve_executable(sys.executable)) if item is not None}
+        same_as_current = candidate.is_absolute() and resolved in current_targets
+    except OSError:
+        same_as_current = False
+    if same_as_current:
+        if os.name == 'posix' and not os.access(candidate, os.X_OK):
+            return False, None, 'not_executable'
+        version = (sys.version_info.major, sys.version_info.minor, sys.version_info.micro)
+        try:
+            _require_gateway_runtime()
+        except RuntimeError as exc:
+            return False, version, str(exc)
+        return True, version, 'ok'
+    return runtime_resolver.probe_python_capability(candidate, consumer=consumer)
+
+
+def _verify_gateway_interpreter(candidate: str | Path, *, source_label: str) -> runtime_resolver.PythonRuntimeBinding:
+    """Re-verify that `candidate` exists and passes Gateway's Python 3.14+ / compression.zstd / -I -B -X utf8 check."""
+    binding = runtime_resolver.resolve_python_runtime(
+        consumer='gateway',
+        explicit_path=candidate,
+        env={},
+        probe_fn=_probe_gateway_interpreter,
+        search_system_paths=False,
+    )
+    if binding.registered_status != 'valid' or binding.launch_path is None:
+        raise GatewayBlocked(
+            f'The {source_label} gateway Python runtime is unavailable or incompatible '
+            f'({binding.registered_status}: {binding.detail})'
+        )
+    return binding
+
+
+def install_launcher(*, apply_changes=False, runtime_root=None, interpreter=None):
     """Upgrade the recorded command. A Core publish only selects a gateway using its runtime."""
     if sys.platform != 'darwin':
         raise GatewayBlocked('The gateway launcher requires macOS')
@@ -145,10 +213,25 @@ def install_launcher(*, apply_changes=False, runtime_root=None):
             raise GatewayBlocked('Register the gateway before updating its launcher')
         observed = inventory.registration(service, io, include_config=False)
         if runtime_root is not None and observed.file(service['state_path']).kind == 'symlink':
-            prior = verify_registered_launcher(observed, service, io)
-            return dict(status='unchanged' if 'launcher_digest' in prior else 'linked-state', service=LABEL)
+            prior, plist = _verify_registered_launcher(observed, service, io)
+            parsed = service_exec_spec.parse_gateway_argv(plist['ProgramArguments'])
+            current = ('launcher_digest' in prior and parsed is not None
+                       and service_exec_spec.is_current_gateway_spec(parsed))
+            return dict(status='unchanged' if current else 'linked-state', service=LABEL)
+        prior, plist = planning.validate_launcher(observed, service)
+        parsed = service_exec_spec.parse_gateway_argv(plist['ProgramArguments'])
+        if (interpreter is None and 'launcher_digest' in prior and parsed is not None
+                and service_exec_spec.is_current_gateway_spec(parsed)):
+            planning.registered_interpreter(observed, service)
+            return dict(status='unchanged', service=LABEL)
+        if interpreter is not None:
+            binding = _verify_gateway_interpreter(interpreter, source_label='selected')
+        else:
+            existing_exe = planning.registered_interpreter(observed, service)
+            binding = _verify_gateway_interpreter(existing_exe, source_label='registered')
+        target_interpreter = binding.launch_path
         plan = planning.launcher_plan(observed, service, domain=platform.service_domain(sys.platform),
-                                      now=datetime.now(timezone.utc).isoformat())
+                                      now=datetime.now(timezone.utc).isoformat(), interpreter=target_interpreter)
         if plan is None:
             return dict(status='unchanged', service=LABEL)
         return execute(plan, io, apply_changes=apply_changes)

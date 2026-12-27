@@ -26,6 +26,7 @@ import context_gateway_install as gateway
 import context_gateway_inventory
 import context_gateway_platform as gateway_platform
 import installed_payload
+import service_exec_spec
 from context_gateway_model import GatewayBlocked, GatewayFailure, GatewayServiceError
 from context_gateway_plan import valid_state
 from context_gateway_transaction import owned_service_state
@@ -45,13 +46,15 @@ def _host(platform: str | None) -> str:
     return sys.platform if platform is None else platform
 
 
-def upgrade_launcher(runtime_root: Path) -> None:
+def upgrade_launcher(runtime_root: Path, *, interpreter: str | Path | None = None) -> None:
     """Migrate the matching macOS job under the install lock after a committed runtime publish."""
     if sys.platform == 'darwin':
         try:
-            result = gateway.install_launcher(apply_changes=True, runtime_root=runtime_root)
+            result = gateway.install_launcher(apply_changes=True, runtime_root=runtime_root, interpreter=interpreter)
             if result['status'] == 'linked-state':
                 report.warn("Gateway state is a symlink. Keeping the registered Python command to preserve the link.")
+        except GatewayBlocked as exc:
+            raise GatewayBlocked(f'{exc.code}: {exc}', code=exc.code, exit_code=exc.exit_code) from exc
         except (GatewayFailure, GatewayServiceError) as exc:
             raise ValueError(f'{exc.code}: {exc}') from exc
 
@@ -168,13 +171,20 @@ class GatewayParticipant:
         self.affected = self.was_running = self.stopped = self.started = False
         self.stop_attempted = self.recovering = False
 
-    def prepare_ledger_retarget(self, old_root: Path, new_root: Path) -> tuple[dict[Path, bytes], dict]:
-        """Prepare this registered listener's new ledger binding without service effects."""
-        from context_gateway_model import digest, encoded
+    def registered_listener_state(self) -> dict:
+        """Read the verified startup binding, including when the service is currently stopped."""
+        from context_gateway_model import digest
         path = Path(self.service['state_path'])
         raw, state = _listener(path)
         if digest(raw) != self.service['state_digest']:
             raise GatewayBlocked('Gateway state changed outside the installer; preserve it before ledger migration')
+        return state
+
+    def prepare_ledger_retarget(self, old_root: Path, new_root: Path) -> tuple[dict[Path, bytes], dict]:
+        """Prepare this registered listener's new ledger binding without service effects."""
+        from context_gateway_model import digest, encoded
+        path = Path(self.service['state_path'])
+        state = self.registered_listener_state()
         if Path(state['ledger_root']).resolve() not in (old_root, new_root):
             return {}, dict(self.service)
         state.update(ledger_root=str(new_root), ghost_root=str(self.ghost_root))
@@ -193,6 +203,8 @@ class GatewayParticipant:
             self.was_running = owned_service_state(self.effects, self.domain, self.agent) == "running"
         except Exception as exc:
             raise GatewayServiceError("Service state is unavailable; no installed artifacts changed") from exc
+        if self.was_running:
+            gateway.verify_registered_interpreter(observed, self.service, self.effects)
         if ctx.checkpoint is None:
             raise GatewayBlocked("Gateway publish needs a transaction recovery checkpoint before service effects")
         ctx.checkpoint("gateway", {"service": dict(self.service), "was_running": self.was_running})
@@ -312,8 +324,8 @@ class LoadedService:
 
 def loaded_service(*, effects=None, platform: str | None = None) -> LoadedService:
     """Ask launchd once whether a service with the gateway's label is loaded and, when it is, read the program
-    its plist runs (`ProgramArguments[2]` of five arguments). A removal without a `service` section and the
-    install report both read launchd through this function. Off macOS nothing is asked."""
+    its plist runs via `service_exec_spec` (legacy 5-arg `-B` or v2 8-arg `-I -B -X utf8`). A removal without a
+    `service` section and the install report both read launchd through this function. Off macOS nothing is asked."""
     platform = _host(platform)
     if platform != "darwin":
         return LoadedService("absent")
@@ -332,11 +344,16 @@ def loaded_service(*, effects=None, platform: str | None = None) -> LoadedServic
     except (OSError, ValueError, plistlib.InvalidFileException):
         parsed = None
     argv = parsed.get("ProgramArguments") if isinstance(parsed, dict) else None
-    if not isinstance(argv, list) or len(argv) != 5 or not isinstance(argv[2], str) or not Path(argv[2]).is_absolute():
+    if not isinstance(argv, list):
         return LoadedService("unreadable", detail=f"{observed.agent} names no absolute program")
-    state_path = (Path(argv[4]) if argv[3] == '--config' and isinstance(argv[4], str)
-                  and Path(argv[4]).is_absolute() and Path(argv[2]).name == 'context_gateway.py' else None)
-    return LoadedService("loaded", program=Path(argv[2]), state_path=state_path, pid=observed.pid)
+    spec = service_exec_spec.parse_gateway_argv(argv)
+    if spec is not None:
+        state_path = spec.state_path if spec.program.name == 'context_gateway.py' else None
+        return LoadedService("loaded", program=spec.program, state_path=state_path, pid=observed.pid)
+    program = service_exec_spec.parse_gateway_program(argv)
+    if program is not None:
+        return LoadedService("loaded", program=program, state_path=None, pid=observed.pid)
+    return LoadedService("unreadable", detail=f"{observed.agent} names no absolute program")
 
 
 @dataclass(frozen=True)

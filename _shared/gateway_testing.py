@@ -9,7 +9,7 @@ registration command defines them, independently of the production code, so the 
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -125,7 +125,7 @@ def registered_home(testcase, root: Path, *, service: bool = True, lock: bool = 
     }
     installed_payload.update(ghost, {"targets": targets, "installer": {"commit": "c0ffee", "schema_version": 1}})
     if not service:
-        reg.config.write_text('model="native"\n', encoding="utf-8")
+        reg.config.write_bytes(b'model="native"\n')
         return reg
     state = {"schema_version": "context-gateway.v1", "port": PORT, "scope": SCOPE, "ledger_root": str(ledger),
              "codex_dir": str(codex), "usage_log": str(state_dir / "usage.jsonl")}
@@ -137,7 +137,8 @@ def registered_home(testcase, root: Path, *, service: bool = True, lock: bool = 
              "RunAtLoad": True, "StandardOutPath": str(state_dir / "service.log"),
              "StandardErrorPath": str(state_dir / "service.log"), "WorkingDirectory": str(state_dir)}
     agent.write_bytes(plistlib.dumps(plist))
-    reg.config.write_text(render_provider('model="native"\n', PORT, SCOPE), encoding="utf-8")
+    # The macOS service fingerprints the exact LF-delimited provider blocks.
+    reg.config.write_bytes(render_provider('model="native"\n', PORT, SCOPE).encode("utf-8"))
     installed_payload.update(ghost, {"service": service_section(reg)})
     return reg
 
@@ -150,7 +151,6 @@ class FakeEffects:
     service section like the platform does.
     """
 
-    snapshot = staticmethod(platform.snapshot)
     children = staticmethod(platform.Platform.children)
     mkdir = staticmethod(platform.Platform.mkdir)
     unlink = staticmethod(platform.Platform.unlink)
@@ -163,6 +163,7 @@ class FakeEffects:
         self.ready_answers = list(ready) if isinstance(ready, (list, tuple)) else [ready]
         self.stop_error, self.start_error, self.record_error = stop_error, start_error, record_error
         self.calls: list[tuple] = []
+        self._written_modes = {}
         self.pid = 4242
         self.listener = None
         if running:
@@ -212,9 +213,19 @@ class FakeEffects:
         self.calls.append(("ready", state["port"], answer))
         return answer
 
+    def snapshot(self, path, *, content=True):
+        item = platform.snapshot(path, content=content)
+        written = self._written_modes.get(item.path)
+        if written and written[0] == item.identity:
+            return replace(item, mode=written[1])
+        return item
+
     def write(self, path, raw, mode=0o600):
         self.calls.append(("write", Path(path)))
         platform.write(path, raw, mode)
+        if os.name == "nt":
+            # Windows cannot represent launchd's POSIX mode. Retain only the mode of the file this double wrote.
+            self._written_modes[Path(path)] = (platform.snapshot(path, content=False).identity, mode)
 
     def record(self, section):
         self.calls.append(("record", None if section is None else "service"))
@@ -229,5 +240,5 @@ class FakeEffects:
 def service_environment(home: Path) -> dict[str, str]:
     """`HOME` set to the fixture home, with the host variables that would move it removed."""
     env = {key: value for key, value in os.environ.items() if key not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME")}
-    env["HOME"] = str(home)
+    env["HOME"] = env["USERPROFILE"] = str(home)
     return env

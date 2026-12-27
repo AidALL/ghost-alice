@@ -11,13 +11,14 @@ import hashlib
 import json
 from pathlib import Path
 import plistlib
-import re
+import shlex
 import codex_config_toml as tomllib
 
 from context_gateway_model import (GatewayBlocked, LABEL, Mutation, Plan, Preparation, TABLE_BEGIN, TABLE_END,
     TOP_BEGIN, TOP_END, digest, encoded)
 from hook_definitions import PROVIDER
 from macos_launcher import GATEWAY_NAME, python_launcher
+from service_exec_spec import build_gateway_argv, is_current_gateway_spec, parse_gateway_argv
 
 
 def regular(item, *, codex=False):
@@ -52,13 +53,44 @@ def valid_state(value):
     return value
 
 
+def _iter_block_spans(text, begin, end, *, leading_newline=False):
+    start_token = ('\n' if leading_newline else '') + begin + '\n'
+    end_token = '\n' + end + '\n'
+    cursor = 0
+    while True:
+        start = text.find(start_token, cursor)
+        if start == -1:
+            return
+        body_start = start + len(start_token)
+        close = text.find(end_token, body_start)
+        if close == -1:
+            return
+        finish = close + len(end_token)
+        yield start, finish
+        cursor = finish
+
+
+def _find_blocks(text, begin, end):
+    return [text[start:finish] for start, finish in _iter_block_spans(text, begin, end)]
+
+
+def _strip_blocks(text, begin, end, *, leading_newline=False):
+    parts = []
+    cursor = 0
+    for start, finish in _iter_block_spans(text, begin, end, leading_newline=leading_newline):
+        parts.append(text[cursor:start])
+        cursor = finish
+    parts.append(text[cursor:])
+    return ''.join(parts)
+
+
 def provider_blocks(text):
     """The two managed provider blocks of a Codex `config.toml` as they stand in `text`, markers included;
     empty when a block is missing or lacks its closing marker. The record's `config_block_digest` is the
     digest of this text."""
     found = []
     for begin, end in ((TOP_BEGIN, TOP_END), (TABLE_BEGIN, TABLE_END)):
-        found.extend(re.findall(re.escape(begin) + r'\n.*?\n' + re.escape(end) + r'\n', text, flags=re.S))
+        found.extend(_find_blocks(text, begin, end))
     return ''.join(found)
 
 
@@ -137,6 +169,56 @@ def validate_install(request, inventory, service):
     return prior
 
 
+def _require_interpreter(target, launcher):
+    text = str(target) if isinstance(target, (str, Path)) else ''
+    if not text or not Path(text).is_absolute() or not text.isprintable():
+        raise GatewayBlocked('A gateway launcher needs an absolute Python path without control characters')
+    candidate = Path(text)
+    if candidate == launcher.path or candidate == launcher.resolved:
+        raise GatewayBlocked('Gateway launcher must not exec itself: ' + str(launcher.path))
+    return text
+
+
+def parse_launcher_interpreter(raw: bytes | None) -> str | None:
+    """Extract the absolute Python interpreter path from a managed macOS launcher script."""
+    if not isinstance(raw, (bytes, bytearray)):
+        return None
+    try:
+        text = bytes(raw).decode('utf-8')
+    except UnicodeDecodeError:
+        return None
+    lines = text.splitlines()
+    if len(lines) != 2 or lines[0] != '#!/bin/sh' or not lines[1].startswith('exec ') or not lines[1].endswith(' "$@"'):
+        return None
+    try:
+        tokens = shlex.split(lines[1], posix=True)
+    except ValueError:
+        return None
+    if len(tokens) != 3 or tokens[0] != 'exec' or tokens[2] != '$@':
+        return None
+    candidate = tokens[1]
+    if not candidate or not candidate.isprintable() or not Path(candidate).is_absolute():
+        return None
+    return candidate
+
+
+def registered_interpreter(inventory, service, *, linked_state=None) -> str:
+    """Return the underlying Python interpreter path from a validated registered gateway
+    (either its recorded named launcher script or a direct-Python LaunchAgent)."""
+    prior, plist = validate_launcher(inventory, service, linked_state=linked_state)
+    parsed = parse_gateway_argv(plist['ProgramArguments'])
+    if parsed is None:
+        raise GatewayBlocked('Preserve the unrecognized gateway launch command')
+    state = inventory.file(service['state_path'])
+    launcher = inventory.file(state.path.with_name(GATEWAY_NAME))
+    if 'launcher_digest' in prior:
+        target = parse_launcher_interpreter(launcher.raw)
+        if target is None:
+            raise GatewayBlocked('Preserve the unrecognized gateway launcher script: ' + str(launcher.path))
+        return _require_interpreter(target, launcher)
+    return _require_interpreter(parsed.executable, launcher)
+
+
 def install_plan(request, inventory, prior, service, *, port, scope, interpreter, stamp, now, domain):
     """The service files for the listener (`prior`'s port and scope when it is registered), the
     service start and the record's `service` section; the runtime is not written."""
@@ -150,9 +232,9 @@ def install_plan(request, inventory, prior, service, *, port, scope, interpreter
         state['claude_dir'] = str(request.claude)
     service_log = state_dir / 'service.log'
     launcher = inventory.file(state_dir / GATEWAY_NAME)
-    executable = python_launcher(interpreter)
+    executable = python_launcher(_require_interpreter(interpreter, launcher))
     state['launcher_digest'] = digest(executable)
-    plist = dict(Label=LABEL, ProgramArguments=[str(launcher.path), '-B', str(request.program), '--config', str(state_path)],
+    plist = dict(Label=LABEL, ProgramArguments=build_gateway_argv(launcher.path, request.program, state_path, version='v2'),
         RunAtLoad=True, StandardOutPath=str(service_log), StandardErrorPath=str(service_log),
         WorkingDirectory=str(state_dir))
     state_raw, agent_raw = encoded(state), plistlib.dumps(plist)
@@ -207,35 +289,62 @@ def validate_launcher(inventory, service, *, linked_state=None):
     _check_launcher(launcher, prior)
     plist = document(agent, plist=True)
     args = plist.get('ProgramArguments')
+    parsed = parse_gateway_argv(args) if isinstance(args, list) else None
     if (service['label'] != LABEL or plist.get('Label') != LABEL or 'Program' in plist
-            or not isinstance(args, list) or len(args) != 5 or not _absolute(args[0])
-            or args[1:] != ['-B', service['program'], '--config', str(state.path)]):
+            or parsed is None
+            or parsed.program != Path(service['program'])
+            or parsed.state_path != state.path):
         raise GatewayBlocked('Preserve the unrecognized gateway launch command')
     if 'launcher_digest' in prior:
-        if args[0] != str(launcher.path):
+        if parsed.executable != str(launcher.path):
             raise GatewayBlocked('The gateway launch command does not match its recorded launcher')
         if launcher.mode != 0o700:
             raise GatewayBlocked('Preserve the gateway launcher with changed permissions: ' + str(launcher.path))
-    elif args[0] == str(launcher.path):
+    elif parsed.executable == str(launcher.path):
         raise GatewayBlocked('The registered command already points to an unrecorded launcher')
     return prior, plist
 
 
-def launcher_plan(inventory, service, *, domain, now):
-    """Upgrade only a recorded direct Python job. Provider settings stay outside this transaction."""
+def launcher_plan(inventory, service, *, domain, now, interpreter: str | None = None):
+    """Upgrade a recorded gateway job to the named launcher and current v2 execution spec.
+    Provider settings stay outside this transaction."""
     prior, plist = validate_launcher(inventory, service)
-    if 'launcher_digest' in prior:
-        return None
+    parsed = parse_gateway_argv(plist['ProgramArguments'])
+    if parsed is None:
+        raise GatewayBlocked('Preserve the unrecognized gateway launch command')
     agent = inventory.file(service['launch_agent'])
     state = inventory.file(service['state_path'])
     launcher = inventory.file(state.path.with_name(GATEWAY_NAME))
-    args = plist['ProgramArguments']
-    executable = python_launcher(args[0])
-    args[0] = str(launcher.path)
-    candidate = dict(prior, launcher_digest=digest(executable))
-    state_raw, agent_raw = encoded(candidate), plistlib.dumps(plist)
-    staged = (Mutation(launcher, executable, 0o700), Mutation(state, state_raw, state.mode),
-              Mutation(agent, agent_raw, agent.mode))
+    if 'launcher_digest' in prior:
+        existing_target = parse_launcher_interpreter(launcher.raw)
+        if existing_target is None:
+            raise GatewayBlocked('Preserve the unrecognized gateway launcher script: ' + str(launcher.path))
+        _require_interpreter(existing_target, launcher)
+        if interpreter is not None:
+            executable = python_launcher(_require_interpreter(interpreter, launcher))
+            launcher_changed = executable != launcher.raw
+        else:
+            executable = launcher.raw
+            launcher_changed = False
+        if is_current_gateway_spec(parsed) and not launcher_changed:
+            return None
+    else:
+        target_interpreter = _require_interpreter(parsed.executable if interpreter is None else interpreter, launcher)
+        executable = python_launcher(target_interpreter)
+        launcher_changed = True
+    updated_plist = dict(plist)
+    updated_plist['ProgramArguments'] = build_gateway_argv(
+        launcher.path, parsed.program, parsed.state_path, version='v2')
+    agent_raw = plistlib.dumps(updated_plist)
+    if launcher_changed:
+        candidate = dict(prior, launcher_digest=digest(executable))
+        state_raw = encoded(candidate)
+        staged = (Mutation(launcher, executable, 0o700), Mutation(state, state_raw, state.mode),
+                  Mutation(agent, agent_raw, agent.mode))
+    else:
+        candidate = dict(prior)
+        state_raw = state.raw
+        staged = (Mutation(agent, agent_raw, agent.mode),)
     section = dict(service, launch_agent_digest=digest(agent_raw), state_digest=digest(state_raw),
                    restarted_at=now, listener_ready=True)
     return Plan('launcher', domain, state.path.parent, agent.path, (launcher, state, agent), staged, (), (), (),
@@ -267,8 +376,8 @@ def detach_plan(request, inventory, service, *, domain):
 
 
 def remove_provider(text):
-    text = re.sub(re.escape(TOP_BEGIN) + r'\n.*?\n' + re.escape(TOP_END) + r'\n', '', text, flags=re.S)
-    return re.sub(r'\n' + re.escape(TABLE_BEGIN) + r'\n.*?\n' + re.escape(TABLE_END) + r'\n', '', text, flags=re.S)
+    text = _strip_blocks(text, TOP_BEGIN, TOP_END, leading_newline=False)
+    return _strip_blocks(text, TABLE_BEGIN, TABLE_END, leading_newline=True)
 
 
 def render_provider(text, port, scope):
@@ -297,9 +406,8 @@ def _owned_provider_removal(text, state):
         return text
     expected = render_provider('', state['port'], state['scope'])
     for begin, end in ((TOP_BEGIN, TOP_END), (TABLE_BEGIN, TABLE_END)):
-        pattern = re.escape(begin) + r'\n.*?\n' + re.escape(end) + r'\n'
-        actual = re.findall(pattern, text, flags=re.S)
-        wanted = re.findall(pattern, expected, flags=re.S)
+        actual = _find_blocks(text, begin, end)
+        wanted = _find_blocks(expected, begin, end)
         if actual != wanted or text.count(begin) != 1 or text.count(end) != 1:
             raise ValueError('Managed context provider blocks changed; preserve the configuration for review')
     cleaned = remove_provider(text)

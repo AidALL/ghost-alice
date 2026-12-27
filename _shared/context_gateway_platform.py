@@ -18,7 +18,10 @@ from context_gateway_model import Artifact, GatewayBlocked, LABEL, ServiceObserv
 
 
 def service_domain(host_platform):
-    return f'gui/{os.getuid()}' if host_platform == 'darwin' else ''
+    if host_platform != 'darwin':
+        return ''
+    getuid = getattr(os, 'getuid', None)
+    return f'gui/{getuid()}' if callable(getuid) else ''
 
 
 def snapshot(path, *, content=True):
