@@ -18,8 +18,10 @@ class InstallCmdWrapperTest(unittest.TestCase):
         install_cmd = INSTALL_CMD.read_text(encoding="utf-8")
 
         self.assertIn('set "PS=pwsh.exe"', install_cmd)
-        self.assertIn('where pwsh.exe >nul 2>nul || set "PS=powershell.exe"', install_cmd)
-        self.assertIn('%PS% -NoProfile -ExecutionPolicy Bypass -File "%~dpn0.ps1" %* & call exit /b %%ERRORLEVEL%%', install_cmd)
+        self.assertIn('where /q pwsh.exe||set "PS=powershell.exe"', install_cmd)
+        self.assertIn('%PS% -NoP -EP Bypass -File "%~dpn0.ps1" %* & call exit /b %%ERRORLEVEL%%', install_cmd)
+        # An older installed wrapper resumes at byte 261 after updating itself.
+        self.assertLessEqual(len(install_cmd.replace("\n", "\r\n").encode("utf-8")), 261)
         self.assertNotIn("Set-ExecutionPolicy", install_cmd)
         self.assertNotIn("install_hooks.py", install_cmd)
         self.assertNotIn("Node.js fallback", install_cmd)

@@ -12,7 +12,12 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import sys
 from typing import Any
+
+_SHARED_DIR = str(Path(__file__).resolve().parent)
+if _SHARED_DIR not in sys.path:
+    sys.path.insert(0, _SHARED_DIR)
 
 from merge_companion_messages import render_pending_merge_message
 from hook_input import parse_json_object, read_stdin_utf8

@@ -55,6 +55,16 @@ WINGET_POWERSHELL = "winget install --id Microsoft.PowerShell --exact"
 
 
 class ThinInstallShTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("bash") and os.name == "nt", "requires Git Bash")
+    def test_git_bash_resolves_windows_script_path_outside_the_checkout(self):
+        with tempfile.TemporaryDirectory(prefix="ghost home ") as directory:
+            env = installer_env(directory)
+            env["GHOST_ALICE_INSTALL_LOCALE"] = "en"
+            result = subprocess.run(["bash", str(INSTALL_SH), "--list"], cwd=directory,
+                                    env=env, capture_output=True, encoding="utf-8", timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertIn("Available skills:", result.stdout)
+
     @unittest.skipUnless(shutil.which("bash") and os.name == "posix", "requires a POSIX shell")
     def test_unknown_option_prints_help_that_runs_from_the_callers_directory(self):
         with tempfile.TemporaryDirectory(prefix="ghost home ") as directory:
@@ -124,6 +134,93 @@ class ThinInstallShTests(unittest.TestCase):
         self.assertIn("Available skills:", result.stdout)
         self.assertNotIn("BASH_SOURCE", result.stderr)
 
+    @unittest.skipUnless(shutil.which("bash") and os.name == "posix", "POSIX bash is required")
+    def test_readonly_project_subcommands_and_list_addons_never_auto_install(self):
+        bash_bin = shutil.which("bash")
+        readonly_cases = (
+            ["--platform", "aside", "project", "status", "aside", "--project", "/tmp/p"],
+            ["--auto", "project", "doctor", "antigravity", "--project", "/tmp/p"],
+            ["--management-entry", "-v", "-p", "aside", "project", "doctor", "aside", "--project", "/tmp/p"],
+            ["--check-commands"],
+            ["gateway", "launcher"],
+            ["gateway", "detach", "--user-home", "/tmp/p"],
+            ["gateway", "--dry-run"],
+            ["project", "status", "aside", "--project", "/tmp/p"],
+            ["project", "doctor", "aside", "--project", "/tmp/p"],
+            ["--management-entry", "project", "status", "aside", "--project", "/tmp/p"],
+            ["--management-entry", "project", "doctor", "aside", "--project", "/tmp/p"],
+            ["--list-addons"],
+            ["--management-entry", "--list-addons"],
+            ["--management-entry", "--doctor"],
+            ["--management-entry", "--status"],
+        )
+        # 1. Truly empty PATH: exits non-zero with readonly diagnostic message and never invokes auto-install.
+        for argv in (
+            ["project", "status", "aside", "--project", "/tmp/p"],
+            ["project", "doctor", "aside", "--project", "/tmp/p"],
+            ["--management-entry", "project", "doctor", "aside", "--project", "/tmp/p"],
+            ["--list-addons"],
+        ):
+            with self.subTest(empty_path_argv=argv), tempfile.TemporaryDirectory() as home:
+                env = {
+                    "HOME": home,
+                    "PATH": "",
+                    "GHOST_ALICE_TEST_SKIP_COMMON_PYTHON_PATHS": "1",
+                }
+                result = subprocess.run([bash_bin, str(INSTALL_SH), *argv], cwd=REPO_ROOT, env=env,
+                                        capture_output=True, text=True, timeout=30)
+                combined = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 1, combined)
+                self.assertIn("Python 3.11+ is required", combined)
+                self.assertIn("automatic setup is skipped for read-only diagnostic commands", combined)
+                self.assertNotIn("trying to install Python automatically", combined)
+
+        # 2. Fake package manager on PATH without Python: read-only commands NEVER invoke auto-install.
+        for argv in readonly_cases:
+            with self.subTest(fake_brew_argv=argv), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                bin_dir = root / "bin"
+                bin_dir.mkdir()
+                marker = root / "brew-called"
+                fake_brew = bin_dir / "brew"
+                fake_brew.write_text(f'#!/bin/sh\n: > "{marker}"\nexit 0\n', encoding="utf-8")
+                fake_brew.chmod(0o755)
+                env = {
+                    "HOME": str(root),
+                    "PATH": str(bin_dir),
+                    "GHOST_ALICE_TEST_SKIP_COMMON_PYTHON_PATHS": "1",
+                }
+                result = subprocess.run([bash_bin, str(INSTALL_SH), *argv], cwd=REPO_ROOT, env=env,
+                                        capture_output=True, text=True, timeout=30)
+                combined = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 1, combined)
+                self.assertFalse(marker.exists(), f"install.sh {argv!r} unexpectedly invoked auto-install!")
+                self.assertIn("automatic setup is skipped for read-only diagnostic commands", combined)
+
+        # 3. Mutating project command whose --project path happens to contain 'status' is NOT misclassified as read-only.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            marker = root / "brew-called"
+            fake_brew = bin_dir / "brew"
+            fake_brew.write_text(f'#!/bin/sh\n: > "{marker}"\nexit 1\n', encoding="utf-8")
+            fake_brew.chmod(0o755)
+            env = {
+                "HOME": str(root),
+                "PATH": str(bin_dir),
+                "GHOST_ALICE_TEST_SKIP_COMMON_PYTHON_PATHS": "1",
+                "GHOST_ALICE_PREREQUISITES_SHOWN": "1",
+            }
+            result = subprocess.run(
+                [bash_bin, str(INSTALL_SH), "project", "install", "aside", "--project", "/tmp/status"],
+                cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=30,
+            )
+            combined = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1, combined)
+            self.assertTrue(marker.exists(), "mutating project install must not be misclassified as read-only")
+            self.assertNotIn("automatic setup is skipped for read-only diagnostic commands", combined)
+
 
 class ThinInstallPs1Tests(unittest.TestCase):
     """install.ps1 keeps the PowerShell 7.6 guard, the UTF-8 console, the Python 3.11+
@@ -184,12 +281,12 @@ class ThinInstallPs1Tests(unittest.TestCase):
 
     def test_runs_the_python_cli_once_and_exits_with_its_code(self):
         self.assertEqual(self.text.count('& $python '), 1)
-        self.assertRegex(
-            self.text,
-            r'\$entry = Join-Path -Path \$PSScriptRoot -ChildPath "_shared/installer/cli\.py"\n'
-            r'if \(-not \(Test-Path -LiteralPath \$entry -PathType Leaf\)\) \{\n    Write-Err "[^\n]*"\n    exit 1\n\}\n'
-            r'& \$python \$entry @installerArguments\n'
-            r'exit \$LASTEXITCODE\n?$')
+        entry = self.text.index('$entry = Join-Path -Path $PSScriptRoot -ChildPath "_shared/installer/cli.py"')
+        check = self.text.index('if (-not (Test-Path -LiteralPath $entry -PathType Leaf))', entry)
+        self.assertIn('exit 1', self.text[check:self.text.index('& $python ', check)])
+        self.assertTrue(self.text.rstrip().endswith('& $python $entry @installerArguments\nexit $LASTEXITCODE'))
+        self.assertIn(r"'\\?\UNC\'", self.text[entry:check])
+        self.assertIn(r"'\\?\' + $entry", self.text[entry:check])
 
     def test_no_installer_logic_in_the_shell(self):
         for token in ("install_hooks.py", "install_lock.py", "install_transaction.py", "$AllSkills", "Invoke-Install",
@@ -201,6 +298,58 @@ class ThinInstallPs1Tests(unittest.TestCase):
         self.assertEqual([line for line in self.text.splitlines() if re.search(r"[가-힣]", line)], [])
         for token in ("CurrentUICulture", "CurrentCulture", "Test-KoreanInstallLanguage"):
             self.assertNotIn(token, self.text)
+
+    def test_readonly_diagnostic_request_covers_management_entry_project_subcommands_and_list_addons(self):
+        readonly = powershell_function(self.text, "Test-ReadOnlyDiagnosticRequest")
+        readonly_lower = readonly.lower()
+        for token in (
+            "--management-entry",
+            "--doctor", "-doctor",
+            "--status", "-status", "-s",
+            "--help", "-help", "-h",
+            "--list", "-list", "-l",
+            "--list-addons", "-list-addons",
+            "--check-commands", '"gateway"', '"launcher"', '"detach"', '--dry-run',
+            '"project"', '"status"', '"doctor"',
+        ):
+            self.assertIn(token, readonly_lower, msg=token)
+        init_fn = powershell_function(self.text, "Initialize-PythonRuntimeForInstall")
+        self.assertIn("Test-ReadOnlyDiagnosticRequest", init_fn)
+        self.assertLess(init_fn.index("Test-ReadOnlyDiagnosticRequest"), init_fn.index("Install-PythonRuntime"))
+
+    def test_windows_store_alias_distinguishes_providers_and_guards_python3_candidates(self):
+        alias_fn = powershell_function(self.text, "Test-WindowsStorePythonAlias")
+        provider_fn = powershell_function(self.text, "Get-WindowsAppExecLinkProvider")
+        alias_lower = alias_fn.lower()
+        provider_lower = provider_fn.lower()
+
+        # Consistent guard across python.exe, python3.exe, and python3.*.exe inside WindowsApps
+        for token in ('"python.exe"', '"python3.exe"', '"python3.*.exe"', "\\microsoft\\windowsapps\\"):
+            self.assertIn(token, alias_lower, msg=token)
+
+        # Provider inspection via Win32 FSCTL_GET_REPARSE_POINT / IO_REPARSE_TAG_APPEXECLINK + Get-AppxPackage fallback
+        for token in ("0x000900a8", "0x8000001b", "fsctl_get_reparse_point", "io_reparse_tag_appexeclink", "get-appxpackage"):
+            self.assertIn(token, provider_lower, msg=token)
+
+        # Explicit distinction: DesktopAppInstaller / PythonRedirector -> reject ($true),
+        # PythonSoftwareFoundation.Python -> allow ($false), unknown/unreadable -> fail closed ($true)
+        self.assertIn("microsoft.desktopappinstaller", alias_lower)
+        self.assertIn("pythonredirector", alias_lower)
+        self.assertIn("appinstallerpythonredirector", alias_lower)
+        self.assertIn("pythonsoftwarefoundation.python", alias_lower)
+        self.assertLess(
+            alias_lower.index("microsoft.desktopappinstaller"),
+            alias_lower.index("pythonsoftwarefoundation.python"),
+        )
+        psf_tail = alias_lower[alias_lower.index("pythonsoftwarefoundation.python"):]
+        self.assertIn("return $false", psf_tail)
+        self.assertLess(psf_tail.index("return $false"), psf_tail.rindex("return $true"))
+        self.assertIn("if (-not $provider)", alias_lower)
+        self.assertIn("if ($providers.count -eq 1)", provider_lower)
+        self.assertIn("UnknownAlias", powershell_function(self.text, "Find-PythonExe"))
+        init = powershell_function(self.text, "Initialize-PythonRuntimeForInstall")
+        self.assertLess(init.index("if ($unknownAlias)"), init.index("Install-PythonRuntime"))
+        self.assertNotIn("??", self.text)
 
 
 def _pwsh() -> str | None:
@@ -217,6 +366,37 @@ class ThinInstallPs1RuntimeTests(unittest.TestCase):
         return subprocess.run([_pwsh(), "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                                str(checkout / "install.ps1"), *args], cwd=checkout, env=env, capture_output=True,
                               text=True, encoding="utf-8", errors="replace", timeout=timeout)
+
+    def test_diagnostic_prefixes_and_unknown_alias_cannot_start_setup(self):
+        source = INSTALL_PS1.read_text(encoding="utf-8-sig")
+        functions = "\n".join(powershell_function(source, name) for name in (
+            "Test-ReadOnlyDiagnosticRequest", "Initialize-PythonRuntimeForInstall",
+        ))
+        probe = r"""
+$ErrorActionPreference = 'Stop'
+function Write-Err { param([string]$Message) }
+function Write-Info { param([string]$Message) }
+function Find-PythonExe { param([ref]$UnknownAlias) $UnknownAlias.Value = $script:unknown }
+function Install-PythonRuntime { throw 'unexpected setup' }
+foreach ($case in @(
+    @{ Args = @('--platform','aside','project','status','aside','--project','/repo'); Expected = $true },
+    @{ Args = @('--auto','project','doctor','antigravity','--project','/repo'); Expected = $true },
+    @{ Args = @('project','install','aside'); Expected = $false },
+    @{ Args = @('--check-commands'); Expected = $true },
+    @{ Args = @('gateway','launcher'); Expected = $true },
+    @{ Args = @('gateway','launcher','--apply'); Expected = $false }
+)) {
+    if ((Test-ReadOnlyDiagnosticRequest -Arguments $case.Args) -ne $case.Expected) { throw 'wrong mode' }
+    $script:unknown = -not $case.Expected
+    if ($null -ne (Initialize-PythonRuntimeForInstall -Arguments $case.Args)) { throw 'unexpected Python' }
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            script = Path(temp) / "check.ps1"
+            script.write_text(functions + "\n" + probe, encoding="utf-8-sig")
+            result = subprocess.run([_pwsh(), "-NoLogo", "-NoProfile", "-File", str(script)],
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_guard_refuses_powershell_before_7_6(self):
         guard = powershell_function(INSTALL_PS1.read_text(encoding="utf-8-sig"), "Assert-PowerShellBaseline")
@@ -284,11 +464,14 @@ class ThinInstallPs1RuntimeTests(unittest.TestCase):
             env = {key: value for key, value in os.environ.items()
                    if key not in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)")}
             env["PATH"] = temp
-            result = self.run_ps1("--help", env=env)
+            result = self.run_ps1("-Platform", "codex", env=env)
+            readonly = self.run_ps1("--doctor", env=env)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[WARN] No supported Python installer was found.", result.stdout)
         self.assertIn("[ERROR] Python 3.11+ is required.", result.stderr)
-        self.assertNotIn("Usage:", result.stdout)
+        self.assertEqual(readonly.returncode, 1, readonly.stdout + readonly.stderr)
+        self.assertNotIn("trying to install Python automatically", readonly.stdout)
+        self.assertIn("[ERROR] Python 3.11+ is required.", readonly.stderr)
 
     def test_help_comes_from_the_cli_and_names_the_windows_command(self):
         for flag in ("--help", "-Help"):
@@ -318,7 +501,7 @@ class ThinInstallCmdTests(unittest.TestCase):
         # Without pwsh.exe the wrapper still runs install.ps1 under powershell.exe (Windows PowerShell 5.1);
         # the install.ps1 guard then prints the 7.6 requirement and exits 1, and the wrapper returns that code.
         text = INSTALL_CMD.read_text(encoding="utf-8")
-        self.assertLess(text.index("where pwsh.exe"), text.index("-File"))
+        self.assertLess(text.index("where /q pwsh.exe"), text.index("-File"))
         self.assertIn("powershell.exe", text)
         self.assertEqual(text.count("-File"), 1)
         for token in ("7.6", "PowerShell 7", "winget", "_shared/installer", "python"):

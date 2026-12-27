@@ -26,6 +26,16 @@ CHECKOUT = Path(__file__).resolve().parents[1]
 _copy_template: Path | None = None
 
 
+@contextmanager
+def temporary_installer_home():
+    """Pass a normal path to the shell but clean up even the deepest saved add-on on Windows."""
+    from source_reference import io_path
+
+    parent = Path(tempfile.gettempdir())
+    with tempfile.TemporaryDirectory(dir=io_path(parent, walk=True)) as home:
+        yield str(parent / Path(home).name)
+
+
 def retired_skill_receipt(root: Path, skill: Path, *, phase: str) -> Path:
     """Reproduce a clean Codex skill already moved by an installer that wrote work.json."""
     from retired_assets import content_identity
@@ -42,7 +52,7 @@ def retired_skill_receipt(root: Path, skill: Path, *, phase: str) -> Path:
     return receipt
 
 
-def _installer_observation_run(native_run):
+def _installer_observation_run(native_run, *, watcher_home=None, child_pid=None):
     """Supply only the native observations shared by in-process and child installer fixtures."""
     def run(argv, *args, **kwargs):
         if isinstance(argv, (list, tuple)):
@@ -51,6 +61,21 @@ def _installer_observation_run(native_run):
                 return subprocess.CompletedProcess(argv, 0, '1 0 fixture-idle\n', '')
             if (command[:4] == ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command']
                     and 'Get-CimInstance Win32_Process' in command[-1]):
+                pid = child_pid
+                if watcher_home is not None:
+                    import json
+                    ready = watcher_home / '.ghost-alice/adapters/aside-0.ready'
+                    if ready.is_file() and not ready.is_symlink():
+                        pid = json.loads(ready.read_bytes())['pid']
+                if pid is not None:
+                    if type(pid) is not int or pid <= 0:
+                        raise ValueError('Invalid test child PID')
+                    # Keep the native query and identity checks scoped to the fixture.
+                    query = 'Get-CimInstance Win32_Process'
+                    command[-1] = command[-1].replace(query, f'{query} -Filter "ProcessId = {pid}"')
+                    result = native_run(command, *args, **kwargs)
+                    if result.returncode or result.stdout.strip():
+                        return result
                 return subprocess.CompletedProcess(argv, 0,
                     '{"ProcessId":1,"ParentProcessId":0,"Name":"fixture-idle","ExecutablePath":"fixture-idle","CommandLine":"fixture-idle"}', '')
             if len(command) == 3 and command[:2] == ['launchctl', 'print']:
@@ -63,22 +88,29 @@ def _installer_observation_run(native_run):
     return run
 
 
-def installer_observations():
+# A long discovery run can outlive edits to this file. Keep the child fixture
+# paired with the function the parent imported, before line offsets can change.
+_OBSERVATION_SOURCE = inspect.getsource(_installer_observation_run)
+
+
+def installer_observations(*, child_pid=None):
     """Patch native observations for an in-process installer test without replacing product decisions."""
-    return mock.patch.object(subprocess, 'run', _installer_observation_run(subprocess.run))
+    return mock.patch.object(subprocess, 'run', _installer_observation_run(subprocess.run, child_pid=child_pid))
 
 
-def inject_installer_python(env: dict[str, str], extra: str = '') -> None:
+def inject_installer_python(env: dict[str, str], extra: str = '', *, observe_watcher=False) -> None:
     """Apply the shared native observations to child Pythons and append any test-specific injection."""
     directory = Path(env['HOME']) / '.cache' / 'installer-python'
     directory.mkdir(parents=True, exist_ok=True)
-    code = 'import os, subprocess\nfrom pathlib import Path\n' + inspect.getsource(_installer_observation_run)
-    code += '\n_run = subprocess.run\nrun = _installer_observation_run(_run)\nsubprocess.run = run\n'
+    code = 'import os, subprocess\nfrom pathlib import Path\n' + _OBSERVATION_SOURCE
+    watcher = "Path(os.environ['HOME'])" if observe_watcher else "None"
+    code += f'\n_run = subprocess.run\nrun = _installer_observation_run(_run, watcher_home={watcher})\nsubprocess.run = run\n'
     (directory / 'sitecustomize.py').write_text(code + extra, encoding='utf-8')
     env['PYTHONPATH'] = str(directory)
 
 
-def select_windows_installer_python(test: unittest.TestCase, env: dict[str, str], extra: str = '') -> None:
+def select_windows_installer_python(test: unittest.TestCase, env: dict[str, str], extra: str = '',
+                                    *, observe_watcher=False) -> None:
     """Limit install.ps1 to the test interpreter and verify each installer invocation."""
     import sys
 
@@ -99,7 +131,7 @@ import sys
 if Path(sys.argv[0]).name == 'cli.py':
     with (Path(os.environ['HOME']) / 'installer-python.txt').open('a') as output:
         print(sys.version_info.major, sys.version_info.minor, file=output)
-""" + extra)
+""" + extra, observe_watcher=observe_watcher)
 
 
 def installer_env(home: str | Path) -> dict[str, str]:
@@ -238,6 +270,13 @@ def installer_home_effects(home: Path) -> list[str]:
     return sorted(p.name for p in Path(home).iterdir() if p.name not in POWERSHELL_HOME_STATE)
 
 
+def powershell_startup_paths(shell: list[str], home: Path, env: dict[str, str]) -> set[Path]:
+    """Measure PowerShell's own Windows profile files before testing for installer side effects."""
+    env.update(APPDATA=str(home / "AppData/Roaming"), LOCALAPPDATA=str(home / "AppData/Local"))
+    subprocess.run([*shell, "-Command", "exit 0"], cwd=home, env=env, check=True, capture_output=True)
+    return set(home.rglob("*"))
+
+
 @contextmanager
 def use_source(root: Path):
     """Run the installer from the fixture checkout `root`: patch `installer.runner.REPO_ROOT`,
@@ -319,9 +358,9 @@ def _template() -> Path:
     in a new repository; made once per test process and removed when the process ends."""
     global _copy_template
     if _copy_template is None:
-        root = Path(tempfile.mkdtemp(prefix="ghost-alice-checkout-"))
-        atexit.register(shutil.rmtree, root, True)
-        template = root / "ghost-alice"
+        root = tempfile.TemporaryDirectory(prefix="ghost-alice-checkout-")
+        atexit.register(root.cleanup)
+        template = Path(root.name) / "ghost-alice"
         template.mkdir()
         listing = git("-C", str(CHECKOUT), "ls-files", "-z", "--cached", "--others", "--exclude-standard", check=True)
         for name in filter(None, listing.stdout.split("\0")):
@@ -343,25 +382,29 @@ def _template() -> Path:
     return _copy_template
 
 
-def checkout_copy(test: unittest.TestCase) -> Path:
+def checkout_copy(test: unittest.TestCase, *, parent: tempfile.TemporaryDirectory | None = None) -> Path:
     """A copy of this checkout in its own repository, for a test that runs the real installer from it; removed when
-    the test ends.
+    the test ends. Supply a temporary parent to remove the checkout earlier with parent.cleanup().
 
     The install writes the git hook path of the repository it runs from and the full uninstall restores it, so a test
     that installs from this checkout would change the developer's repository and every worktree that inherits its
     configuration. The copy holds the working tree as it is now, committed once on `main`. When the test ends, it
     fails if the `core.hooksPath` values of this checkout changed (`git_hook_paths.hook_paths`)."""
-    before = hook_paths(CHECKOUT)
-    parent = Path(tempfile.mkdtemp(prefix="ghost-alice-source-"))
-    test.addCleanup(shutil.rmtree, parent, True)
-    copy = parent / "ghost-alice"
+    # The caller's CHECKOUT patch may end before its cleanup callbacks run.
+    checkout = CHECKOUT
+    before = hook_paths(checkout)
+    # TemporaryDirectory handles read-only Git objects on Windows and reports cleanup failures.
+    if parent is None:
+        parent = tempfile.TemporaryDirectory(prefix="ghost-alice-source-")
+    test.addCleanup(parent.cleanup)
+    copy = Path(parent.name) / "ghost-alice"
     shutil.copytree(_template(), copy, symlinks=True)
     git("-C", str(copy), "remote", "add", "origin", str(_template()), check=True)
 
     def hook_paths_unchanged() -> None:
-        after = hook_paths(CHECKOUT)
+        after = hook_paths(checkout)
         if after != before:
-            raise AssertionError(f"The test changed core.hooksPath of {CHECKOUT}: {before} -> {after}")
+            raise AssertionError(f"The test changed core.hooksPath of {checkout}: {before} -> {after}")
 
     test.addCleanup(hook_paths_unchanged)
     return copy.resolve()

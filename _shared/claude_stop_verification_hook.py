@@ -8,7 +8,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_SHARED_DIR = str(Path(__file__).resolve().parent)
+if _SHARED_DIR not in sys.path:
+    sys.path.insert(0, _SHARED_DIR)
 from stop_notice import ENV_FILE, build_stop_notice, record_notice
 from hook_input import parse_json_object, read_stdin_utf8
 from hook_definitions import SUPPORTED_PLATFORMS

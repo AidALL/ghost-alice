@@ -20,7 +20,7 @@ class PendingManifestCheckTest(unittest.TestCase):
         if cached:
             argv += ["--root", str(home / "ledger")]
         output, error_output = io.StringIO(), io.StringIO()
-        with (mock.patch.dict(os.environ, {"HOME": str(home)}, clear=True),
+        with (mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}, clear=True),
               mock.patch.object(sys, "argv", argv),
               mock.patch.object(hook, "_read_hook_input", return_value={"session_id": "manifest-check"}),
               mock.patch.object(sys, "stdout", output),
@@ -66,7 +66,8 @@ class PendingManifestCheckTest(unittest.TestCase):
                         failure_bytes = (home / ".ghost-alice/state-retention-failures.jsonl").read_bytes()
                         self.assertTrue(failure_bytes.endswith(b"\n"))
                         [failure] = [json.loads(line) for line in failure_bytes.splitlines()]
-                        expected_error = ("IsADirectoryError" if contents is None else
+                        directory_error = "PermissionError" if os.name == "nt" else "IsADirectoryError"
+                        expected_error = (directory_error if contents is None else
                                           "RecursionError" if contents is deep_manifest else
                                           "UnicodeDecodeError" if contents == b"\xff" else
                                           "JSONDecodeError" if contents == b"not JSON" else "ValueError")
