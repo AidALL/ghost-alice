@@ -74,12 +74,14 @@ def _write_text(path: Path, body: str) -> None:
     path.write_text(body, encoding="utf-8")
 
 
-def platform_contract_text(source_path: Path | str) -> str:
-    """Compose the installed contract from its one common owner and host rules."""
+def platform_contract_text(source_path: Path | str, *, require_common: bool = False) -> str:
+    """Compose the installed contract from its one common owner and host rules (ARCH-1)."""
     source = Path(source_path)
     text = _read_text(source)
     placeholder = '{{COMMON_GOVERNANCE}}'
     if placeholder not in text:
+        if require_common:
+            raise GlobalRuleBlockError(f'Platform contract requires {placeholder} placeholder: {source}')
         return text
     if text.count(placeholder) != 1:
         raise GlobalRuleBlockError('Platform contract requires exactly one common source placeholder')
@@ -170,12 +172,13 @@ def _apply_bootstrap(
     *,
     proposed_path: Path | str | None = None,
     source_text: str | None = None,
+    require_common: bool = False,
 ) -> ApplyResult:
     source = Path(source_path)
     dest = Path(dest_path)
     proposed = Path(proposed_path) if proposed_path is not None else dest.with_name(dest.name + ".ghost-alice-proposed")
     if source_text is None:
-        source_text = platform_contract_text(source)
+        source_text = platform_contract_text(source, require_common=require_common)
 
     try:
         existing_text = dest.read_text(encoding="utf-8-sig") if dest.exists() else None
@@ -201,13 +204,17 @@ def _apply_bootstrap(
             except OSError:
                 continue
         try:
-            with proposed.open("x", encoding="utf-8") as output:
-                output.write(body)
-        except FileExistsError:
+            output = proposed.open("x", encoding="utf-8")
+        except (FileExistsError, PermissionError) as exc:
+            # Windows can report access denied for an existing directory. Preserve
+            # the original error when no entry confirms a name collision.
+            if isinstance(exc, PermissionError) and not os.path.lexists(proposed):
+                raise
             descriptor, candidate = tempfile.mkstemp(prefix=proposed.name + ".", dir=proposed.parent)
             proposed = Path(candidate)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as output:
-                output.write(body)
+            output = os.fdopen(descriptor, "w", encoding="utf-8")
+        with output:
+            output.write(body)
         return ApplyResult(status, proposed)
 
     _write_text(dest, body)
@@ -284,6 +291,7 @@ def apply_codex_bootstrap(
     *,
     proposed_path: Path | str | None = None,
     loader_path: Path | str | None = None,
+    require_common: bool = False,
 ) -> ApplyResult:
     loader_text = None
     if loader_path is not None:
@@ -299,10 +307,14 @@ def apply_codex_bootstrap(
         if contract.exists() and not contract.is_file():
             raise GlobalRuleBlockError(f"governance contract is not a regular file: {contract}")
         if contract.exists():
-            status, _ = _merge_bootstrap_text(_read_text(contract), platform_contract_text(source_path), CODEX_SPEC)
+            status, _ = _merge_bootstrap_text(
+                _read_text(contract),
+                platform_contract_text(source_path, require_common=require_common),
+                CODEX_SPEC,
+            )
             if status == "proposed":
                 raise GlobalRuleBlockError(f"governance contract without a Ghost-ALICE managed block: {contract}")
-        _apply_bootstrap(source_path, contract, CODEX_SPEC)
+        _apply_bootstrap(source_path, contract, CODEX_SPEC, require_common=require_common)
         loader_text = loader_text.replace(placeholder, contract.resolve().as_posix())
     return _apply_bootstrap(
         source_path,
@@ -310,6 +322,7 @@ def apply_codex_bootstrap(
         CODEX_SPEC,
         proposed_path=proposed_path,
         source_text=loader_text,
+        require_common=require_common,
     )
 
 
@@ -341,12 +354,14 @@ def apply_claude_bootstrap(
     dest_path: Path | str,
     *,
     proposed_path: Path | str | None = None,
+    require_common: bool = False,
 ) -> ApplyResult:
     return _apply_bootstrap(
         source_path,
         dest_path,
         CLAUDE_SPEC,
         proposed_path=proposed_path,
+        require_common=require_common,
     )
 
 
@@ -387,6 +402,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.dest,
                 proposed_path=args.proposed,
                 loader_path=args.loader,
+                require_common=True,
             )
             print(f"{result.status}:{result.path}")
         elif args.command == "codex-remove":
@@ -397,6 +413,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.source,
                 args.dest,
                 proposed_path=args.proposed,
+                require_common=True,
             )
             print(f"{result.status}:{result.path}")
         elif args.command == "claude-remove":

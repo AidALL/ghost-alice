@@ -113,7 +113,7 @@ class CodexBootstrapDisclosureTests(unittest.TestCase):
             result = self.merge(dest)
             self.assertEqual(result.returncode, 0, result.stderr)
             fallback = dest.with_name("ghost-alice-governance.md")
-            self.assertIn(str(fallback), dest.read_text())
+            self.assertIn(fallback.resolve().as_posix(), dest.read_text())
             # Required governance procedures remain available to ordinary projects.
             self.assertIn((ROOT / "platforms/common-governance.md").read_text().strip(), fallback.read_text())
             self.assertNotIn("## Codex Hookless Fallback", dest.read_text())
@@ -137,8 +137,11 @@ class CodexBootstrapDisclosureTests(unittest.TestCase):
             external.write_text(fallback.read_text() + "\nuser appendix\n")
             before = external.read_bytes()
             fallback.unlink()
-            fallback.symlink_to(external)
             import sys
+            from unittest.mock import patch
+            self.enterContext(patch.object(sys, "path", [str(ROOT / "_shared"), *sys.path]))
+            from symlink_testing import fixture_symlink
+            fixture_symlink(fallback, external)
             result = subprocess.run([sys.executable, str(MERGER), "codex-remove", "--dest", str(dest)],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)

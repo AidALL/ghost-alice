@@ -10,6 +10,7 @@ import base64
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,10 +22,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "_shared"))
 
 import install_hooks  # noqa: E402
+import hook_definitions  # noqa: E402
 import hook_profile_gate  # noqa: E402
 import install_destination  # noqa: E402
 from test_addon_hooks import _make_addon  # noqa: E402
 from installer_testing import installer_env, destination_fixture  # noqa: E402
+from source_reference import io_path  # noqa: E402
 
 
 def _with_old_adapter_binding(command: str) -> str:
@@ -58,6 +61,26 @@ class AddonHookInstallCase(unittest.TestCase):
 
 
 class AddonHookInstallTest(AddonHookInstallCase):
+    def test_deep_addon_python_hook_runs_without_rewriting_the_registered_path(self):
+        root = self.tmp / "versions"
+        root.mkdir()
+        self.addCleanup(shutil.rmtree, io_path(root, walk=True))
+        script = root / ("a" * 120) / ("b" * 120) / "hooks" / "watch.py"
+        self.assertGreater(len(str(script)), 260)
+        io_path(script.parent, walk=True).mkdir(parents=True)
+        io_path(script).write_bytes(b"import sys\nprint(sys.argv[1])\n")
+        payload = hook_definitions.encode_structured_hook_payload(
+            runtime="python", script_id="addon:demo:watch", script_path=str(script),
+            arguments=("native hook",))
+        spec = hook_definitions.parse_structured_hook_payload(payload)
+        argv, non_blocking = hook_profile_gate._resolve_structured_command(spec, env=dict(os.environ))
+        self.assertEqual(spec["script_path"], str(script))
+        self.assertFalse(non_blocking)
+        self.assertEqual(tuple(argv[1:5]), hook_definitions.ISOLATED_PYTHON_FLAGS)
+        result = subprocess.run(argv, cwd=self.tmp, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [b"native hook"])
+
     def test_core_name_collision_is_rejected_independently_of_permission_attribution(self):
         for platform in ('codex', 'claude'):
             with self.subTest(platform=platform):
@@ -128,9 +151,13 @@ class AddonHookInstallTest(AddonHookInstallCase):
         self.assertEqual(binding["destination"]["platform_dir"], str(self.claude))
         inner = base64.urlsafe_b64decode(payload.encode("ascii")).decode("utf-8")
         env = install_destination.binding_environment(binding["destination"], os.environ)
-        argv = hook_profile_gate._validate_shell_command(inner, env=env)  # raises if outside allowlist
-        self.assertTrue(argv[0].endswith("python") or "python" in argv[0])
-        self.assertTrue(argv[-1].endswith("hooks/obs.py"))
+        structured = hook_definitions.parse_structured_hook_payload(inner)
+        self.assertIsNotNone(structured)
+        argv, non_blocking = hook_profile_gate._resolve_structured_command(structured, env=env)
+        self.assertFalse(non_blocking)
+        self.assertIn("python", Path(argv[0]).name.lower())
+        self.assertEqual(tuple(argv[1:5]), hook_definitions.ISOLATED_PYTHON_FLAGS)
+        self.assertEqual(Path(argv[-1]), (src / "addons" / "hookaddon" / "hooks" / "obs.py").resolve())
 
     @unittest.skipIf(os.name == "nt", "POSIX shell launcher")
     def test_observational_addon_runner_logs_the_registered_platform(self):

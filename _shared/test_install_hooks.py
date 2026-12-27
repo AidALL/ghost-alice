@@ -85,15 +85,15 @@ def tearDownModule():
 
 LEGACY_PROMPT_PENDING_MERGE_ENTRY = {
     "matcher": "",
-    "hooks": [{"type": "command", "command": "echo legacy # " + install_hooks.PROMPT_PENDING_MERGE_MARKER}],
+    "hooks": [{"type": "command", "command": "python3 '/old/_shared/pending_merge_precheck_hook.py' # " + install_hooks.PROMPT_PENDING_MERGE_MARKER}],
 }
 LEGACY_WEB_SEARCH_ENTRY = {
     "matcher": "",
-    "hooks": [{"type": "command", "command": "echo old # [web-search-first]"}],
+    "hooks": [{"type": "command", "command": "echo 'Internal instruction: web search first.' # [web-search-first]"}],
 }
 LEGACY_HOOK_REMINDER_ENTRY = {
     "matcher": "",
-    "hooks": [{"type": "command", "command": "echo old # " + install_hooks.HOOK_MARKER}],
+    "hooks": [{"type": "command", "command": "echo 'Internal instruction: route the task.' # " + install_hooks.HOOK_MARKER}],
 }
 
 
@@ -558,14 +558,16 @@ class TestMessageLanguage(unittest.TestCase):
     def test_claude_codex_tool_checkpoint_entries_use_dispatcher(self):
         for platform in ("claude", "codex"):
             with self.subTest(platform=platform):
-                command = _visible_and_runner_payload_text(
-                    install_hooks._entry_command(
-                        install_hooks._platform_tool_checkpoint_entry(platform, "PreToolUse")
-                    )
+                raw_command = install_hooks._entry_command(
+                    install_hooks._platform_tool_checkpoint_entry(platform, "PreToolUse")
                 )
-                self.assertIn("ghost-alice-hook.mjs", command)
-                self.assertIn("--event PreToolUse", command)
-                self.assertIn(f"--platform {platform}", command)
+                parsed = hook_definitions.parse_hook_runner_command(raw_command)
+                self.assertIsNotNone(parsed)
+                structured = hook_definitions.parse_structured_hook_payload(parsed["command"])
+                self.assertIsNotNone(structured)
+                self.assertEqual(structured["runtime"], "node")
+                self.assertTrue(structured["script_path"].endswith("ghost-alice-hook.mjs"))
+                self.assertEqual(structured["arguments"], ["--platform", platform, "--event", "PreToolUse"])
 
     def test_reminder_texts_hold_only_live_instructions(self):
         # The task-router reminder is retired; its text has no reader.
@@ -1371,14 +1373,15 @@ class TestInstallHook(TempHomeTestCase):
             result = install_hooks.main()
 
         settings = self._read_settings("claude")
-        command = _visible_and_runner_payload_text(
-            settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-        ).replace("\\", "/")
+        raw_command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        parsed = hook_definitions.parse_hook_runner_command(raw_command)
+        structured = hook_definitions.parse_structured_hook_payload(parsed["command"])
+        command = _visible_and_runner_payload_text(raw_command).replace("\\", "/")
         config_path = self.fake_home / ".ghost-alice" / "config.json"
 
         self.assertEqual(result, 0, msg=output.getvalue())
         self.assertEqual(resolver.call_count, 1)
-        self.assertIn(install_hooks.runtime_config.HOOK_NODE_SENTINEL, command)
+        self.assertEqual(structured["runtime"], "node")
         self.assertNotIn(selected_node.as_posix(), command)
         self.assertNotIn(changed_path_node.as_posix(), command)
         self.assertTrue(config_path.exists())
@@ -1702,18 +1705,20 @@ class TestInstallHook(TempHomeTestCase):
         registered_node = self._fake_node("registered")
         path_node = self._fake_node("path")
         install_hooks.runtime_config.save_config(
-            {"hook_runtime": {"node": {"claude": str(registered_node)}}},
+            {"hook_runtime": {"node": {"claude": str(registered_node), "codex": str(registered_node)}}},
             home=self.fake_home,
         )
 
+        # EQ-04: Claude honors GHOST_ALICE_NODE then registration and ignores Codex's NODE_REPL_NODE_PATH.
         cases = (
-            (str(ghost_node), str(repl_node), ghost_node),
-            ("", str(repl_node), repl_node),
-            ("", "", registered_node),
+            ("claude", str(ghost_node), str(repl_node), ghost_node),
+            ("claude", "", str(repl_node), registered_node),
+            ("claude", "", "", registered_node),
+            ("codex", "", str(repl_node), repl_node),
         )
         with patch.object(install_hooks.shutil, "which", return_value=str(path_node)):
-            for ghost_value, repl_value, expected in cases:
-                with self.subTest(expected=expected):
+            for platform, ghost_value, repl_value, expected in cases:
+                with self.subTest(platform=platform, expected=expected):
                     with patch.dict(
                         os.environ,
                         {
@@ -1722,7 +1727,7 @@ class TestInstallHook(TempHomeTestCase):
                         },
                         clear=False,
                     ):
-                        resolved = install_hooks._resolve_node_runtime("claude")
+                        resolved = install_hooks._resolve_node_runtime(platform)
                     self.assertEqual(Path(resolved).resolve(), expected.resolve())
 
     def test_runtime_persistence_failure_restores_existing_settings(self):
@@ -2118,7 +2123,7 @@ class TestInstallHook(TempHomeTestCase):
                             "hooks": [
                                 {
                                     "type": "command",
-                                    "command": f"legacy command # {legacy_marker}",
+                                    "command": f"node '/old/.ghost-alice/hooks/ghost-alice-hook.mjs' --platform codex --event PreToolUse # {legacy_marker}",
                                 }
                             ],
                         }
@@ -2304,7 +2309,7 @@ class TestInstallHook(TempHomeTestCase):
         self.assertIn("Hook execution, governance gates, and strict session logging remain unchanged.", text)
 
     def test_cli_install_uses_codex_configured_node_when_path_node_is_missing(self):
-        """Hook-enabled installs can use the Codex-managed node runtime when PATH lacks node."""
+        """Codex installs use the Codex-managed node runtime when PATH lacks node; Claude stays isolated (EQ-04)."""
         configured_node = self._write_codex_node_runtime()
         original_which = shutil.which
 
@@ -2313,34 +2318,39 @@ class TestInstallHook(TempHomeTestCase):
                 return None
             return original_which(command)
 
-        for platform in ("claude", "codex"):
-            with self.subTest(platform=platform):
-                self._create_platform_dir(platform)
-                output = io.StringIO()
-                with patch.object(install_hooks.shutil, "which", side_effect=fake_which):
-                    with patch.object(sys, "argv", [
-                        "install_hooks.py",
-                        "--platform",
-                        platform,
-                    ]):
-                        with contextlib.redirect_stdout(output):
-                            result = install_hooks.main()
+        # Codex succeeds using its own configured Node runtime.
+        self._create_platform_dir("codex")
+        output = io.StringIO()
+        with patch.object(install_hooks.shutil, "which", side_effect=fake_which):
+            with patch.object(sys, "argv", ["install_hooks.py", "--platform", "codex"]):
+                with contextlib.redirect_stdout(output):
+                    result = install_hooks.main()
 
-                self.assertEqual(result, 0, msg=output.getvalue())
-                settings = self._read_settings(platform)
-                pre_tool_key = hook_definitions.resolve_hook_event("pre_tool_use", platform)
-                command = _visible_and_runner_payload_text(
-                    settings["hooks"][pre_tool_key][0]["hooks"][0]["command"]
-                )
-                self.assertIn(install_hooks.runtime_config.HOOK_NODE_SENTINEL, command)
-                self.assertNotIn(configured_node.as_posix(), command)
-                runtime = install_hooks.runtime_config.load_config(env={}, home=self.fake_home)
-                self.assertEqual(
-                    Path(runtime["hook_runtime"]["node"][platform]).resolve(),
-                    configured_node.resolve(),
-                )
-                self.assertIn("For full capability, install Node.js:", output.getvalue())
-                self.assertIn("https://nodejs.org/en/download", output.getvalue())
+        self.assertEqual(result, 0, msg=output.getvalue())
+        settings = self._read_settings("codex")
+        pre_tool_key = hook_definitions.resolve_hook_event("pre_tool_use", "codex")
+        raw_command = settings["hooks"][pre_tool_key][0]["hooks"][0]["command"]
+        parsed = hook_definitions.parse_hook_runner_command(raw_command)
+        structured = hook_definitions.parse_structured_hook_payload(parsed["command"])
+        self.assertEqual(structured["runtime"], "node")
+        self.assertNotIn(configured_node.as_posix(), _visible_and_runner_payload_text(raw_command))
+        runtime = install_hooks.runtime_config.load_config(env={}, home=self.fake_home)
+        self.assertEqual(
+            Path(runtime["hook_runtime"]["node"]["codex"]).resolve(),
+            configured_node.resolve(),
+        )
+        self.assertIn("For full capability, install Node.js:", output.getvalue())
+        self.assertIn("https://nodejs.org/en/download", output.getvalue())
+
+        # Claude must NOT bleed into Codex's config.toml Node runtime when PATH lacks node (EQ-04).
+        self._create_platform_dir("claude")
+        claude_output = io.StringIO()
+        with patch.object(install_hooks.shutil, "which", side_effect=fake_which):
+            with patch.object(sys, "argv", ["install_hooks.py", "--platform", "claude"]):
+                with contextlib.redirect_stdout(claude_output):
+                    claude_result = install_hooks.main()
+        self.assertEqual(claude_result, 1, msg=claude_output.getvalue())
+        self.assertIn("Node.js runtime is required for Claude Code", claude_output.getvalue())
 
     @unittest.skipUnless(os.name == "nt", "System32 hook smoke is Windows-specific")
     def test_installed_tool_checkpoint_hooks_run_from_system32_for_both_platforms(self):
@@ -2565,9 +2575,10 @@ class TestIdempotency(TempHomeTestCase):
 
     def test_install_counts_replaced_stale_hooks(self):
         """Replacing stale copies of a hook counts each removed command."""
-        stale = "echo old-intake # " + install_hooks.SESSION_INTENT_MARKER
+        stale_v1 = "python3 '/old/_shared/session_intent_analyzer_hook.py' --platform claude # " + install_hooks.SESSION_INTENT_MARKER
+        stale_v2 = "python3 '/old/_shared/session_intent_analyzer_hook.py' --platform claude --format text # " + install_hooks.SESSION_INTENT_MARKER
         self._write_settings("claude", {"hooks": {"UserPromptSubmit": [{"matcher": "", "hooks": [
-            {"type": "command", "command": stale}, {"type": "command", "command": stale + " v2"}]}]}})
+            {"type": "command", "command": stale_v1}, {"type": "command", "command": stale_v2}]}]}})
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             install_hooks.install_hook("claude")
@@ -2667,8 +2678,19 @@ class TestUninstallHook(TempHomeTestCase):
                 }
                 if platform == 'claude':
                     markers['PostToolUseFailure'] = [install_hooks.IO_TRACE_MARKER]
-                hooks = {event: [{'hooks': [{'type': 'command', 'command': f'echo stale # {marker}'}
+                legacy_bodies = {
+                    'UserPromptSubmit': "python3 '/old/_shared/session_intent_analyzer_hook.py'",
+                    'PreToolUse': "node '/old/.ghost-alice/hooks/ghost-alice-hook.mjs'",
+                    'Stop': "python3 '/old/_shared/claude_stop_verification_hook.py'",
+                    'SessionStart': "python3 '/old/_shared/pending_merge_precheck_hook.py'",
+                    'PostToolUse': "python3 '/old/_shared/io_trace_hook.py'",
+                    'PostToolUseFailure': "python3 '/old/_shared/io_trace_hook.py'",
+                }
+                hooks = {event: [{'hooks': [{'type': 'command', 'command': f'{legacy_bodies[event]} # {marker}'}
                                             for marker in values]}] for event, values in markers.items()}
+                hooks['SessionStart'][0]['hooks'][1]['command'] = (
+                    "python3 '/old/_shared/session_intent_analyzer_hook.py' # " + install_hooks.SESSION_RECEIPT_MARKER
+                )
                 hooks['Stop'][0]['hooks'].append({'type': 'command', 'command': 'echo independent'})
                 self._write_settings(platform, {'hooks': hooks})
                 with contextlib.ExitStack() as unavailable:
@@ -2700,7 +2722,7 @@ class TestUninstallHook(TempHomeTestCase):
     def test_uninstall_counts_removed_hooks_not_groups(self):
         """The removal count is the number of removed hook commands, whatever groups hold them."""
         intake = install_hooks.SESSION_INTENT_ENTRY["hooks"][0]
-        retired = {"type": "command", "command": "echo old # [web-search-first]"}
+        retired = {"type": "command", "command": "echo 'Internal instruction: web search first.' # [web-search-first]"}
         self._write_settings("claude", {"hooks": {
             "UserPromptSubmit": [{"matcher": "", "hooks": [intake, dict(intake), retired]}]}})
         output = io.StringIO()
@@ -2784,7 +2806,7 @@ class TestIoTraceFailedCallEvent(TempHomeTestCase):
         self._write_settings("claude", {})
         install_hooks.install_hook("claude")
         installed = self._read_settings("claude")
-        stale = [{"matcher": "", "hooks": [{"type": "command", "command": f"echo old # {install_hooks.IO_TRACE_MARKER}"}]}]
+        stale = [{"matcher": "", "hooks": [{"type": "command", "command": f"python3 '/old/_shared/io_trace_hook.py' # {install_hooks.IO_TRACE_MARKER}"}]}]
         cases = (("PostToolUse", [], "HOOK_MISSING", "missing"),
                  ("PostToolUseFailure", [], "HOOK_MISSING", "missing"),
                  ("PostToolUse", stale, "HOOK_INSTALLED_DRIFT", "drifted"),
@@ -2840,7 +2862,7 @@ class TestIoTraceFailedCallEvent(TempHomeTestCase):
         install_hooks.install_hook("claude")
         settings = self._read_settings("claude")
         settings["hooks"]["PostToolUseFailure"] = [
-            {"matcher": "", "hooks": [{"type": "command", "command": f"echo old # {install_hooks.IO_TRACE_MARKER}"}]}]
+            {"matcher": "", "hooks": [{"type": "command", "command": f"python3 '/old/_shared/io_trace_hook.py' # {install_hooks.IO_TRACE_MARKER}"}]}]
         self._write_settings("claude", settings)
 
         install_hooks.install_hook("claude")
@@ -3505,28 +3527,28 @@ class TestCodexUnixHookConfig(TempHomeTestCase):
                     install_hooks._ensure_codex_project_trusted()
                 self.assertEqual(tomllib.loads(config.read_text())['projects'][project]['trust_level'], expected)
 
-    def test_install_codex_hook_commands_keep_discovery_before_install_python_fallback(self):
-        """A captured Homebrew minor is only a fallback, not a permanent runtime pin."""
+    def test_install_codex_hook_commands_use_direct_isolated_python_without_shell_loop(self):
+        """Direct verified Python (-I -B -X utf8) replaces the obsolete /bin/sh -c search loop (F-01, PX-01)."""
         if os.name == "nt":
             self.skipTest("POSIX Homebrew path regression does not apply on Windows")
         self._create_platform_dir("codex")
 
-        with patch.object(install_hooks.sys, "executable", VERSIONED_HOMEBREW_PYTHON):
-            result = install_hooks.install_hook("codex")
+        result = install_hooks.install_hook("codex")
         self.assertEqual(result.legacy_status, "installed")
 
         settings = self._read_settings("codex")
-        command_surfaces: list[str] = []
         for groups in settings["hooks"].values():
             for entry in groups:
                 for hook in entry.get("hooks", []):
                     command = hook.get("command", "")
-                    command_surfaces.append(_visible_and_runner_payload_text(command))
-
-        for command in command_surfaces:
-            self.assertIn(VERSIONED_HOMEBREW_PYTHON, command)
-            self.assertLess(command.index("${GHOST_ALICE_PYTHON:-}"), command.index(VERSIONED_HOMEBREW_PYTHON))
-            self.assertLess(command.index("/bin/python3.[0-9]*"), command.index(VERSIONED_HOMEBREW_PYTHON))
+                    self.assertNotIn("/bin/sh -c", command)
+                    self.assertNotIn("${GHOST_ALICE_PYTHON:-}", command)
+                    parsed = hook_definitions.parse_hook_runner_command(command)
+                    self.assertIsNotNone(parsed)
+                    self.assertEqual(parsed["format"], hook_definitions.RUNNER_FORMAT_DIRECT_ISOLATED_V2)
+                    self.assertFalse(
+                        install_hooks.runtime_resolver.is_ephemeral_versioned_path(Path(parsed["interpreter"]))
+                    )
 
     @unittest.skipIf(os.name == "nt", "POSIX launcher only")
     def test_hook_python_invocation_preserves_literal_script_and_argument_paths(self):
@@ -3539,12 +3561,13 @@ class TestCodexUnixHookConfig(TempHomeTestCase):
             script = literal / "hook_profile_gate.py"
             script.write_text("import json, sys; print(json.dumps([sys.executable, __file__, sys.argv[1:]]))\n", encoding="utf-8")
             argument = str(literal / "input.json")
-            with patch.dict(os.environ, {install_hooks.HOOK_SHARED_DIR_ENV: str(literal)}):
+            with patch.dict(os.environ, {install_hooks.HOOK_SHARED_DIR_ENV: str(literal),
+                                         "GHOST_ALICE_PYTHON": str(runtime)}):
                 resolved = install_hooks._resolve_hook_runner_script()
                 command = install_hooks._hook_python_invocation(resolved, argument)
             result = subprocess.run(
                 ["/bin/sh", "-c", command], cwd=root,
-                env={"PATH": "/usr/bin:/bin", "HOME": str(root), "GHOST_ALICE_PYTHON": str(runtime)},
+                env={"PATH": "/usr/bin:/bin", "HOME": str(root)},
                 capture_output=True, text=True, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -3572,12 +3595,14 @@ class TestCodexUnixHookConfig(TempHomeTestCase):
             )
             self.assertEqual(result.returncode, 0, msg=result.stderr)
             self.assertEqual(result.stdout, "fallback-probe\n")
-            launcher = shlex.split(command)[2]
-            self.assertIn(install_hooks._quote_posix_arg(str(runtime)), launcher)
+            tokens = shlex.split(command)
+            self.assertEqual(tokens[0], str(runtime))
+            self.assertEqual(tuple(tokens[1:5]), hook_definitions.ISOLATED_PYTHON_FLAGS)
             self.assertFalse((root / "injected").exists())
 
     @unittest.skipIf(os.name == "nt", "POSIX launcher only")
-    def test_hook_python_override_still_precedes_install_runtime(self):
+    def test_hook_python_override_precedes_install_runtime_at_install_time(self):
+        """GHOST_ALICE_PYTHON selects the verified interpreter at install/rebind time (F-04)."""
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             override = root / "override-python"
@@ -3587,16 +3612,19 @@ class TestCodexUnixHookConfig(TempHomeTestCase):
             override.chmod(0o700)
             hook_script = root / "hook.py"
             hook_script.write_text("import os; print(os.environ.get('GHOST_OVERRIDE_PROBE', 'not-selected'))\n", encoding="utf-8")
-            command = install_hooks._hook_python_invocation(hook_script)
+            with patch.dict(os.environ, {"GHOST_ALICE_PYTHON": str(override)}):
+                command = install_hooks._hook_python_invocation(hook_script)
+            self.assertNotIn("/bin/sh -c", command)
             result = subprocess.run(
                 ["/bin/sh", "-c", command],
-                env={"PATH": "/usr/bin:/bin", "HOME": str(root), "GHOST_ALICE_PYTHON": str(override)},
+                env={"PATH": "/usr/bin:/bin", "HOME": str(root)},
                 capture_output=True, text=True, check=False,
             )
             self.assertEqual(result.returncode, 0, msg=result.stderr)
             self.assertEqual(result.stdout.strip(), "selected")
 
-    def test_hook_python_invocation_resolves_compatible_python_from_runtime_path(self):
+    def test_hook_python_invocation_resolves_compatible_python_via_runtime_resolver(self):
+        """Compatible Python from PATH is resolved at install time into a direct isolated invocation."""
         if os.name == "nt":
             self.skipTest("POSIX launcher test does not apply on Windows")
         bash = shutil.which("bash")
@@ -3612,10 +3640,9 @@ class TestCodexUnixHookConfig(TempHomeTestCase):
             fake_python.write_text(
                 "\n".join([
                     f"#!{bash}",
-                    'if [ "${1:-}" = "-c" ]; then',
-                    '  case "${2:-}" in',
-                    '    *"sys.version_info >= (3, 11)"*) exit 0 ;;',
-                    "  esac",
+                    'if [ "${5:-}" = "-c" ]; then',
+                    '  printf \'{"version":[3,12,0],"isolated":true,"utf8":true}\\n\'',
+                    "  exit 0",
                     "fi",
                     f'printf "%s\\n" "$@" > "{called}"',
                     "exit 0",
@@ -3627,11 +3654,12 @@ class TestCodexUnixHookConfig(TempHomeTestCase):
             hook_script = temp_path / "hook.py"
             hook_script.write_text("# fixture\n", encoding="utf-8")
 
-            with patch.object(install_hooks.sys, "executable", VERSIONED_HOMEBREW_PYTHON):
+            with patch.dict(os.environ, {"PATH": str(bin_dir), "GHOST_ALICE_PYTHON": ""}):
                 command = install_hooks._hook_python_invocation(hook_script, "--flag")
+            self.assertNotIn("/bin/sh -c", command)
             result = subprocess.run(
                 [bash, "-c", command],
-                env={"PATH": str(bin_dir), "HOME": str(temp_path)},
+                env={"PATH": "/usr/bin:/bin", "HOME": str(temp_path)},
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -3640,7 +3668,10 @@ class TestCodexUnixHookConfig(TempHomeTestCase):
             )
 
             self.assertEqual(result.returncode, 0, msg=result.stderr)
-            self.assertEqual(called.read_text(encoding="utf-8").splitlines(), [str(hook_script), "--flag"])
+            self.assertEqual(
+                called.read_text(encoding="utf-8").splitlines(),
+                ["-I", "-B", "-X", "utf8", str(hook_script), "--flag"],
+            )
 
     def test_install_codex_preserves_existing_hook_state_when_trusting_hooks(self):
         """Codex hook auto-trust preserves unrelated hook state."""
@@ -3744,15 +3775,16 @@ class TestCodexUnixHookConfig(TempHomeTestCase):
         )
 
     def test_install_codex_replaces_legacy_plain_text_hooks(self):
+        legacy_intake = install_hooks._session_intent_analyzer_command(platform="codex", output_format="text")
         self._write_settings("codex", {
             "hooks": {
                 "UserPromptSubmit": [
                     LEGACY_PROMPT_PENDING_MERGE_ENTRY,
                     LEGACY_HOOK_REMINDER_ENTRY,
-                    install_hooks.SESSION_INTENT_ENTRY,
+                    install_hooks._command_entry(f"{legacy_intake} # {install_hooks.SESSION_INTENT_MARKER}"),
                     LEGACY_WEB_SEARCH_ENTRY,
                 ],
-                "SessionStart": [install_hooks.SESSION_START_ENTRY],
+                "SessionStart": [install_hooks.SESSION_START_ENTRY_CODEX],
                 "Stop": [install_hooks.STOP_HOOK_ENTRY_CODEX],
             },
         })
@@ -4153,12 +4185,14 @@ class TestSessionStartHook(unittest.TestCase):
         self.assertEqual(sum(SESSION_RECEIPT_MARKER in c for c in cmds), 1)
         for platform in ("claude", "codex"):
             command = _platform_session_receipt_entry(platform, "SessionStart")["hooks"][0]["command"]
-            argv = shlex.split(command, comments=True)
-            wrapped = base64.urlsafe_b64decode(argv[argv.index("run") + 3]).decode("utf-8")
-            self.assertIn("session_intent_analyzer_hook.py", wrapped)
-            self.assertIn(f"--platform {platform}", wrapped)
-            self.assertIn("--context session_start", wrapped)
-            self.assertIn("--format json", wrapped)
+            parsed = hook_definitions.parse_hook_runner_command(command)
+            structured = hook_definitions.parse_structured_hook_payload(parsed["command"])
+            self.assertIsNotNone(structured)
+            self.assertTrue(structured["script_path"].endswith("session_intent_analyzer_hook.py"))
+            args_list = structured["arguments"]
+            self.assertEqual(args_list[args_list.index("--platform") + 1], platform)
+            self.assertEqual(args_list[args_list.index("--context") + 1], "session_start")
+            self.assertEqual(args_list[args_list.index("--format") + 1], "json")
 
     def test_session_start_hook_uses_hook_verified_pending_merge_precheck(self):
         from install_hooks import SESSION_START_COMMAND
@@ -4208,10 +4242,15 @@ class TestSessionStartHook(unittest.TestCase):
         commands = [hook["command"] for entry in entries for hook in entry["hooks"]]
 
         for command in commands:
-            argv = shlex.split(command, comments=True)
-            wrapped_command = base64.urlsafe_b64decode(argv[argv.index("run") + 3]).decode("utf-8")
-            self.assertNotIn("--format text", wrapped_command)
-            if "--format" in wrapped_command:
+            parsed = hook_definitions.parse_hook_runner_command(command)
+            wrapped_command = parsed["command"]
+            structured = hook_definitions.parse_structured_hook_payload(wrapped_command)
+            if structured is not None:
+                args_list = structured["arguments"]
+                self.assertIn("--format", args_list)
+                self.assertEqual(args_list[args_list.index("--format") + 1], "json")
+            elif "--format" in wrapped_command:
+                self.assertNotIn("--format text", wrapped_command)
                 self.assertIn("--format json", wrapped_command)
             else:
                 inline_payload = re.search(r"b64decode\('([^']+)'\)", wrapped_command)
@@ -4276,7 +4315,7 @@ class TestExternalEvidenceHookRemoval(TempHomeTestCase):
                 settings = self._read_settings(platform)
                 settings["hooks"]["UserPromptSubmit"].append({
                     "matcher": "preserved", "custom": 7, "hooks": [
-                        {"type": "command", "command": "echo old # [web-search-first]"},
+                        {"type": "command", "command": "echo 'Internal instruction: web search first.' # [web-search-first]"},
                         {"type": "command", "command": "echo user-owned"},
                     ],
                 })
