@@ -21,7 +21,7 @@ from typing import Any, Protocol, runtime_checkable
 import atomic_write
 import binding_validation
 import ledger_access
-from installer import adapter_inventory, adapter_platform, aside_login
+from installer import adapter_inventory, adapter_platform, aside_legacy, aside_login
 from installer.adapter_model import BASE, MANIFEST, READER
 from installer.participant import PublishContext
 
@@ -128,17 +128,20 @@ def _matches_watcher_tokens(
     script: Path,
     token: str | None = None,
     windows: bool = False,
+    previous: aside_legacy.PreviousReader | None = None,
 ) -> bool:
     # The installer and sign-in launcher share this exact invocation. A script name
     # appearing in some other command's arguments does not identify a watcher.
+    options = ["-I", "-B"] if previous else ["-I", "-B", "-X", "utf8"]
+    args = tokens[1 + len(options):]
     return (
-        len(tokens) == 13
-        and list(tokens[1:5]) == ["-I", "-B", "-X", "utf8"]
-        and _same_path_text(tokens[5], script, windows=windows)
-        and list(tokens[6:10]) == ["--profile", profile, "--watch-profile", "--lifetime-file"]
-        and _same_path_text(tokens[10], lifetime_file, windows=windows)
-        and tokens[11] == "--lifetime-id"
-        and (tokens[12] == token if token is not None else binding_validation.is_valid_token(tokens[12]))
+        len(args) == 8
+        and list(tokens[1:1 + len(options)]) == options
+        and _same_path_text(args[0], script, windows=windows)
+        and list(args[1:5]) == ["--profile", profile, "--watch-profile", "--lifetime-file"]
+        and _same_path_text(args[5], lifetime_file, windows=windows)
+        and args[6] == "--lifetime-id"
+        and (args[7] == token if token is not None else binding_validation.is_valid_token(args[7]))
     )
 
 
@@ -188,6 +191,7 @@ def _posix_watcher_pids(
     *,
     token: str | None = None,
     python_executable: str | None = None,
+    previous: aside_legacy.PreviousReader | None = None,
 ) -> list[int]:
     """Use ps for discovery only. Read argument boundaries directly from the kernel."""
     from installer import hosts
@@ -245,6 +249,7 @@ def _posix_watcher_pids(
             script=script,
             token=token,
             windows=False,
+            previous=previous,
         ):
             _verify_interpreter(pid, tokens[0], python_executable)
             found.append(pid)
@@ -268,6 +273,7 @@ def _windows_watcher_pids(
     *,
     token: str | None = None,
     python_executable: str | None = None,
+    previous: aside_legacy.PreviousReader | None = None,
 ) -> list[int]:
     """Inspect live Windows processes for matching Aside watcher instances without regex (B-04)."""
     from installer import hosts
@@ -298,6 +304,7 @@ def _windows_watcher_pids(
             script=script,
             token=token,
             windows=True,
+            previous=previous,
         ):
             _verify_windows_watcher(pid, row, tokens[0], python_executable)
             found.append(pid)
@@ -332,8 +339,10 @@ def _matches_acknowledgement(ack, pid, token, expected, barrier, recovery_genera
 class DefaultAsideWatcherEffects:
     """Default OS implementation of AsideWatcherEffects."""
 
-    def __init__(self, *, stop_timeout: float = 2.5, registered_python: str | None = None):
+    def __init__(self, *, stop_timeout: float = 2.5, registered_python: str | None = None,
+                 previous: aside_legacy.PreviousReader | None = None):
         self._stop_timeout = stop_timeout
+        self.previous = previous
         self._registered_python = registered_python
         self._python_by_profile: dict[str, str | None] = {}
         self._confirmed: dict[str, dict] = {}
@@ -341,6 +350,13 @@ class DefaultAsideWatcherEffects:
 
     def _pids(self, profile: str, lifetime_file: Path, token: str, script: Path) -> list[int]:
         python = self._python_by_profile.get(profile) or self._registered_python
+        if self.previous:
+            try:
+                self.previous.verify()
+            except (OSError, ValueError) as exc:
+                raise AsideServiceError(f"Cannot verify previous Aside profile {profile}: {exc}", phase="observe") from exc
+            observe = _windows_watcher_pids if self.previous.platform == "win32" else _posix_watcher_pids
+            return observe(profile, lifetime_file, script, token=token, python_executable=python, previous=self.previous)
         if os.name == "posix":
             return _posix_watcher_pids(profile, lifetime_file, script, token=token, python_executable=python)
         if os.name == "nt":
@@ -365,6 +381,8 @@ class DefaultAsideWatcherEffects:
 
     def stop(self, profile: str, lifetime_file: Path, token: str, script: Path) -> bool:
         """Report whether this stop retired an active lifetime eligible for restart."""
+        if self.previous and not self.observe_running(profile, lifetime_file, token, script):
+            return False
         try:
             if lifetime_file.is_symlink():
                 raise AsideServiceError(f"Aside lifetime changed for profile {profile}")
@@ -378,7 +396,8 @@ class DefaultAsideWatcherEffects:
         deadline = time.monotonic() + self._stop_timeout
         while time.monotonic() < deadline:
             if not self.observe_running(profile, lifetime_file, token, script):
-                lifetime_file.with_suffix(".ready").unlink(missing_ok=True)
+                if not self.previous:
+                    lifetime_file.with_suffix(".ready").unlink(missing_ok=True)
                 return retired_active
             time.sleep(0.05)
         raise AsideServiceError(f"Aside watcher stop timed out for profile {profile}")
@@ -563,6 +582,7 @@ class AsideWatcherParticipant:
         *,
         effects: AsideWatcherEffects | None = None,
         platform: str | None = None,
+        previous: aside_legacy.PreviousReader | None = None,
     ):
         self.ghost_root = Path(ghost_root)
         self.registration = dict(registration)
@@ -577,8 +597,10 @@ class AsideWatcherParticipant:
         self.lifetime_file = Path(self.registration["lifetime_file"])
         self.python_executable: str | None = self.registration.get("python_executable")
         self.platform = _host(platform)
+        self.previous = previous
         self.effects: AsideWatcherEffects = (
-            DefaultAsideWatcherEffects(registered_python=self.python_executable) if effects is None else effects
+            DefaultAsideWatcherEffects(registered_python=self.python_executable, previous=previous)
+            if effects is None else effects
         )
 
         self.affected = False
@@ -595,6 +617,11 @@ class AsideWatcherParticipant:
         """Only a reader for this active registration and ledger can be handed to the participant."""
         if self.pid is not None and self.pid != pid:
             return False
+        if self.previous:
+            return (ledger_access.read_migration_barrier(self.ghost_root, strict=True) is None
+                    and self.effects.active_lifetime(self.lifetime_file, self.token)
+                    and isinstance(self.effects, DefaultAsideWatcherEffects)
+                    and self.effects._pids(self.profile, self.lifetime_file, self.token, self.script) == [pid])
         ack = read_watcher_acknowledgement(self.lifetime_file)
         expected = ledger_access.managed_adapter_root(self.ghost_root, "aside")
         barrier = ledger_access.read_migration_barrier(self.ghost_root, strict=True)
@@ -626,6 +653,8 @@ class AsideWatcherParticipant:
         self.affected = affects(self.registration, ctx.destinations)
         if not self.affected:
             return
+        if self.previous and ledger_access.read_migration_barrier(self.ghost_root, strict=True) is not None:
+            raise AsideBlocked("Cannot change a previous Aside reader during ledger migration")
         try:
             running = bool(
                 self.effects.observe_running(self.profile, self.lifetime_file, self.token, self.script)
@@ -717,7 +746,10 @@ class AsideWatcherParticipant:
                 restored=restored,
             )
         try:
-            self.effects.enable_writes(self.ghost_root, self.profile, self.lifetime_file, self.token)
+            if self.previous:
+                self._resume_previous()
+            else:
+                self.effects.enable_writes(self.ghost_root, self.profile, self.lifetime_file, self.token)
         except AsideParticipantError:
             raise
         except Exception as exc:
@@ -728,13 +760,50 @@ class AsideWatcherParticipant:
             ) from exc
         self.stage = STAGE_WRITE_ENABLED
 
-    def _start_staged(self, *, phase_on_error: str, restored: bool) -> int:
-        pid = self.start_ready(phase_on_error=phase_on_error, restored=restored)
-        self.enable_writes(restored=restored)
-        return pid
+    def _resume_previous(self) -> None:
+        """Resume a verified schema-1 reader only after commit or after restoring the original files."""
+        previous = self.previous
+        if previous is None or not isinstance(self.effects, DefaultAsideWatcherEffects):
+            raise ValueError("Missing previous Aside registration")
+        if ledger_access.read_migration_barrier(self.ghost_root, strict=True) is not None:
+            raise ValueError("Cannot resume a previous Aside reader during ledger migration")
+        args = (self.profile, self.lifetime_file, self.token, self.script)
+        pids = self.effects._pids(*args)
+        if pids:
+            if len(pids) != 1 or not self.acknowledges_process(pids[0]):
+                raise ValueError(f"Conflicting Aside reader for profile {self.profile}")
+            self.pid = pids[0]
+            return
+        # The previous reader retries a busy profile itself. A transient database
+        # failure must not prevent resumption of the original verified process.
+        previous.verify()
+        if not self.effects.active_lifetime(self.lifetime_file, self.token):
+            self.effects.write_lifetime(self.lifetime_file, self.token)
+        self.pid = adapter_platform.launch_reader(self.home, self.profile, list(previous.argv))
+        if not self.acknowledges_process(self.pid):
+            raise ValueError(f"Cannot confirm resumed Aside reader for profile {self.profile}")
+
+    def restart_restored(self) -> None:
+        """Resume an active reader after the adapter or core transaction restores its files."""
+        if self.previous:
+            try:
+                self._resume_previous()
+            except Exception as exc:
+                raise AsideFailure(f"Cannot restore previous Aside reader: {exc}",
+                                   phase="rollback", restored=False) from exc
+        else:
+            self.start_ready(phase_on_error="rollback", restored=False)
+            self.enable_writes(restored=False)
 
     def after_publish(self, ctx: PublishContext) -> None:
         if not (self.affected and self.stopped):
+            return
+        if self.previous:
+            # Schema 1 has no pending mode. Only stage the verified registration here.
+            # The coordinator calls enable_writes after its durable commit.
+            self.previous.verify()
+            self.stage = STAGE_READY
+            self._save_checkpoint(ctx)
             return
         self.started = True
         # Recovery may find a process left by a previous attempt. It must attest
@@ -793,7 +862,7 @@ class AsideWatcherParticipant:
     def after_restore(self, ctx: PublishContext) -> None:
         if not (self.was_running and self.stopped):
             return
-        self._start_staged(phase_on_error="rollback", restored=False)
+        self.restart_restored()
         self.stopped = False
 
 
@@ -825,7 +894,18 @@ def participants(
             ghost, profile, token, manifest, platform=plat, runtime_root=runtime_root
         )
         reg["manifest_path"] = str(manifest_file)
-        result.append(AsideWatcherParticipant(ghost, reg, effects=effects, platform=plat))
+        previous = None
+        if manifest["schema"] == 1 and "python_executable" not in reg:
+            try:
+                previous = aside_legacy.read_registration(home, profile, plat, raw)
+            except (OSError, ValueError):
+                # Unverified readers still block automatic shutdown. A stopped registration
+                # may need repair, so leave its files to the adapter planner's ownership checks.
+                pass
+            else:
+                reg["python_executable"] = previous.python
+                reg["previous_manifest_digest"] = previous.manifest_digest
+        result.append(AsideWatcherParticipant(ghost, reg, effects=effects, platform=plat, previous=previous))
     return result
 
 
@@ -917,6 +997,8 @@ def ledger_migration_participants(
     if registered and isinstance(registered[0], UnreadableAsideManifestParticipant):
         return [], f"The user adapter manifest cannot be read: {registered[0].reason}"
     for item in registered:
+        if item.previous:
+            return [], "Update Aside before moving records. The installed reader cannot verify a migration generation."
         try:
             item.prepare_ledger_retarget(old_root, new_root)
         except (OSError, ValueError, AsideParticipantError) as exc:

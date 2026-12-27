@@ -194,7 +194,6 @@ def entry_with_root(
     if plat not in ("win32", "darwin", "linux"):
         raise ValueError(f"Unsupported Aside login platform: {plat}")
 
-    windows = plat == "win32"
     raw_python = sys.executable if python_executable is None else python_executable
     python = _coerce_path(raw_python, home)
     for path in (home, python, script, lifetime):
@@ -207,33 +206,38 @@ def entry_with_root(
     )
     _validate_path(login_dir)
 
-    name = f"Ghost-ALICE Aside {profile_id}"
     argv = command(python, profile_id, script, lifetime, token, platform=plat)
     filename = expected_filename(profile_id, platform=plat)
     target = login_dir / filename
+    return root_id, target, render_entry(profile_id, argv, platform=plat)
 
-    if plat == "darwin":
+
+def render_entry(profile_id: str, argv: list[PurePath | str], *, platform: str) -> bytes:
+    """Serialize the command so the same format can verify an existing registration."""
+    name = f"Ghost-ALICE Aside {profile_id}"
+    if platform == "darwin":
         label = f"org.ghost-alice.aside.{profile_id}"
-        payload = plistlib.dumps(
+        return plistlib.dumps(
             {"Label": label, "ProgramArguments": list(map(str, argv)), "RunAtLoad": True}
         )
-        return root_id, target, payload
 
     # cmd.exe expands variables inside quotes. Desktop Exec also has field codes
     # and two escaping layers. Refuse ambiguous paths before rendering either.
+    windows = platform == "win32"
+    python = argv[0]
     reserved = '"%!<>|?*' if windows else '"%$`\\'
-    if any(char in str(path) for path in (python, script, lifetime) for char in reserved):
+    if any(char in str(path) for path in argv if isinstance(path, PurePath) for char in reserved):
         raise ValueError("Unsafe character in Aside login command path")
     line = " ".join(f'"{arg}"' if isinstance(arg, PurePath) else arg for arg in argv)
     if windows:
         # WIN-6 (Human User Decision #2): preserve visible console window on Windows Startup.
         data = f"@chcp 65001 >nul || exit /b 1\r\n@title {name}\r\n@{line}\r\n"
-        return root_id, target, data.encode("utf-8")
+        return data.encode("utf-8")
 
     if "=" in str(python):
         raise ValueError("Freedesktop Exec cannot use an interpreter path containing '='")
     data = f"[Desktop Entry]\nType=Application\nName={name}\nExec={line}\n"
-    return root_id, target, data.encode("utf-8")
+    return data.encode("utf-8")
 
 
 def entry(

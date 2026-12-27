@@ -39,6 +39,8 @@ jobs:
           _shared.test_installer_hosts_preservation_diagnostics.WriterObservationTests
           _shared.test_installer_hosts_preservation_diagnostics.WriterTerminationTests
           _shared.test_installer_cli.CandidateHandoffTests
+          _shared.test_watcher_integrity.PreviousWatcherTests.test_windows_previous_reader_requires_the_same_session_and_interpreter
+          _shared.test_watcher_integrity.WindowsVisibleProcessTests
       - name: Check native Codex hook trust on install, upgrade and removal
         env:
           PYTHONPATH: "_shared;session-intent-analyzer/scripts"

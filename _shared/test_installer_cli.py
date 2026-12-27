@@ -697,6 +697,26 @@ class CandidateHandoffTests(CliCase):
             self.assertIn('force', output.lower())
             request.assert_not_called()
 
+    def test_manual_exit_guidance_waits_for_desktop_exit_and_recheck(self):
+        from installer import hosts
+        app = hosts.DesktopApp('com.openai.codex', 100)
+        starting = {'desktop': hosts.WriterObservation(
+            'running', 'Application launch time unavailable', pids=(11, 12), manual_pids=(12,),
+            programs=((11, 'ChatGPT'), (12, 'Spot')), desktop_apps={11: app})}
+        remaining = {'desktop': hosts.WriterObservation(
+            'running', 'Application launch time unavailable', pids=(12,), manual_pids=(12,),
+            programs=((12, 'Spot'),))}
+        for after in ({}, remaining):
+            with self.subTest(remaining=bool(after)), \
+                    mock.patch.object(hosts, 'observe_writers', side_effect=[starting, starting, after, after]), \
+                    mock.patch.object(hosts, 'request_writer_termination', return_value={}) as request, \
+                    mock.patch('builtins.input', side_effect=['y', 'n']):
+                result, output = self.captured(cli.confirm_host_shutdown, ['codex'], interactive=True)
+            self.assertEqual(result, not after)
+            self.assertEqual(request.call_args.args[0], [11])
+            self.assertNotIn('Close these programs yourself', output.split('[y/N]')[0])
+            self.assertEqual('Close these programs yourself' in output, bool(after))
+
     def test_unconfirmed_window_is_left_for_manual_exit_while_supported_pid_is_requested(self):
         from installer import hosts
         current = [11, 12]

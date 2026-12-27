@@ -1012,7 +1012,9 @@ def confirm_host_shutdown(platforms, *, interactive: bool, check_source=None) ->
             for host, seen in blocked.items():
                 report.emit(running_text(host, seen, seen.pids) if seen.state == 'running'
                             else report.message('shutdown_unknown', host_name=host, cause=seen.detail))
-                if seen.manual_pids:
+                # Helpers and daemons often leave with the desktop. Keep them in the
+                # inventory but ask for manual action only if the recheck still needs it.
+                if seen.manual_pids and (not interactive or retry or not desktops):
                     report.emit(report.message('shutdown_manual', pids=', '.join(map(str, seen.manual_pids)), cause=seen.detail))
         if unsafe_ancestor(blocked):
             return False
