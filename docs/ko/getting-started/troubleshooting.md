@@ -22,6 +22,9 @@
 - [스킬 백업 뒤 설치 중단](#스킬-백업-뒤-설치-중단)
 - [Git 훅 등록 실패](#git-훅-등록-실패)
 - [네이티브 훅 신뢰와 재로드](#네이티브-훅-신뢰와-재로드)
+- [런타임 바인딩 드리프트와 인터프리터 소실](#런타임-바인딩-드리프트와-인터프리터-소실)
+- [Antigravity 플러그인 검증과 대화 기록 한계](#antigravity-플러그인-검증과-대화-기록-한계)
+- [Aside 기록기, 로그인 루트와 원장 이관 장벽](#aside-기록기-로그인-루트와-원장-이관-장벽)
 - [입력 기록과 진단](#입력-기록과-진단)
 
 ## Git 업데이트 복구
@@ -48,7 +51,7 @@ bash install.sh --update-source
 
 인스톨러는 이 명령에서 체크아웃의 추적·미추적 로컬 변경을 `git stash`에 저장하고 체크아웃을 fast-forward합니다. 저장한 stash는 인간 사용자가 검토하도록 보관합니다. 등록된 설치 원본에서 Git이 새 커밋을 병합하면 [병합 훅](./installation.md#설치-원본)이 자동 설치를 시도할 수 있습니다.
 
-Windows에서는 같은 업데이트에 `.\install.cmd --update-source`를 실행합니다. PowerShell이 `cannot be loaded because running scripts is disabled`를 표시하면 래퍼가 `-NoProfile -ExecutionPolicy Bypass`로 PowerShell을 호출하고 사용자 또는 컴퓨터의 실행 정책을 변경하지 않습니다.
+Windows에서는 같은 업데이트에 `.\install.cmd --update-source`를 실행합니다. PowerShell이 `cannot be loaded because running scripts is disabled`를 표시하면 래퍼가 `-NoP -EP Bypass`(`-NoProfile -ExecutionPolicy Bypass`의 축약형)로 PowerShell을 호출하고 사용자 또는 컴퓨터의 실행 정책을 변경하지 않습니다.
 
 직접 실행한 `git pull`이 이미 막혀서 체크아웃이 `--update-source`를 받지 못하면 아래의 부트스트랩 단일 명령 업데이트를 실행합니다.
 
@@ -140,7 +143,7 @@ git diff --staged > ghost-alice-local-staged.diff
 
 첫 설치를 마치기 전에 Git이 멈췄다면, 복구한 체크아웃에서 [빠른 설치](./installation.md#빠른-설치)의 `bash install.sh` 또는 `.\install.cmd`를 실행해 주세요.
 
-기존 설치를 갱신하려면 아래 명령으로 호스트별 Core 스킬을 갱신하고 결과를 확인해 주세요. Windows 예시는 명령 프롬프트용입니다. PowerShell에서는 [업데이트 안내](./installation.md#업데이트)의 명령을 사용해 주세요.
+기존 설치를 갱신하려면 아래 명령으로 감지된 모든 호스트(Claude Code, Codex, Antigravity, Aside)를 함께 갱신하고 결과를 확인해 주세요. 옵션 2 프로젝트 전용 설치본은 `ghost-alice project doctor HOST --project PATH`로 점검합니다. Windows 예시는 명령 프롬프트용입니다. PowerShell에서는 [업데이트 안내](./installation.md#업데이트)의 명령을 사용해 주세요.
 
 ```bash
 ~/.ghost-alice/bin/ghost-alice update
@@ -180,13 +183,31 @@ git diff --staged > ghost-alice-local-staged.diff
 
 ## 네이티브 훅 신뢰와 재로드
 
-설치 상태, Codex의 훅 신뢰 상태, 실행 중인 호스트의 적용 여부를 따로 확인합니다. Windows에서 Codex는 `hooks.state`에 기록된 Windows 경로로 훅을 찾습니다. 저장된 경로에 슬래시(`/`)가 있으면 해시가 일치해도 Codex가 해당 훅을 `untrusted`로 표시할 수 있습니다. `modified`는 저장된 해시가 현재 훅과 일치하지 않는다는 뜻입니다.
+다섯 가지 독립 검증 상태(`installed`, `configured`, `runtime_started`, `host_adopted`, `recording_verified`)와 Codex의 훅 신뢰 상태를 따로 확인합니다. 신규 Claude Code와 Codex 훅은 검증된 Python을 `-I -B -X utf8`로 직접 실행하고 구조화된 `ghost-alice-hook-invocation.v2` 내부 JSON 페이로드를 사용하며, 3단계 소유권 분류(`verified_owned`, `recognized_legacy`, `candidate`, 그리고 `unowned`)가 `iterm2/cc-status` 같은 비소유 훅을 그대로 보존합니다. Windows에서 Codex는 `hooks.state`에 기록된 Windows 경로로 훅을 찾습니다. 저장된 경로에 슬래시(`/`)가 있으면 해시가 일치해도 Codex가 해당 훅을 `untrusted`로 표시할 수 있습니다. `modified`는 저장된 해시가 현재 훅과 일치하지 않는다는 뜻입니다.
 
-1. 로컬 설정을 백업하고 Core 인스톨러를 실행합니다. 인스톨러는 이전 경로 키를 옮기고 훅의 비활성화 설정을 유지합니다. 관리 대상 명령을 교체할 때는 저장된 `trusted_hash`가 이전 명령의 해시와 일치하는 경우에만 갱신합니다. 다시 로드한 뒤에도 Codex가 신뢰 여부를 물으면 명령을 확인한 후 결정합니다. 이전 등록이 여러 개여서 설정을 하나로 정할 수 없으면 새 훅은 비활성화됩니다. Codex에서 명령을 확인한 뒤 필요한 훅만 켭니다.
+1. 로컬 설정을 백업하고 Core 인스톨러를 실행합니다. 인스톨러는 이전 경로 키를 옮기고 훅의 비활성화 설정과 무관한 훅 항목을 보존합니다. 관리 대상 명령을 교체할 때는 저장된 `trusted_hash`가 이전 명령의 해시와 일치하는 경우에만 갱신합니다. 다시 로드한 뒤에도 Codex가 신뢰 여부를 물으면 명령을 확인한 후 결정합니다. 이전 등록이 여러 개여서 설정을 하나로 정할 수 없으면 새 훅은 비활성화됩니다. Codex에서 명령을 확인한 뒤 필요한 훅만 켭니다.
 2. 호스트의 재로드 기능을 사용합니다. 실행 중인 호스트가 이전 명령이나 신뢰 항목을 계속 사용하면 앱을 완전히 종료한 뒤 다시 엽니다. 새 대화를 만드는 것만으로 재로드가 입증되지는 않습니다.
 3. 해당 세션의 다음 실제 입력과 라우팅을 관측합니다. 설치 파일과 별도 진단 프로세스만으로 현재 호스트가 무엇을 호출했는지 판단하지 않습니다.
 
 Ghost-ALICE 훅과 감사 기록을 켜 둡니다. 훅 등록이 누락됐다면 1단계를 다시 진행합니다. 이미 마친 업무 검증은 [근거 재사용 규칙](../../../architecture_ko.md#근거와-네이티브-표시)에 따라 재사용합니다.
+
+## 런타임 바인딩 드리프트와 인터프리터 소실
+
+정적 진단 명령(`--doctor`, `--status`, `--help`, `--list`)은 `install.sh`와 `install.ps1` 어느 쪽에서도 Python을 자동 설치하지 않습니다. Python 3.11 이상이 없으면 Python 3.11 이상을 직접 설치하거나 선행 프로그램을 준비하는 설치 명령(`bash install.sh` 또는 `.\install.cmd`)을 실행해 주세요. Windows에서는 실행 전에 `WindowsApps` 재분석 지점을 5종으로 사전 분류하여 `Microsoft.DesktopAppInstaller` 스토어 리디렉터(`python.exe`/`python3.exe`)가 Microsoft Store를 띄우지 않게 거부하고, `pwsh.exe`처럼 정상 동작하는 앱 실행 별칭은 그대로 사용합니다.
+
+Homebrew `Cellar` 업그레이드나 Windows `WindowsApps` 패키지 버전 갱신 등으로 설치된 Python 또는 Node 인터프리터가 이동하거나 호환되지 않게 바뀌면 `--doctor`는 설정을 고치지 않고 `registered_missing`, `fallback_available`, `selected_provider`, `selection_source`를 구분해 보고합니다. 사용자가 명시한 `GHOST_ALICE_PYTHON`이 소실되거나 조건에 맞지 않으면 묵시적으로 덮어쓰지 않고 `--doctor`에 별도로 보존해 보고합니다. 소비자별 능력 검증은 독립적입니다. Core·훅·Aside·Antigravity는 Python 3.11 이상을 요구하며, 선택적인 macOS 문맥 게이트웨이는 `compression.zstd`가 동작하는 Python 3.14 이상을 요구합니다. Node 해석 역시 호스트별로 격리되어 Codex `config.toml`의 `NODE_REPL_NODE_PATH`를 Claude Code 대체 후보로 쓰지 않습니다. 호환 런타임을 확보한 뒤 `~/.ghost-alice/bin/ghost-alice update`(Windows: `"%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd" update`)를 실행하거나 Antigravity·Aside 사용자 어댑터에 `--repair`를 실행하면 훅과 실행기를 트랜잭션 방식으로 다시 바인딩합니다.
+
+## Antigravity 플러그인 검증과 대화 기록 한계
+
+Antigravity의 전역 1A 플러그인(`~/.gemini/config/plugins/ghost-alice/`)에 대해 `--doctor`는 순수 Python 6단계 검증기를 실행하여 `files_present`, `structure_valid`, `config_registered`, `user_enabled`, `surface_loaded`, `hook_executed`를 각각 보고하고, `agy` CLI가 설치돼 있으면 선택적 보조 검증 결과도 함께 보고합니다. Ghost-ALICE는 `~/.gemini/config/config.json`을 읽기 전용으로만 조회하며 사용자 플러그인 활성화 설정을 수정하지 않습니다. `config_registered`가 `unregistered`이거나 `user_enabled`가 `disabled`이면 인스톨러가 `config.json`을 고치기를 기다리지 말고 Antigravity 안에서 플러그인을 직접 활성화해 주세요.
+
+턴이 진행되는 동안 `platforms/antigravity/intent.py`는 훅이 지정한 `transcriptPath` 파일만 읽으며 형제 대화 기록 파일로 대체하지 않습니다. `PreInvocation` 시점에 대화 기록 플러시가 늦어지면 필요한 경우에만 `GHOST_ALICE_TRANSCRIPT_WAIT_MS`(최대 400ms 제한)를 설정할 수 있습니다. `Stop`에서 `USER_CANCELED` 또는 `ERROR`로 끝난 턴은 이후 호출이 오복구하지 못하도록 종결 표지(`CANCELED`/`FAILED`)를 기록하며, 지정 전사가 잘렸거나 최종 유휴 완료 없이 계속 실행 중인 턴(`continuationActive: true`)은 부분 응답을 오확정하거나 일괄 취소하지 않고 `UNRESOLVED` 상태로 남깁니다.
+
+## Aside 기록기, 로그인 루트와 원장 이관 장벽
+
+Aside 프로필 어댑터는 숫자 프로필을 정규 `ProfileId`(`"0"` 또는 0으로 시작하지 않는 ASCII 숫자, `"00"`·`"01"` 거부)로 검증하고, 가상 홈(`~/.aside/runtime/home`) 소유권과 쓰기 전 바인딩 충돌을 검사합니다. 기록기가 일시적 SQLite 잠금이나 검증 불일치(`ValueError`)를 만나면 프로필 커서를 전진시키지 않아 잠금 턴은 안전하게 재시도되고 불일치는 드러납니다. Windows에서 Aside 시작 항목은 `SHGetKnownFolderPath(FOLDERID_Startup)`을 사용하며 가시 콘솔 창을 유지하고, Linux에서는 `$XDG_CONFIG_HOME/autostart`(또는 `~/.config/autostart`), macOS에서는 `~/Library/LaunchAgents`를 사용합니다.
+
+원장 쓰기가 `MigrationBarrierActive`로 거부되면 진행 중이거나 중단된 원장 이관이 `~/.ghost-alice/ledger-migration-barrier.json`을 남겼거나 장벽 파일이 손상되어(fail-closed 보호) 새 쓰기를 차단한 상태입니다. 이동이 끝나지 않았을 수 있으므로 장벽 파일을 임의로 삭제하지 말고, 다음 잠금 명령(`~/.ghost-alice/bin/ghost-alice update` 또는 `--repair`)을 실행해 확정 전 변경을 원복하거나 확정 후 참여자 준비를 재개한 뒤 장벽을 안전하게 해제해 주세요. 교차 볼륨 게시 중 중단으로 대상 옆에 `.ghost-alice-install-rollback` 폴더가 남은 경우에도 다음 잠금 복구가 처리하도록 그대로 두세요.
 
 ## 입력 기록과 진단
 

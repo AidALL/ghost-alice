@@ -8,7 +8,7 @@
 
 Ghost-ALICE는 앱이 전달한 사용자 입력 원문과 답변 본문을 이 컴퓨터에 저장합니다. [Ghost-ALICE를 제거해도](./uninstall.md) 저장된 입력과 답변은 남습니다.
 
-작업을 저장하세요. Windows에서는 시작 메뉴에서 **PowerShell 7**을, Linux와 macOS에서는 **터미널**을 여세요. WSL을 쓰면 Linux 배포판을 여세요.
+작업을 저장하세요. Windows에서는 시작 메뉴에서 **PowerShell 7**을 여세요. Windows 설치에는 WSL이나 Git Bash가 필요하지 않습니다. Linux와 macOS에서는 **터미널**을 여세요. WSL 안내는 Linux 배포판 안에 설치할 때만 따르세요.
 
 [Git](https://git-scm.com/downloads)을 먼저 설치하세요. Windows에서는 [PowerShell 7.6 이상](https://learn.microsoft.com/ko-kr/powershell/scripting/install/installing-powershell-on-windows)도 필요합니다.
 
@@ -26,9 +26,9 @@ if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOM
 if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
 ```
 
-기본 설치 한 번으로 Claude Code, Codex, Antigravity, Aside 중 설정 폴더가 있는 모든 앱에 `main`의 최신 Core를 설치합니다. 나중에 만든 프로젝트에도 바로 적용됩니다. 처음 쓰는 앱이라면 설치 전에 한 번 열어 설정 폴더를 만들어 주세요.
+기본 설치 한 번으로 동등한 1급 호스트 네 곳(Claude Code, Codex, Antigravity 전역 1A 플러그인, Aside) 중 설정 폴더가 있는 모든 호스트에 `main`의 최신 Core를 설치하며, 단일 `update` 명령으로 모두 함께 갱신합니다. 나중에 만든 프로젝트에도 바로 적용됩니다. 처음 쓰는 앱이라면 설치 전에 한 번 열어 설정 폴더를 만들어 주세요.
 
-앱 종료 질문이 나오면 목록을 확인하고 정상 종료에 동의할 때만 `y`와 Enter를 누르세요. 앱이 계속 실행 중이면 인스톨러가 강제 종료할지 따로 묻습니다. 저장하지 않은 작업은 사라질 수 있습니다. 설치가 끝나면 앱을 다시 여세요.
+영향받는 앱 종료 질문이 나오면 목록을 확인하고 정상 종료에 동의할 때만 `y`와 Enter를 누르세요. 영향받는 앱이 계속 실행 중이면 인스톨러가 강제 종료할지 따로 묻습니다. 저장하지 않은 작업은 사라질 수 있습니다. 설치가 끝나면 앱을 다시 여세요.
 
 [설치가 멈췄을 때](#설치가-멈췄을-때) · [앱 종료 질문과 답변](#설치-전-프로그램-종료)
 
@@ -40,6 +40,7 @@ if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/gho
 - [설치 전 프로그램 종료](#설치-전-프로그램-종료)
 - [애드온 설치](#애드온-설치)
 - [플랫폼 하나만 설치](#플랫폼-하나만-설치)
+- [단일 프로젝트 전용 설치 (옵션 2)](#단일-프로젝트-전용-설치-옵션-2)
 - [상태 확인](#상태-확인)
 - [업데이트](#업데이트)
 - [기존 작업 기록 옮기기](#기존-작업-기록-옮기기)
@@ -62,9 +63,9 @@ Git이 `already exists`라고 표시하면 홈 폴더에 `ghost-alice` 폴더가
 - Windows에서는 `install.cmd`를 두 번 클릭하거나 PowerShell에서 `.\install.cmd`를 실행하세요.
 - macOS, Linux, WSL, Git Bash에서는 `bash install.sh`를 실행하세요.
 
-플랫폼이나 프로젝트를 지정할 필요가 없습니다. [Aside와 Antigravity 전역 연동](../reference/project-adapters.md)에는 새 작업 기록이 포함됩니다. Aside의 로컬 기록기는 설치 직후와 로그인 때 실행됩니다. macOS에서 전역 어댑터를 설치하거나 복구하면 프로필마다 `Ghost-ALICE Aside N`이라는 실행기를 등록합니다. `N`은 프로필 번호입니다. 예를 들어 0번 프로필은 `Ghost-ALICE Aside 0`입니다.
+인스톨러는 동등한 네 호스트를 자동으로 감지합니다. **Antigravity**에는 `~/.gemini/config/config.json`을 변경하지 않고 `~/.gemini/config/plugins/ghost-alice/` 아래에 전역 1A 플러그인(`plugin.json`, 루트 `hooks.json`, `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`)과 기존 `~/.gemini/config/` 호환 파일을 함께 설치합니다. **Aside**에는 각 숫자 프로필의 관리 `AGENTS.md` 블록과 스킬을 작성하고 로컬 읽기 전용 기록기를 시작하며, OS 승인 로그인 루트(macOS는 `~/Library/LaunchAgents`와 `Ghost-ALICE Aside N` 실행기, Linux는 `$XDG_CONFIG_HOME/autostart` 또는 `~/.config/autostart`, Windows는 가시 콘솔 창을 유지하는 Startup Known Folder `SHGetKnownFolderPath(FOLDERID_Startup)`)에 로그인 항목을 등록합니다. 프로필 기록과 프로젝트별 설치 옵션은 [Aside와 Antigravity 전역 연동](../reference/project-adapters.md)을 참고해 주세요.
 
-Windows에서는 `install.cmd`가 기본 래퍼를 통해 인스톨러를 실행합니다. Python 3.11 이상을 요구하고 콘솔을 UTF-8로 설정하며 `-NoProfile -ExecutionPolicy Bypass`를 사용합니다. PowerShell 실행 정책으로 인한 차단을 처리하되 사용자나 컴퓨터의 실행 정책은 변경하지 않습니다.
+Windows에서는 `install.cmd`가 기본 래퍼를 통해 인스톨러를 실행합니다. Python 3.11 이상을 요구하고 콘솔을 UTF-8로 설정하며 `-NoP -EP Bypass`(`-NoProfile -ExecutionPolicy Bypass`의 축약형)를 사용합니다. PowerShell 실행 정책으로 인한 차단을 처리하되 사용자나 컴퓨터의 실행 정책은 변경하지 않습니다.
 
 Windows 인스톨러에는 PowerShell 7.6 이상이 필요합니다. Windows PowerShell 5.1은 지원하지 않습니다. 더 낮은 PowerShell에서는 인스톨러가 요구 사항을 출력하고 멈춥니다. `winget install --id Microsoft.PowerShell --exact`로 PowerShell을 설치한 뒤 `.\install.cmd`를 다시 실행해 주세요.
 
@@ -80,11 +81,11 @@ v0.8.2을 설치하려면 [v0.8.2 릴리스](https://github.com/AidALL/ghost-ali
 
 ## 설치 전 프로그램 종료
 
-작업을 저장하고 별도 터미널에서 설치 또는 업데이트 명령을 실행해 주세요. 플랫폼을 하나만 선택해도 인스톨러는 Aside, Antigravity, Claude가 실행 중인지 확인합니다. Windows와 Linux에서는 ChatGPT도 확인합니다. macOS에서는 Codex 앱을 확인하며, 목록에 이 앱이 `ChatGPT`로 표시될 수 있습니다. 이번에 선택한 플랫폼, Core가 설치된 호스트, 미완료 설치에 포함된 호스트의 프로그램과 기록을 쓰는 명령도 확인합니다.
+작업을 저장하고 별도 터미널에서 설치 또는 업데이트 명령을 실행해 주세요. 인스톨러는 자원 기반 종료 범위를 사용합니다. 이번 작업이 변경·제거하는 파일, 미완료 활성 저널, 또는 원장 이동 의존 자원과 소비 자원이 겹치는 실행 중 호스트 프로세스와 기록 작성 명령만 종료 대상으로 삼으며, Claude Code·Codex·Antigravity·Aside 중 이번 변경과 무관한 앱은 건드리지 않습니다.
 
-1. 인스톨러가 실행 중인 데스크톱 앱 이름과 프로세스 ID(PID)를 표시합니다. `y`를 입력하면 해당 앱에 정상 종료를 요청합니다. 진행 중인 대화가 끊길 수 있습니다.
-2. 5초 뒤에도 실행 중인 앱이 있으면 인스톨러가 남은 앱 프로세스를 표시하고 다시 묻습니다. 이때도 `y`를 입력해야 해당 프로세스를 강제 종료합니다. 저장하지 않은 작업은 사라질 수 있습니다. 여기서 취소하면 남은 앱은 계속 실행되고, 이미 종료한 앱은 다시 열리지 않습니다.
-3. 인스톨러가 남은 명령줄 프로그램을 확인하고 종료 여부를 따로 묻습니다. 목록에 표시한 프로그램이 모두 종료된 것을 확인한 뒤 설치를 계속합니다.
+1. 인스톨러가 검증한 영향 대상 데스크톱 앱 이름과 프로세스 ID(PID)를 표시합니다. `y`를 입력하면 해당 앱에 정상 종료를 요청합니다. 진행 중인 대화가 끊길 수 있습니다.
+2. 5초 뒤에도 영향받는 앱이 계속 실행 중이면 인스톨러가 남은 검증된 앱 프로세스를 표시하고 다시 묻습니다. 이때도 `y`를 입력해야 해당 프로세스를 강제 종료합니다. 저장하지 않은 작업은 사라질 수 있습니다. 여기서 취소하면 남은 앱은 계속 실행되고, 이미 종료한 앱은 다시 열리지 않습니다.
+3. 인스톨러가 남은 영향 대상 명령줄 프로그램을 확인하고 종료 여부를 따로 묻습니다. 목록에 표시한 프로그램이 모두 종료된 것을 확인한 뒤 설치를 계속합니다.
 
 앱 종료 동의를 기다리는 동안 다른 설치 작업이 등록된 저장소나 원격 주소를 바꾸면, 인스톨러는 종료 요청을 보내기 전에 멈춥니다. 다른 설치가 끝난 뒤 설치 출처를 확인하고 다시 실행하세요.
 
@@ -96,9 +97,9 @@ v0.8.2을 설치하려면 [v0.8.2 릴리스](https://github.com/AidALL/ghost-ali
 | Enter, `n`, `no` 또는 입력 끝(EOF) | 설치 파일을 변경하기 전에 설치를 취소하고 종료 코드 1을 반환합니다. |
 | 그 밖의 입력 | 다시 묻습니다. |
 
-앱을 어느 폴더에 설치했든 인스톨러는 같은 기준으로 종료 대상을 찾습니다. Windows에서는 실행 파일의 제품 정보나 등록된 Codex 패키지를 확인합니다. Linux에서는 앱 메뉴에 등록된 실행 파일과 실제 실행 중인 파일을 대조합니다. 앱이 메뉴에 등록되지 않았거나 메뉴 항목이 다른 실행 파일을 가리키면 목록에 앱이 빠질 수 있습니다. 실행 중인 앱이 목록에 없으면 직접 종료해 주세요.
+인스톨러는 종료를 요청하기 전에 네 호스트 모두에서 2단계로 프로세스를 분류합니다. 1단계에서 후보 신원(번들 ID 또는 실행 파일 경로, 제품 메타데이터, 패키지 루트, 부모 트리)을 분류하고, 2단계에서 조치 직전 검증(PID, 시작 시각, 세션 ID, 부모 시작 순서, 구조 해석된 `argv`, 자원 교집합)을 수행합니다. 신원을 확인하지 못한 보조 프로세스는 `unknown`으로 남기며 자동으로 종료하지 않습니다. 영향받는 실행 중 앱이 목록에 없으면 직접 종료해 주세요.
 
-macOS에서는 앱이 실행한 내부 보조 프로그램을 해당 앱에 묶어 한 번만 표시합니다. Windows에서는 Codex 백엔드를 다시 실행하는 `ChatGPT.exe` 프로세스도 목록에 표시할 수 있습니다. Windows에서 창을 닫아도 앱이 시스템 트레이에 남을 수 있습니다. 기본 창이 없는 프로세스에는 Windows가 창 닫기 요청을 전달할 수 없습니다.
+macOS에서는 네 호스트의 번들 트리—Codex 보조 번들(`com.openai.codex`, `com.openai.codex.cli`, `Spot.app` 심볼릭 링크 실행 파일 동일성을 확인하는 `com.openai.sky.app`, `com.openai.sky.CUAService`), Claude Desktop(`com.anthropic.claudefordesktop`, `com.anthropic.claude-code-url-handler`와 분리), Antigravity(`com.google.antigravity`), Aside(`at.studio.AsideBrowser`)—를 추적하고 번들 보조 프로세스를 부모 앱에 묶어 표시합니다. Windows에서는 `Claude.exe`(`ProductName="Claude"`)와 번들 `claude.exe`(`ProductName="Claude Code"`)를 분리하고, `Antigravity.exe`, `Aside.exe`, `aside-daemon.exe`, `aside-memory-engine.exe`, `codex-computer-use.exe` 및 Codex 백엔드를 재시작하는 `ChatGPT.exe` 프로세스를 식별하며, 조치 전 프로세스 핸들로 다시 검증합니다. Windows에서 창을 닫아도 앱이 시스템 트레이에 남을 수 있습니다. 기본 창이 없는 프로세스에는 Windows가 창 닫기 요청을 전달할 수 없습니다.
 
 Windows에서는 창이 없는 `codex.exe`와 `claude.exe` 백엔드를 강제 종료할지 따로 묻습니다. 인스톨러는 백엔드 종료 직전에 시작 시각과 창 상태를 다시 확인합니다. 기록을 쓰는 명령 등 그 밖의 창 없는 프로그램은 직접 종료해 주세요.
 
@@ -124,14 +125,16 @@ Git URL로 애드온 소스를 지정하면 `--addon-tag`로 로컬 소스 캐�
 
 ## 플랫폼 하나만 설치
 
-다음 명령은 Core만 설치합니다. 선택한 플랫폼에 애드온도 설치하시려면 `--addon-source PATH|URL`을 추가해 주세요.
+다음 명령은 동등한 네 호스트 중 지정한 한 호스트에 Core를 설치합니다. Claude Code나 Codex에 애드온도 설치하시려면 `--addon-source PATH|URL`을 추가해 주세요.
 
 | 대상 | macOS / Linux / WSL | Windows Command Prompt / PowerShell |
 | --- | --- | --- |
 | Claude Code | `bash install.sh --platform claude` | `.\install.cmd --platform claude` |
 | Codex | `bash install.sh --platform codex` | `.\install.cmd --platform codex` |
+| Antigravity (전역 1A 플러그인) | `bash install.sh --platform antigravity` | `.\install.cmd --platform antigravity` |
+| Aside (프로필 어댑터) | `bash install.sh --platform aside` | `.\install.cmd --platform aside` |
 
-대화형으로 선택하시려면 다음 명령을 사용해 주세요.
+네 호스트 중 대화형으로 선택하시려면 다음 명령을 사용해 주세요.
 
 ```bash
 bash install.sh --prompt-platform
@@ -141,9 +144,25 @@ bash install.sh --prompt-platform
 .\install.cmd --prompt-platform
 ```
 
+## 단일 프로젝트 전용 설치 (옵션 2)
+
+기본 전역 설치(옵션 1)를 마치면 모든 프로젝트에 자동 적용됩니다. 특정 폴더 하나에만 Antigravity나 Aside 프로젝트 어댑터를 명시적으로 설치하려면 설치된 `ghost-alice` 명령의 옵션 2 `project` 하위 명령을 사용해 주세요.
+
+```bash
+~/.ghost-alice/bin/ghost-alice project install aside antigravity --project /path/to/project
+~/.ghost-alice/bin/ghost-alice project doctor aside antigravity --project /path/to/project
+```
+
+```cmd
+"%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd" project install aside antigravity --project C:\path\to\project
+"%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd" project doctor aside antigravity --project C:\path\to\project
+```
+
+지원하는 프로젝트 하위 명령은 `install`, `status`, `doctor`, `update`, `repair`, `uninstall`이며, Antigravity용 `--observe`/`--no-observe`와 `--intent`/`--no-intent` 옵션을 함께 지정할 수 있습니다. 자세한 내용은 [특정 프로젝트에만 설치하는 선택 사항](../reference/project-adapters.md#특정-프로젝트에만-설치하는-선택-사항)을 참고해 주세요.
+
 ## 상태 확인
 
-Doctor는 설치를 변경하지 않고 진단합니다. `overall`이 `error`일 때, 애드온 제거가 완료되지 않아 `.removing` 표시가 남았을 때, 훅 상태 확인을 마치지 못했을 때 종료 코드 1을 반환합니다. 설치 상태가 의심스러우면 변경 전에 doctor를 실행해 주세요. `hook-rejections` 줄은 Ghost-ALICE 훅 실행기가 최근 14일 동안 실행을 거부한 훅 명령을 세션마다 한 줄씩 개수와 마지막 거부의 시각·훅·이유와 함께 보이며, `overall`은 바꾸지 않습니다.
+기본 `--doctor`는 Claude Code·Codex·Antigravity·Aside 중 설치된 호스트를 진단합니다. `--platform`으로 범위를 지정하면 해당 호스트만 진단합니다. 두 경로 모두 Aside가 대상이면 관리 프로필의 스키마를 검사합니다. Antigravity 검증기가 없거나 플러그인 또는 훅 객체가 유효하지 않으면 구조 검증에 실패합니다. 이 검사는 호스트 설정을 변경하거나 Python을 자동 설치하지 않습니다. 다섯 가지 독립 검증 상태(`installed`, `configured`, `runtime_started`, `host_adopted`, `recording_verified`), 런타임 바인딩 드리프트(`registered_missing`, `fallback_available`, `selected_provider`, `selection_source`), 그리고 `~/.gemini/config/config.json`을 읽기 전용으로만 조회하는 순수 Python 기반 Antigravity 1A 플러그인 6단계 검사(`files_present`, `structure_valid`, `config_registered`, `user_enabled`, `surface_loaded`, `hook_executed`)를 보고합니다. `overall`이 `error`일 때, 애드온 제거가 완료되지 않아 `.removing` 표시가 남았을 때, 훅 상태 확인을 마치지 못했을 때 종료 코드 1을 반환합니다. 설치 상태가 의심스러우면 변경 전에 doctor를 실행해 주세요. `hook-rejections` 줄은 Ghost-ALICE 훅 실행기가 최근 14일 동안 실행을 거부한 훅 명령을 세션마다 한 줄씩 개수와 마지막 거부의 시각·훅·이유와 함께 보이며, `overall`은 바꾸지 않습니다.
 
 ```bash
 bash install.sh --doctor
@@ -210,9 +229,9 @@ PowerShell 7에서 로컬 저장소와 설치본을 함께 갱신하는 명령�
 | 입력 끝(EOF) | 현재 위치를 유지합니다. |
 | 그 밖의 입력 | 다시 묻습니다. |
 
-기록 이동 단계는 [설치 전 종료 확인](#설치-전-프로그램-종료)을 거쳤더라도 표시된 기록을 사용하는 호스트와 다른 CLI 작업을 다시 확인합니다. 기록을 옮기는 동안에는 해당 프로그램을 닫아 두세요. 인스톨러가 실행 중인 기록자를 찾으면 해당 프로그램을 중지한 뒤 Enter로 다시 확인하거나, `n`으로 현재 위치를 유지할 수 있습니다. 조회가 실패하면 표시된 설정이나 프로세스 조회 오류를 확인한 뒤 다시 시도해 주세요. 미확인 상태는 프로그램이 실행 중이라는 뜻이 아닙니다. 비대화 실행과 post-merge 자동 설치는 새 이동을 묻지 않지만, 이미 수락한 이동의 정리는 필요한 확인 뒤 자동으로 마칩니다. 나중에 터미널에서 `~/.ghost-alice/bin/ghost-alice`(Windows: `%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd`)를 실행하면 설치 성공 뒤 같은 후속 단계에서 새 이동을 요청할 수 있습니다. Doctor는 기록을 옮기지 않고 현재 위치를 안내합니다. 종료 확인과 후속 안내는 터미널 언어에 따라 한국어 또는 영어를 사용하며, 다른 설치 진행 문구는 영어로 남을 수 있습니다.
+기록 이동 단계는 [설치 전 종료 확인](#설치-전-프로그램-종료)을 거쳤더라도 표시된 기록을 사용하는 네 호스트(Claude Code·Codex·Antigravity·Aside), 관리 참여자(문맥 게이트웨이와 프로필별 Aside 기록기), 그리고 CLI 작업을 다시 확인합니다. 이관 중 인스톨러는 영속 장벽 파일(`~/.ghost-alice/ledger-migration-barrier.json`)을 게시하여 협력하는 런타임이 이관 확정과 서비스 준비 완료 전까지 이전 위치와 새 위치 모두에 새로 쓰지 못하도록 차단합니다. 기록을 옮기는 동안에는 해당 프로그램을 닫아 두세요. 인스톨러가 실행 중인 기록자를 찾으면 해당 프로그램을 중지한 뒤 Enter로 다시 확인하거나, `n`으로 현재 위치를 유지할 수 있습니다. 조회가 실패하거나 장벽에 협력하지 않는 구형 기록기의 부재를 입증하지 못하면 표시된 설정이나 프로세스 조회 오류를 확인한 뒤 다시 시도해 주세요. 미확인 상태는 프로그램이 실행 중이라는 뜻이 아닙니다. 비대화 실행과 post-merge 자동 설치는 새 이동을 묻지 않지만, 이미 수락한 이동의 정리는 필요한 확인 뒤 자동으로 마칩니다. 나중에 터미널에서 `~/.ghost-alice/bin/ghost-alice`(Windows: `%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd`)를 실행하면 설치 성공 뒤 같은 후속 단계에서 새 이동을 요청할 수 있습니다. Doctor는 기록을 옮기지 않고 현재 위치를 안내합니다. 종료 확인과 후속 안내는 터미널 언어에 따라 한국어 또는 영어를 사용하며, 다른 설치 진행 문구는 영어로 남을 수 있습니다.
 
-인스톨러는 설치와 기록 이동의 결과를 별도로 표시합니다. 이동을 보류하거나 취소하면 현재 위치를 계속 사용합니다. 이동 오류는 이전 위치로 복원했더라도 0이 아닌 종료 코드를 반환하므로, 표시된 복구 조건을 해결한 뒤 재시도해 주세요. 기록과 설정을 새 위치로 확정하고 서비스 재개를 완료한 뒤 인스톨러는 이전 기록 폴더를 검증하고 삭제합니다. 해당 폴더를 삭제해야 기록 이동이 완료되며, 이전 위치로 복원할 때는 그 폴더를 삭제하지 않습니다. 정리가 실패하면 새 위치와 새 기록을 유지하고 남은 경로와 원인을 표시하며, 원인을 해결한 뒤 설치를 다시 실행하여 변경 없는 잔여를 정리할 수 있도록 정리 저널을 보존합니다. 원인이 남은 채 같은 명령을 반복하면 다시 실패할 수 있습니다. 이전 폴더에 파일이 추가·변경되었거나 호스트·게이트웨이가 이전 위치를 계속 사용하면 삭제하지 않습니다. 이전 인스톨러가 남긴 폴더도 같은 후속 단계에서 그 기록이 새 위치에 보존되어 있는지 검증한 뒤 정리합니다. 그 밖의 설치 보관 자료는 별도로 표시합니다. 코드 설치 성공만으로 기록 이동이 완료된 것은 아닙니다. 확정·복구 조건은 [인스톨러 구조](../reference/installer-architecture.md#고정-명령정책원장-데이터)에서 설명합니다.
+인스톨러는 설치와 기록 이동의 결과를 별도로 표시합니다. 이동을 보류하거나 취소하면 현재 위치를 계속 사용합니다. 이동 오류는 이전 위치로 복원했더라도 0이 아닌 종료 코드를 반환하므로, 표시된 복구 조건을 해결한 뒤 재시도해 주세요. 이관이 `committed`를 기록한 뒤에는 서비스 재개가 미완료여도 새 위치의 원장 데이터를 이전 위치로 되돌리지 않습니다. 서비스 재개를 완료하고 이관 장벽을 해제한 뒤 인스톨러는 7가지 안전 조건(사용 종료 등록, 새 위치의 SQLite 무결성과 이관 이력 보존 확인, 설치된 호스트와 확인된 프로젝트의 이전 루트 미참조, 미확인 기록자 해소, 게이트웨이·Aside 기록기의 이전 루트 미연결, 스냅샷 이후 이전 루트 무변경, 경로 비중첩과 신원 일치)을 모두 검증한 경우에만 이전 기록 폴더를 삭제합니다. Core는 입력·응답·연결·출처·동반 파일을 보관한 스냅샷과 대조합니다. 시스템 전체 프로젝트 등록부가 없으므로 설치 기록·설정·관측된 기록기에서 확인한 프로젝트까지 검사합니다. 해당 폴더를 삭제해야 기록 이동이 완료되며, 이전 위치로 복원할 때는 그 폴더를 삭제하지 않습니다. 정리가 실패하면 새 위치와 새 기록을 유지하고 남은 경로와 원인을 표시하며, 원인을 해결한 뒤 설치를 다시 실행하여 변경 없는 잔여를 정리할 수 있도록 정리 저널을 보존합니다. 원인이 남은 채 같은 명령을 반복하면 다시 실패할 수 있습니다. 이전 폴더에 파일이 추가·변경되었거나 호스트·Aside 기록기·게이트웨이가 이전 위치를 계속 사용하면 삭제하지 않습니다. 이전 인스톨러가 남긴 폴더도 같은 후속 단계에서 그 기록이 새 위치에 보존되어 있는지 검증한 뒤 정리합니다. 그 밖의 설치 보관 자료는 별도로 표시합니다. 코드 설치 성공만으로 기록 이동이 완료된 것은 아닙니다. 9단계 이관 장벽, 확정, 7조건 정리 규칙은 [인스톨러 구조](../reference/installer-architecture.md#고정-명령정책원장-데이터)에서 설명합니다.
 
 기록과 설정을 새 위치로 확정하기 전에는 이전 출처 폴더를 옮겨도 설정된 기록 경로가 바뀌지 않습니다. 이후 요청이 옛 경로를 다시 만들어 이전 기록과 새 기록이 나뉠 수 있습니다. 인스톨러는 옮긴 폴더를 검색하거나 두 이력을 자동으로 합치지 않습니다. 설치된 기록 위치가 어느 출처 폴더와 관계있는지 확인하지 못하면 관계 미확인으로 안내하며 추정한 이동을 제안하지 않습니다. `n`, `no` 또는 입력 종료로 이동을 거절하면 기록은 현재 위치에 남으며 같은 출처에서 다시 갱신할 수 있습니다. 인스톨러는 기존 보관 기준에 따라 최근 성공한 서로 다른 코드 버전 세 개를 유지합니다. 보관본을 재설치하려면 해당 버전의 코드가 현재 설치 기록을 조회할 수 있어야 합니다. 기록이 체크아웃 아래에 남아 있으면 같은 체크아웃에서 계속 갱신해도 인스톨러가 설치 기록을 스키마 `3`으로 작성할 수 있으며, 이때 스키마 `2`만 지원하는 보관본은 직접 재설치할 수 없습니다. 활성 인스톨러로 갱신을 계속하면서 이후 터미널에서 기록을 옮길지 선택할 수 있습니다.
 
@@ -249,6 +268,7 @@ cd C:\path\to\new-checkout
 | 전체 제거 | `bash install.sh --uninstall` | `.\install.cmd --uninstall` |
 | 선택 제거 | `bash install.sh --platform codex --uninstall task-router` | `.\install.cmd --platform codex --uninstall task-router` |
 | 잘못된 미결 항목 정리 | `bash install.sh --platform claude --cleanup-pending` | `.\install.cmd --platform claude --cleanup-pending` |
+| 단일 프로젝트 어댑터 (옵션 2) | `~/.ghost-alice/bin/ghost-alice project install aside antigravity --project /path/to/project` | `"%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd" project install aside antigravity --project C:\path\to\project` |
 
 ## 런타임과 플랫폼 참조
 
@@ -274,11 +294,15 @@ Ghost-ALICE는 Claude Code 작업 공간 명령으로 `/visibility strict|dynami
 
 ### Python 계약
 
-인스톨러는 `--help`와 `--list`를 포함한 모든 명령에 Python 3.11 이상을 요구합니다. `install.sh`는 Python을 찾거나 준비하고 인수를 `_shared/installer/cli.py`에 전달하는 일만 합니다. 해당 버전이 없으면 가능한 환경에서 자동 준비를 시도합니다.
+설치기는 도움말과 목록 조회를 포함해 Python 3.11 이상을 요구합니다. `install.sh`와 `install.cmd`는 `_shared/installer/cli.py`에 인자를 전달합니다. 읽기 전용 진단인 `--check-commands`, `project status`, `project doctor`, 게이트웨이 실행기 변경·분리 미리보기 등은 앞에 설치기 옵션이 있어도 Python 자동 설치를 건너뜁니다. Python을 찾지 못하면 진단을 출력하고 0이 아닌 코드로 종료합니다. Windows에서는 Python 실행 전에 별칭을 검사합니다. Store 리디렉터를 건너뛰며 공급자가 불명확한 별칭을 발견하고 다른 실행 후보도 찾지 못하면 자동 설치를 보류합니다.
 
-선택적인 macOS 네이티브 문맥 게이트웨이는 `compression.zstd`를 제공하는 Python 3.14 이상이 필요합니다. Core와 훅은 Python 3.11 이상에서 실행됩니다. 게이트웨이가 게시된 런타임 `_shared`를 사용할 수 있도록 먼저 Core를 설치해 주세요. 등록 명령 `bash install.sh gateway --codex-dir <dir> --ledger-root <dir> --state-dir <dir> --launch-agent <plist>`는 Python 지원 여부를 확인한 뒤 `Ghost-ALICE Context Gateway` 실행기, launch agent, `state.json`, Codex provider 블록을 작성하고 설치 기록에 서비스를 등록합니다. 모듈은 복사하지 않습니다.
+소비자별 Python 요구 조건은 `_shared/runtime_resolver.py`에서 독립적으로 유지합니다. Core·훅·Aside·Antigravity는 격리 모듈 로딩(`-I -B -X utf8`)이 가능한 Python 3.11 이상을 요구하고, 선택적인 macOS 네이티브 문맥 게이트웨이는 `compression.zstd` 왕복이 동작하는 Python 3.14 이상을 요구합니다. 런타임 해석기는 검증된 사용자 명시 선택(`GHOST_ALICE_PYTHON`), 검증된 안정 시스템 런타임, 해당 호스트의 승인 공급자 순서로 선택하며 안정적인 `launch_path` 링크를 보존해 Homebrew `Cellar`나 Windows `WindowsApps`의 버전별 가변 경로가 고정되지 않도록 방지합니다.
 
-macOS에서 Core를 설치하거나 업데이트하면 해당 런타임에 등록된 게이트웨이의 Python 실행 항목이 `Ghost-ALICE Context Gateway`로 자동 전환됩니다. 기존 Python 경로, 포트, `scope`와 Codex 설정을 유지하며 중지된 게이트웨이를 시작하지 않습니다. `state.json`이 심볼릭 링크이면 Core는 링크 대상을 확인하고 링크를 보존하기 위해 기존 실행 명령을 유지합니다. 실행기만 별도로 확인하려면 `bash install.sh gateway launcher`로 변경 사항을 미리 보고 `bash install.sh gateway launcher --apply`로 적용할 수 있습니다. 두 macOS 실행기는 같은 프로세스에서 Python으로 전환하므로 활성 상태 보기에는 여전히 Python으로 표시될 수 있습니다.
+네 호스트의 신규 훅·기록기·로그인 등록은 `/bin/sh -c` Python 탐색 래퍼를 생성하지 않고 검증된 Python을 `-I -B -X utf8`로 직접 호출하며, Claude와 Codex의 내부 훅 페이로드는 구조화된 `ghost-alice-hook-invocation.v2` JSON 형식을 사용합니다. 모든 독립 Python 진입점은 `-I` 격리 모드에서 현재 작업 디렉터리나 `PYTHONPATH`를 참조하지 않고 자신의 검증된 `_shared` 경로를 직접 등록합니다. 기존 `0.8.0`/`0.8.1`/`0.8.2`의 셸 래퍼 훅과 구형 직접 Python 등록은 `status`, `doctor`, `update`, `--repair`, `uninstall`, 원장 이동에서 계속 인식합니다. 설치된 인터프리터가 이동했거나 호환되지 않게 바뀌면 `--doctor`가 시스템을 변경하지 않고 드리프트를 보고하며, `--repair`가 트랜잭션 방식으로 다시 바인딩합니다.
+
+게이트웨이가 게시된 런타임 `_shared`를 사용할 수 있도록 먼저 Core를 설치해 주세요. 등록 명령 `bash install.sh gateway --codex-dir <dir> --ledger-root <dir> --state-dir <dir> --launch-agent <plist>`는 Python 3.14 이상과 `compression.zstd` 지원 여부를 확인한 뒤 `Ghost-ALICE Context Gateway` 실행기, `v2` 8인수(`-I -B -X utf8`) 실행 명세를 쓰는 launch agent, `state.json`, Codex provider 블록을 작성하고 설치 기록에 서비스를 등록합니다. 모듈은 복사하지 않습니다.
+
+macOS에서 Core를 설치하거나 업데이트하면 해당 런타임에 등록된 게이트웨이가 구형 `v1` 5인수(`-B`) 명세(직접 Python 또는 이전 실행기)인 경우 `Ghost-ALICE Context Gateway`와 `v2` 8인수(`-I -B -X utf8`) 명세로 자동 업그레이드합니다. 검증된 Python 경로, 포트, `scope`, Codex 설정을 유지하며 중지된 게이트웨이를 시작하지 않습니다. `state.json`이 심볼릭 링크이면 Core는 링크 대상을 확인하고 링크를 보존하기 위해 기존 실행 명령을 유지합니다. 실행기만 별도로 확인하려면 `bash install.sh gateway launcher`로 변경 사항을 미리 보고 `bash install.sh gateway launcher --apply`로 적용할 수 있습니다. 두 macOS 실행기(`Ghost-ALICE Context Gateway`와 `Ghost-ALICE Aside N`)는 같은 프로세스에서 Python으로 전환하므로 활성 상태 보기에는 여전히 Python으로 표시될 수 있습니다.
 
 등록과 분리 과정에서 심볼릭 링크와 원본을 보존합니다. 인스톨러는 서비스를 변경하기 전에 Codex `config.toml`의 provider 블록, launch agent, 상태 파일, 실행기를 확인합니다. 대상 위치에 외부에서 수정한 파일이나 소유권을 확인할 수 없는 파일이 있으면 중단합니다. 첫 등록이 실패하고 후보 서비스의 중지가 확인되면 새로 만든 자료와 기록 항목을 삭제합니다. 중지를 확인할 수 없거나 자료가 동시에 변경되면 검토용으로 복구 자료를 보존합니다. `bash install.sh gateway detach --apply`는 서비스 등록을 해제하고 실행기를 제거하며 상태 디렉터리를 남깁니다. 설치 기록에 없는 게이트웨이가 launchd에서 실행 중이면 설치와 `--repair`는 그 서비스를 그대로 두고 등록 명령을 안내합니다. Core와 런타임의 갱신 방법은 [업데이트](#업데이트)를 참조하세요.
 
@@ -286,17 +310,17 @@ macOS에서 Core를 설치하거나 업데이트하면 해당 런타임에 등�
 - Linux / WSL: `apt-get`, `dnf`, `yum`, `pacman` 같은 패키지 관리자
 - Windows: `winget`, `choco`, 그 다음 `scoop`
 
-Python 3.11 이상을 준비하지 못하면 설치를 멈추고 수동 복구 안내를 제공합니다.
+설치 명령 실행 중에도 Python 3.11 이상을 준비하지 못하면 설치를 멈추고 수동 복구 안내를 제공합니다.
 
 ### PowerShell 계약
 
-`.\install.cmd`는 PowerShell 7(`pwsh.exe`)로 Windows 인스톨러를 실행하고, `pwsh.exe`가 없으면 Windows PowerShell(`powershell.exe`)로 실행합니다. Windows 인스톨러에는 7.6 LTS 계열인 PowerShell 7.6 이상이 필요합니다. Windows PowerShell 5.1을 포함해 더 낮은 PowerShell에서는 `PowerShell 7.6 or newer is required`와 설치 명령 `winget install --id Microsoft.PowerShell --exact`를 출력하고 종료 코드 1로 멈춥니다. 인스톨러가 PowerShell을 직접 설치하지는 않습니다. 이 확인을 통과하면 콘솔 입출력을 UTF-8로 설정하고 Python 3.11 이상을 준비한 뒤, 모든 인수를 순서대로 `_shared/installer/cli.py`에 넘깁니다. `install.sh`가 실행하는 인스톨러와 같은 인스톨러이므로 Windows에서도 같은 긴 옵션을 씁니다.
+Windows에서 `install.cmd`를 열 수 있도록 저장소 경로를 짧게 유지하세요. 폴더가 너무 깊어 배치 파일이 시작되지 않으면 더 짧은 경로에서 실행하고 인스톨러가 결과를 출력하는지 확인하세요. CMD는 Python에 인수를 전달하기 전에 `%NAME%`을 환경 변수 값으로 바꾸거나 인수 안의 큰따옴표를 변경할 수 있습니다.
 
-macOS와 다른 POSIX 호스트의 설치된 훅은 `GHOST_ALICE_PYTHON`, 실행 환경의 `PATH`와 일반 설치 위치, 설치에 사용한 인터프리터 순서로 Python을 찾습니다. 각 후보는 Python 3.11 이상 검사를 통과해야 합니다. 마지막 대체 경로는 데스크톱 앱의 `PATH`에 설치용 Python 디렉터리가 없어도 훅을 실행할 수 있도록 합니다. 호스트의 전역 Python이나 `PATH`는 변경하지 않습니다. 해당 인터프리터가 이동했고 다른 후보도 없으면 인스톨러를 다시 실행해 주세요.
+`.\install.cmd`는 PowerShell 7(`pwsh.exe`)로 Windows 얇은 부트스트랩을 실행하고, `pwsh.exe`가 없으면 Windows PowerShell(`powershell.exe`)로 실행합니다. Windows 인스톨러에는 7.6 LTS 계열인 PowerShell 7.6 이상이 필요합니다. Windows PowerShell 5.1을 포함해 더 낮은 PowerShell에서는 `PowerShell 7.6 or newer is required`와 설치 명령 `winget install --id Microsoft.PowerShell --exact`를 출력하고 종료 코드 1로 멈춥니다. 인스톨러가 PowerShell을 직접 설치하지는 않습니다. 이 확인을 통과하면 콘솔 입출력을 UTF-8로 설정하고 Windows Store Python 별칭을 사전 분류한 뒤, `--doctor`·`--status`·`--help`·`--list`를 제외한 설치 요청에서만 Python 3.11 이상을 자동 준비하고 모든 인수를 순서대로 `_shared/installer/cli.py`에 넘깁니다. `install.sh`가 실행하는 인스톨러와 같은 인스톨러이므로 Windows에서도 같은 긴 옵션을 씁니다.
 
 ### Node.js 계약
 
-Claude Code와 Codex의 훅 설치에는 사용 가능한 Node.js 실행 환경이 필요합니다. `tool-checkpoint`의 PreToolUse 게이트가 `ghost-alice-hook.mjs`를 실행하기 때문입니다. 인스톨러는 설정된 실행 환경, 플랫폼 등록과 `PATH`를 확인하며 Codex에 설정된 대체 실행 환경도 사용합니다. 훅이 필요한 대상 플랫폼에서 사용 가능한 Node를 찾지 못할 때만 훅 설치를 중단합니다.
+Claude Code와 Codex는 `tool-checkpoint` PreToolUse 게이트에 Node.js가 필요합니다. `_shared/runtime_resolver.py`는 설치·진단·훅 실행에 동일한 호스트별 선택 기준을 적용합니다. 유효한 `GHOST_ALICE_NODE`가 등록 경로보다 우선합니다. 명시한 선택이 유효하지 않으면 선택을 중단합니다. `NODE_REPL_NODE_PATH` 설정은 Codex만 조회합니다. 해석기는 Windows에서 실행 가능 여부를 확인하고 버전이 포함된 경로보다 안정적인 경로를 우선합니다. Doctor는 등록 상태, 대체 후보 유무, 공급자와 선택 출처를 보고합니다.
 
 ### 플랫폼별 업데이트 동작
 
@@ -341,8 +365,10 @@ Claude Code에서 인스톨러는 매니페스트가 선택한 애드온의 `Ski
 - Claude Code 권한 허용 목록
 - Claude `${CLAUDE_CONFIG_DIR:-~/.claude}/CLAUDE.md` 전역 부트스트랩
 - Codex `~/.codex/AGENTS.md` 로더와 관리되는 `~/.codex/ghost-alice-governance.md` 공용 계약
-- 설치 기록 `~/.ghost-alice/installed-payload-v2.json` 또는 `~/.ghost-alice/installed-payload-v3.json`: 두 호스트가 함께 쓰는 파일 하나이며, 배치와 같은 단계에서 설치 위치마다 출처와 복사한 파일의 지문을 기록합니다
-- `~/.ghost-alice/rollbacks/<txid>/`: 배치 한 번이 교체한 원래 파일, 배치 전의 설치 기록, 배치의 저널을 보관합니다. 설치 잠금을 획득하는 다음 인스톨러 명령이 중간에 중지된 배치를 복원하며, 완료된 폴더를 남기는 개수는 [런타임 상태 보존](../reference/repository-structure.md#런타임-상태-보존)이 정합니다
+- Antigravity 전역 1A 플러그인 `~/.gemini/config/plugins/ghost-alice/`(`plugin.json`, 루트 `hooks.json`, `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`)와 기존 `~/.gemini/config/` 호환 파일(`~/.gemini/config/config.json`은 수정하지 않음)
+- Aside 프로필별 관리 `AGENTS.md` 블록과 `~/.aside/u/<N>/skills/ghost-alice/`, `~/.ghost-alice/adapters/`의 공유 어댑터 런타임과 manifest v2, OS 승인 로그인 항목(`LaunchAgents`, `$XDG_CONFIG_HOME/autostart` 또는 Windows `FOLDERID_Startup`)
+- 설치 기록 `~/.ghost-alice/installed-payload-v2.json` 또는 `~/.ghost-alice/installed-payload-v3.json`: 호스트들이 함께 쓰는 파일 하나이며, 배치와 같은 단계에서 설치 위치마다 출처와 복사한 파일의 지문을 기록합니다
+- `~/.ghost-alice/rollbacks/<txid>/`: 배치 한 번이 교체한 원래 파일(교차 볼륨 대상의 동일 볼륨 `.ghost-alice-install-rollback` 스테이징 포함), 배치 전의 설치 기록, 배치의 저널을 보관합니다. 설치 잠금을 획득하는 다음 인스톨러 명령이 게이트웨이와 Aside 복합 복구를 통해 중간에 중지된 배치를 복원하며, 완료된 폴더를 남기는 개수는 [런타임 상태 보존](../reference/repository-structure.md#런타임-상태-보존)이 정합니다
 - 설치 상태, 병합 대기 자료와 제거 보고서의 지원 상태
 
 선택적인 문맥 게이트웨이를 등록한 설치본에서는 설치 기록의 `service` 섹션이 서비스의 코드 루트 `~/.ghost-alice/runtime/current`와 서비스 파일 세 개를 지정합니다. 런타임 배치(`_shared`와 동반 스크립트 `session-intent-analyzer/scripts/session_intent_ledger.py`)는 파일 교체 전에 서비스를 중지하고 교체 뒤에 시작합니다. 설치와 갱신 모두 인스톨러가 이 서비스 재시작을 처리합니다. 인스톨러는 서비스의 런타임 루트와 서비스 실행 여부를 `Context gateway:` 한 줄로 출력합니다. 이전 인스톨러가 등록한 설치본은 첫 설치, 복구 또는 제거 때 게이트웨이 설치 영수증에서 `service` 섹션을 한 번 작성합니다.
@@ -351,15 +377,19 @@ Claude Code에서 인스톨러는 매니페스트가 선택한 애드온의 `Ski
 
 ### 공통 거버넌스와 프로젝트 지침
 
-Ghost-ALICE 공통 거버넌스는 프로젝트와 업무 분야에 관계없이 적용됩니다. Codex의 정상 작업 경로에서 응답 모델은 관리되는 `~/.codex/AGENTS.md` 로더가 지정한 공용 계약 파일을 조회합니다. 인스톨러는 같은 디렉터리의 `ghost-alice-governance.md`에 그 계약을 기록합니다. Claude Code에서는 인스톨러가 `${CLAUDE_CONFIG_DIR:-~/.claude}/CLAUDE.md`의 관리 블록에 공용 계약을 직접 기록합니다. 프로젝트 지침 파일은 프로젝트 고유 제약을 추가하며, 공통 절차의 복사본을 별도로 제공하지 않습니다. 공용 계약의 [Operating Model](https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#operating-model)은 인간 사용자가 대화 입력창에 입력한 지시의 우선순위와 지시 파일에 작성된 제약을 정합니다.
+Ghost-ALICE 공통 거버넌스는 동등한 네 호스트 모두의 프로젝트와 업무 분야에 관계없이 적용됩니다. Codex의 정상 작업 경로에서 응답 모델은 관리되는 `~/.codex/AGENTS.md` 로더가 지정한 공용 계약 파일을 조회하며, 인스톨러는 같은 디렉터리의 `ghost-alice-governance.md`에 그 계약을 기록합니다. Claude Code에서는 인스톨러가 `${CLAUDE_CONFIG_DIR:-~/.claude}/CLAUDE.md`의 관리 블록에 공용 계약을 직접 기록합니다. Antigravity에는 `~/.ghost-alice/adapters/common-governance.md`를 가리키는 전역 1A 플러그인(`~/.gemini/config/plugins/ghost-alice/`의 `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`, 루트 `hooks.json`)을, Aside에는 같은 공유 계약을 가리키는 프로필별 관리 `AGENTS.md` 블록과 `skills/ghost-alice/`를 설치합니다. 프로젝트 지침 파일은 프로젝트 고유 제약을 추가하며, 공통 절차의 복사본을 별도로 제공하지 않습니다. 공용 계약의 [Operating Model](https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#operating-model)은 인간 사용자가 대화 입력창에 입력한 지시의 우선순위와 지시 파일에 작성된 제약을 정합니다.
 
 ```mermaid
 flowchart LR
-    S["플랫폼 공용 계약 소스"] --> I["인스톨러가 소유한 블록 갱신"]
-    I --> C["Codex 로더 + 공용 계약 파일"]
-    I --> H["Claude 전역 공용 계약 블록"]
+    S["공용 계약 소스 (platforms/common-governance.md)"] --> I["인스톨러가 호스트 소유 포인터와 블록 게시"]
+    I --> C["Codex 로더 + ghost-alice-governance.md"]
+    I --> H["Claude 전역 CLAUDE.md 블록"]
+    I --> A["Antigravity 1A 플러그인 (규칙, 스킬, 루트 hooks.json)"]
+    I --> AS["Aside 프로필 AGENTS.md + 스킬 + 기록기"]
     C --> M["응답 모델이 공통 절차 적용"]
     H --> M
+    A --> M
+    AS --> M
     P["프로젝트 고유 제약"] --> M
     U["인간 사용자가 대화 입력창에 입력한 목적과 지시"] --> M
 ```
