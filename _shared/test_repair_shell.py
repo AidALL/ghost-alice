@@ -16,7 +16,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -29,7 +28,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 RICH = REPO_ROOT / "_shared" / "tests" / "fixtures" / "rich-addon"
 if str(REPO_ROOT / "_shared") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "_shared"))
-from installer_testing import checkout_copy, installer_env  # noqa: E402
+from installer_testing import checkout_copy, installer_env, temporary_installer_home  # noqa: E402
 import installed_payload  # noqa: E402
 from installer import locations  # noqa: E402
 
@@ -70,7 +69,7 @@ class RepairTest(unittest.TestCase):
             errors="replace", timeout=180, check=False)
 
     def test_repair_restores_only_the_active_version(self):
-        with tempfile.TemporaryDirectory() as home:
+        with temporary_installer_home() as home:
             env = installer_env(home)
             env["GHOST_ALICE_INSTALL_LOCALE"] = "en"
             ghost = Path(home) / ".ghost-alice"
@@ -152,7 +151,7 @@ class RepairTest(unittest.TestCase):
             self.assertEqual(entry.read_bytes(), source_bytes)
 
     def test_an_install_from_a_changed_checkout_replaces_an_incomplete_active_version(self):
-        with tempfile.TemporaryDirectory() as home:
+        with temporary_installer_home() as home:
             env = installer_env(home)
             args = ("--platform", "codex", "--local-source", "--skip-source-health", "task-router")
             result = self._run(env, *args)
@@ -180,7 +179,7 @@ class RepairTest(unittest.TestCase):
                     self.assertEqual(status.returncode, 0, status.stdout + status.stderr)
 
     def test_repair_reprovisions_missing_and_preserves_unclaimed_slot(self):
-        with tempfile.TemporaryDirectory() as home:
+        with temporary_installer_home() as home:
             env = installer_env(home)
             env["GHOST_ALICE_INSTALL_PROGRESS"] = "off"
 
@@ -212,7 +211,7 @@ class RepairTest(unittest.TestCase):
             self.assertFalse(skill.is_symlink() or _is_reparse_point(skill))  # still the replacing dir, not re-symlinked
 
     def test_repair_preserves_the_installed_source_when_identical_files_have_another_commit(self):
-        with tempfile.TemporaryDirectory() as home:
+        with temporary_installer_home() as home:
             env = installer_env(home)
             install = self._run(env, "--platform", "claude", "task-router", "writing-plans")
             self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
@@ -245,7 +244,7 @@ class RepairTest(unittest.TestCase):
             self.assertEqual(inventory.read_bytes(), original_inventory)
 
     def test_a_repair_that_cannot_restore_the_active_package_names_the_update(self):
-        with tempfile.TemporaryDirectory() as home:
+        with temporary_installer_home() as home:
             env = installer_env(home)
             env["GHOST_ALICE_INSTALL_LOCALE"] = "en"
             ghost = Path(home) / ".ghost-alice"
@@ -277,7 +276,7 @@ class RepairTest(unittest.TestCase):
             self.assertTrue((Path(installed_payload.read(ghost)["installer"]["active_root"]) / "VERSION").is_file())
 
     def test_the_active_installer_names_what_restores_a_file_that_it_lost(self):
-        with tempfile.TemporaryDirectory() as home:
+        with temporary_installer_home() as home:
             env = installer_env(home)
             env["GHOST_ALICE_INSTALL_LOCALE"] = "en"
             ghost = Path(home) / ".ghost-alice"
@@ -352,7 +351,7 @@ class RepairTest(unittest.TestCase):
             self.assertTrue((Path(home) / ".claude/skills/task-router/SKILL.md").is_file())
 
     def test_an_installer_that_lost_its_own_file_names_the_repair_of_a_checkout(self):
-        with tempfile.TemporaryDirectory() as home:
+        with temporary_installer_home() as home:
             env = installer_env(home)
             env["GHOST_ALICE_INSTALL_LOCALE"] = "en"
             ghost = Path(home) / ".ghost-alice"
@@ -378,7 +377,7 @@ class RepairTest(unittest.TestCase):
                     self.assertTrue(lost.is_file())
 
     def test_repair_without_an_install_record_follows_the_inventory(self):
-        with tempfile.TemporaryDirectory() as home:
+        with temporary_installer_home() as home:
             env = installer_env(home)
 
             def run(code, *args):
@@ -405,7 +404,7 @@ class RepairTest(unittest.TestCase):
             self.assertEqual(installed_payload.read(ghost)["source"]["root"], str(self.source))
 
     def test_repair_fixes_dangling_shared(self):
-        with tempfile.TemporaryDirectory() as home:
+        with temporary_installer_home() as home:
             env = installer_env(home)
             env["GHOST_ALICE_INSTALL_PROGRESS"] = "off"
             install = self._run(env, "--platform", "claude", "task-router")
@@ -424,7 +423,7 @@ class RepairTest(unittest.TestCase):
             self.assertTrue((shared / "hash_utils.py").exists())  # resolves into the repo again
 
     def test_occupied_links_are_compared_with_the_package_used_for_repair(self):
-        with tempfile.TemporaryDirectory() as home:
+        with temporary_installer_home() as home:
             env = installer_env(home)
             installed = self._run(env, "--local-source", "--platform", "claude", "task-router")
             self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
@@ -444,7 +443,7 @@ class RepairTest(unittest.TestCase):
                 self.assertIn("0 re-provisioned, 0 left untouched", output)
 
     def test_repair_reprovisions_missing_addon_targets(self):
-        with tempfile.TemporaryDirectory() as home:
+        with temporary_installer_home() as home:
             env = installer_env(home)
             env["GHOST_ALICE_INSTALL_PROGRESS"] = "off"
             install = self._run(env, "--platform", "claude", "--addon-source", str(RICH),
@@ -486,7 +485,7 @@ class RepairTest(unittest.TestCase):
             self.assertNotIn("Repair complete", output)
 
     def test_repair_with_an_addon_source_restores_from_a_package_that_an_update_saved(self):
-        with tempfile.TemporaryDirectory() as home:
+        with temporary_installer_home() as home:
             env = installer_env(home)
             env["GHOST_ALICE_INSTALL_PROGRESS"] = "off"
 

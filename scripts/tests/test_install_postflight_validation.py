@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VERIFY_SCRIPT = REPO_ROOT / "merge-companion" / "scripts" / "install_verifier.py"
+if str(REPO_ROOT / "_shared") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "_shared"))
+from source_reference import io_path  # noqa: E402
 
 
 class InstallPostflightValidationTest(unittest.TestCase):
@@ -149,6 +153,35 @@ class InstallPostflightValidationTest(unittest.TestCase):
 
             self.assertEqual(result.returncode, 0, msg=result.stderr + result.stdout)
             self.assertFalse((state_root / "codex.json").exists())
+
+    def test_verifier_reads_long_descendants_and_keeps_regular_paths_in_failure_state(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir).resolve()
+            package = root / "versions"
+            source = package / ("a" * 64) / "addons" / ("b" * 64) / "demo"
+            dest = root / "installed"
+            relative = Path("references") / ("c" * 100) / "SKILL.md"
+            self.assertGreater(len(str(source / relative)), 260)
+            package.mkdir()
+            try:
+                for folder in (source, dest):
+                    leaf = io_path(folder / relative, walk=True)
+                    leaf.parent.mkdir(parents=True)
+                    leaf.write_bytes(b"original")
+                args = ("--platform", "codex", "--state-root", str(root / "state"),
+                        "--target", "demo", str(source), str(dest), "copy")
+                result = self._run_verifier(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                io_path(source / relative).write_bytes(b"changed")
+                result = self._run_verifier(*args)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                failure = json.loads((root / "state" / "codex.json").read_bytes())["failures"][0]
+                self.assertEqual(failure["reason"], "tree-hash-mismatch")
+                self.assertEqual(failure["source_path"], source.as_posix())
+            finally:
+                shutil.rmtree(io_path(package, walk=True))
+                if dest.exists():
+                    shutil.rmtree(io_path(dest, walk=True))
 
     def test_verifier_fails_mismatched_copy_target_and_records_partial_state(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

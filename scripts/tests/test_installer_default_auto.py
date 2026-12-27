@@ -18,7 +18,8 @@ README = REPO_ROOT / "README.md"
 ADDON_FIXTURE = REPO_ROOT / "_shared" / "tests" / "fixtures" / "dummy-addon"
 if str(REPO_ROOT / "_shared") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "_shared"))
-from installer_testing import checkout_copy, installer_env, retired_skill_receipt, run_pty as _run_pty, select_windows_installer_python  # noqa: E402
+from installer_testing import (checkout_copy, installer_env, retired_skill_receipt, run_pty as _run_pty,  # noqa: E402
+                               select_windows_installer_python, temporary_installer_home)
 
 
 def _find_test_bash() -> str | None:
@@ -302,7 +303,7 @@ class InstallerDefaultAutoTest(unittest.TestCase):
         if not bash:
             self.skipTest("bash executable is required for install.sh addon auto-detect test")
 
-        with tempfile.TemporaryDirectory() as temp_dir:
+        with temporary_installer_home() as temp_dir:
             temp_home = Path(temp_dir)
             (temp_home / ".claude").mkdir()
             (temp_home / ".codex").mkdir()
@@ -336,7 +337,7 @@ class InstallerDefaultAutoTest(unittest.TestCase):
         if not shutil.which("git"):
             self.skipTest("git executable is required for tagged addon source test")
 
-        with tempfile.TemporaryDirectory() as temp_dir:
+        with temporary_installer_home() as temp_dir:
             temp_root = Path(temp_dir)
             temp_home = temp_root / "home"
             temp_home.mkdir()

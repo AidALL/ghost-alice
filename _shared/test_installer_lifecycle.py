@@ -20,6 +20,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gateway_testing  # noqa: E402
+import install_transaction  # noqa: E402
+from installer_assets import path_entry_kind  # noqa: E402
 from context_gateway_model import LABEL  # noqa: E402
 from installer import lifecycle, locations, runner  # noqa: E402
 from installer.runner import InstallerExit, ToolResult  # noqa: E402
@@ -36,7 +38,8 @@ class LifecycleCase(unittest.TestCase):
         self.home.mkdir()
         self.source = make_source(root / "src")
         self.enterContext(use_source(self.source))
-        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=False)
+        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home),
+                                               "GHOST_ALICE_INSTALL_LOCALE": "en"}, clear=False)
         self.env.start()
         for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GHOST_ALICE_RUNTIME_SHARED_DIR", "GHOST_ALICE_GHOST_ROOT"):
             os.environ.pop(key, None)
@@ -290,13 +293,15 @@ class SelectedRemovalOwnershipTests(LifecycleCase):
         self.dependents = self.patches.enter_context(mock.patch("installer.addons.dependents_rc", return_value=0))
         self.guard = self.patches.enter_context(mock.patch("installer.transaction.guard_gateway_removal", return_value=0))
         self.state = self.ghost / "install-state" / "claude.json"
+        self.links = {}
 
     def installed(self, name, *, linked=False, modified=False):
         from installer_assets import write_ownership_marker
         source = self.source / name if (self.source / name).is_dir() else self.source / "fam" / name
         path = self.ctx.skills_dir / name
         if linked:
-            path.symlink_to(source)
+            kind = install_transaction._create_directory_link(source, path)
+            self.links[path] = (kind, source)
         else:
             shutil.copytree(source, path)
             write_ownership_marker(path, platform="claude", asset_id=name,
@@ -304,6 +309,11 @@ class SelectedRemovalOwnershipTests(LifecycleCase):
             if modified:
                 (path / "SKILL.md").write_text("current user change\n", encoding="utf-8")
         return path
+
+    def assert_link_intact(self, path):
+        kind, source = self.links[path]
+        self.assertEqual(path_entry_kind(path), kind)
+        self.assertTrue(path.samefile(source))
 
     def inventory(self, *names):
         self.state.parent.mkdir(parents=True, exist_ok=True)
@@ -436,14 +446,14 @@ class SelectedRemovalOwnershipTests(LifecycleCase):
     def test_all_actual_deletions_reach_gateway_before_any_leaf_changes(self):
         alpha, shared = self.installed("alpha", linked=True), self.installed("_shared", linked=True)
         def refuse(ctx, targets):
-            self.assertTrue(alpha.is_symlink())
-            self.assertTrue(shared.is_symlink())
+            self.assert_link_intact(alpha)
+            self.assert_link_intact(shared)
             self.assertEqual(set(targets), {alpha, shared})
             return 3
         self.guard.side_effect = refuse
         self.assertEqual(self.captured(lifecycle.uninstall, self.ctx, ["alpha"])[0], 3)
-        self.assertTrue(alpha.is_symlink())
-        self.assertTrue(shared.is_symlink())
+        self.assert_link_intact(alpha)
+        self.assert_link_intact(shared)
 
     def test_known_record_hold_precedes_gateway_detachment(self):
         self.installed('alpha')
@@ -462,13 +472,12 @@ class SelectedRemovalOwnershipTests(LifecycleCase):
                         return_value=hook_status(action='uninstall', status='error')):
             self.assertRaises(InstallerExit, lifecycle.uninstall, self.ctx, ['alpha'])
         self.assertTrue((alpha / 'SKILL.md').is_file())
-        self.assertTrue(shared.is_symlink())
+        self.assert_link_intact(shared)
         self.assertEqual(self.state.read_bytes(), original)
 
     def test_last_skill_hook_detach_observes_intact_files_and_preserves_later_cleanup_scope(self):
         import content_digest
         import install_hooks
-        import install_transaction
         from installer import hosts, transaction
         alpha, shared = self.installed('alpha'), self.installed('_shared', linked=True)
         self.inventory('alpha', '_shared')
@@ -479,12 +488,12 @@ class SelectedRemovalOwnershipTests(LifecycleCase):
         journal.mark('done')
         def detach(*args, **kwargs):
             self.assertTrue((alpha / 'SKILL.md').is_file())
-            self.assertTrue(shared.is_symlink())
+            self.assert_link_intact(shared)
             return install_hooks.uninstall_hook('claude', **kwargs)
         with mock.patch('installer.hosts.install_hooks', side_effect=detach):
             self.assertEqual(self.captured(lifecycle.uninstall, self.ctx, ['alpha'])[0], 0)
         self.assertFalse(alpha.exists())
-        self.assertFalse(shared.is_symlink())
+        self.assertFalse(os.path.lexists(shared))
         self.assertTrue(original.is_dir(), 'Selected removal must not clean up A')
         self.assertEqual(install_hooks.installed_hook_ledger_roots('claude'), set())
         with mock.patch.object(hosts, 'observe_writers', side_effect=lambda requested: {
@@ -492,7 +501,7 @@ class SelectedRemovalOwnershipTests(LifecycleCase):
             with self.assertRaisesRegex(install_transaction.InstallTransactionError, 'claude writer running'):
                 install_transaction.cleanup_completed(self.ghost, record_source_cleanup=transaction.cleanup_record_source)
         self.assertEqual((original / 'evidence.txt').read_text(), 'existing source evidence')
-        with mock.patch.object(hosts, 'observe_writers', side_effect=lambda requested: {
+        with mock.patch.object(hosts, 'observe_writers', side_effect=lambda requested, **kwargs: {
                 host: hosts.WriterObservation('absent') for host in requested}):
             self.assertEqual(install_transaction.cleanup_completed(self.ghost,
                 record_source_cleanup=transaction.cleanup_record_source), ())
@@ -512,7 +521,7 @@ class SelectedRemovalOwnershipTests(LifecycleCase):
         self.assertIn('No completed cleanup journal', output)
         self.assertEqual((settings.read_bytes(), self.state.read_bytes()), before)
         self.assertTrue((alpha / 'SKILL.md').is_file())
-        self.assertTrue(shared.is_symlink())
+        self.assert_link_intact(shared)
 
     def test_managed_link_and_modified_copy_remove_without_losing_earlier_backup(self):
         alpha = self.installed("alpha", linked=True)
@@ -523,7 +532,7 @@ class SelectedRemovalOwnershipTests(LifecycleCase):
         (backup/'SKILL.md').write_text("earlier user change\n", encoding="utf-8")
         rc, _ = self.captured(lifecycle.uninstall, self.ctx, ["alpha", "fam"])
         self.assertEqual(rc, 0)
-        self.assertFalse(alpha.is_symlink())
+        self.assertFalse(os.path.lexists(alpha))
         self.assertFalse(one.exists())
         self.assertTrue((self.source/'alpha'/'SKILL.md').exists())
         self.assertEqual((backup/'SKILL.md').read_text(), "earlier user change\n")
@@ -561,7 +570,7 @@ class SelectedRemovalOwnershipTests(LifecycleCase):
         companion_source = self.source/'merge-companion'
         companion_source.mkdir()
         (companion_source/'SKILL.md').write_text('---\nname: merge-companion\n---\nCompanion fixture\n')
-        (companion_source/'scripts').symlink_to(checkout/'merge-companion'/'scripts', target_is_directory=True)
+        install_transaction._create_directory_link(checkout/'merge-companion'/'scripts', companion_source/'scripts')
         self.patches.enter_context(mock.patch('installer.selection.ALL_SKILLS', ('alpha', 'fam', 'merge-companion')))
         target, one = self.installed(name), self.installed('one')
         self.inventory(name, 'one')
@@ -633,7 +642,7 @@ class SelectedRemovalOwnershipTests(LifecycleCase):
         self.guard.side_effect = changed
         self.assertEqual(self.captured(lifecycle.uninstall, self.ctx, ["alpha"])[0], 1)
         self.assertTrue(alpha.exists())
-        self.assertTrue(shared.is_symlink())
+        self.assert_link_intact(shared)
 
     def test_private_shared_survives_removal_of_the_last_managed_leaf(self):
         self.installed("alpha")
@@ -687,8 +696,8 @@ class SelectedRemovalOwnershipTests(LifecycleCase):
         self.assertEqual((records / 'evidence.txt').read_text(), 'work history')
         self.assertEqual(runtime_config.config_path().read_bytes(), config_before)
         self.assertEqual(set(self.guard.call_args.args[1]), {alpha, shared})
-        self.assertFalse(alpha.is_symlink())
-        self.assertFalse(shared.is_symlink())
+        self.assertFalse(os.path.lexists(alpha))
+        self.assertFalse(os.path.lexists(shared))
         self.assertTrue((self.source/'_shared').is_dir())
         self.assertEqual(json.loads(self.state.read_text())['targets'], [])
 
@@ -725,8 +734,8 @@ class RecordedInventoryRetentionTests(LifecycleCase):
         bootstrap = self.home / ".claude" / "CLAUDE.md"
         bootstrap.write_text("# Ghost-ALICE Claude Bootstrap\nmanaged rules\n", encoding="utf-8")
         settings = self.home / ".claude" / "settings.json"
-        settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command",
-            "command": "echo [session-intent-analyzer]"}]}]}}))
+        owned_entry = install_hooks._platform_session_intent_entry("claude", "UserPromptSubmit")
+        settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": [owned_entry]}}))
         result, _ = self.captured(lifecycle.uninstall, self.ctx, ["alpha"])
         self.assertEqual(result, 0)
         self.assertFalse((self.ctx.skills_dir / "alpha").exists())
@@ -784,7 +793,7 @@ class RepairTests(LifecycleCase):
         self.record_selection(self.ctx, "alpha")
         expected = installed_payload.read(self.ghost)["targets"]
         alias = self.home / "settings-alias"
-        alias.symlink_to(self.ctx.skills_dir.parent, target_is_directory=True)
+        install_transaction._create_directory_link(self.ctx.skills_dir.parent, alias)
         ctx = replace(self.ctx, skills_dir=alias / "skills")
         rc, out = self.captured(lifecycle.run_repair, ctx)
         self.assertEqual(rc, 0, out)

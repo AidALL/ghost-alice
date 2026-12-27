@@ -7,7 +7,7 @@ from pathlib import Path
 import install_transaction
 import installed_payload
 
-from installer import gateway_participant, hosts, locations, lock, report, source, terminal, transaction
+from installer import gateway_participant, hosts, locations, lock, participants, report, source, terminal, transaction
 
 
 def read_locations() -> transaction.LedgerLocations | None:
@@ -46,13 +46,30 @@ def _answer(question: str, *, waiting: bool = False) -> bool | None:
 def _writers(current: Path, fixed: Path, bindings: dict) -> list[tuple[str, dict]]:
     platforms = dict.fromkeys(host for root, value in bindings.items() if root in (current, fixed)
                               for host in value['hosts'])
+    try:
+        migration_participants, cause = participants.ledger_migration_participants(locations.record_root(), current, fixed)
+    except TypeError:
+        migration_participants, cause = gateway_participant.ledger_migration_participants(
+            locations.record_root(), current, fixed
+        )
+        if cause is None:
+            from installer import aside_participant
+            aside_parts, cause = aside_participant.ledger_migration_participants(
+                locations.record_root(), current, fixed
+            )
+            migration_participants = [*migration_participants, *aside_parts]
+    watchers = [item for item in migration_participants if hasattr(item, 'lifetime_file')]
+    if watchers:
+        platforms.setdefault('aside', None)
+        observed = hosts.observe_writers(platforms, exclude_managed_watchers=True, managed_watchers=watchers)
+    else:
+        observed = hosts.observe_writers(platforms)
     blocked = []
-    for host, seen in hosts.observe_writers(platforms).items():
+    for host, seen in observed.items():
         if seen.state == 'running':
             blocked.append(('move_host_running', dict(host_name=host)))
         elif seen.state != 'absent':
             blocked.append(('move_host_unknown', dict(host_name=host, cause=seen.detail)))
-    _, cause = gateway_participant.ledger_migration_participants(locations.record_root(), current, fixed)
     if cause is not None:
         blocked.append(('move_service_blocked', dict(cause=cause)))
     return blocked

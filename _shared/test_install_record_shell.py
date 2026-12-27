@@ -39,7 +39,9 @@ import install_lock  # noqa: E402
 import install_transaction  # noqa: E402
 import installed_payload  # noqa: E402
 from installer import selection  # noqa: E402
-from installer_testing import checkout_copy, installer_env, run_pty  # noqa: E402
+from installer_testing import (checkout_copy, installer_env, run_pty, select_windows_installer_python,  # noqa: E402
+                               temporary_installer_home)
+from symlink_testing import fixture_symlink  # noqa: E402
 
 COMPANION = "session-intent-analyzer/scripts/session_intent_ledger.py"
 
@@ -56,18 +58,16 @@ class InstallRecordShellTest(unittest.TestCase):
             self.skipTest("bash required")
         if sys.version_info < (3, 11):
             self.skipTest("python 3.11+ required")
-        self.source = checkout_copy(self)
-        self.temp = tempfile.TemporaryDirectory()
-        self.home = Path(self.temp.name)
+        self.source_parent = tempfile.TemporaryDirectory(prefix="ghost-alice-source-")
+        self.source = checkout_copy(self, parent=self.source_parent)
+        self.home = Path(self.enterContext(temporary_installer_home()))
         self.ghost = self.home / ".ghost-alice"
         self.claude = self.home / ".claude" / "skills"
         self.codex = self.home / ".agents" / "skills"
         self.runtime = self.ghost / "runtime" / "current" / "_shared"
         self.companion = self.ghost / "runtime" / "current" / COMPANION
-        self.commands = {str(self.ghost / 'bin' / name) for name in ('ghost-alice', 'ghost-alice.ps1', 'ghost-alice.cmd')}
-
-    def tearDown(self):
-        self.temp.cleanup()
+        self.commands = {(self.ghost / 'bin' / name).as_posix() for name in ('ghost-alice', 'ghost-alice.ps1', 'ghost-alice.cmd')}
+        self.printed_shell = ['pwsh', '-NoProfile', '-Command'] if os.name == 'nt' else [self.bash, '-c']
 
     def run_installer(self, *args, **env_overrides):
         env = installer_env(self.home)
@@ -155,7 +155,7 @@ class InstallRecordShellTest(unittest.TestCase):
                                                   session_id='legacy-session'), legacy_state)
         config = json.loads((self.ghost / 'config.json').read_text())
         self.assertEqual(Path(config['install_locations']['claude']['ledger_root']), self.ghost / 'session-intent')
-        shutil.rmtree(self.source)
+        self.source_parent.cleanup()
         from installer_testing import installer_env
         result = subprocess.run([self.bash, str(self.ghost / 'bin/ghost-alice'), '--status'],
                                 env=installer_env(self.home), cwd=self.home, capture_output=True, text=True)
@@ -174,7 +174,7 @@ class InstallRecordShellTest(unittest.TestCase):
                            GHOST_ALICE_RUNTIME_SHARED_DIR=str(runtime))
         env = installer_env(self.home)
         env['GHOST_ALICE_RUNTIME_SHARED_DIR'] = str(runtime)
-        shutil.rmtree(self.source)
+        self.source_parent.cleanup()
         command = [self.bash, str(self.ghost / 'bin/ghost-alice')]
         removal = ['--platform', 'claude', '--uninstall', *([] if full else ['task-router'])]
         for args in (['--status'], removal):
@@ -233,17 +233,17 @@ raise SystemExit(cli.main(sys.argv[1:]))
         self.assertNotEqual(result.returncode, 0)
         record = self.record()
         self.assertIn(record['installer']['active_root'], result.stdout + result.stderr)
-        installed_source = Path(record['targets'][str(self.claude / 'task-router')]['source'])
+        installed_source = Path(record['targets'][(self.claude / 'task-router').as_posix()]['source'])
         candidate = installed_source.parent.parent
         self.assertNotEqual(str(candidate / 'core'), active)
         self.assertEqual(record['installer']['active_root'], str(candidate / 'core'))
         self.assertIn('Candidate bytes.', (self.claude / 'task-router/SKILL.md').read_text())
         self.assertEqual(json.loads((candidate / 'version.json').read_text())['status'], 'candidate')
         config.write_bytes(before)
-        shutil.rmtree(self.source)
+        self.source_parent.cleanup()
         # The installed consumer skills read each host's actual support placement.
         for host, skills in (('claude', self.claude), ('codex', self.codex)):
-            support = record['targets'][str(skills / '_shared')]
+            support = record['targets'][(skills / '_shared').as_posix()]
             self.assertIn(host, support['used_by'])
             package = Path(support['source']).parent
             for consumer, policy in (('adversarial-verification/SKILL.md', policy_names[0]),
@@ -286,9 +286,9 @@ raise SystemExit(cli.main(sys.argv[1:]))
         names = _target_names()
         for name in names:
             target = self.claude / name
-            relative = Path(record['targets'][str(target)]['source']).relative_to(active)
+            relative = Path(record['targets'][target.as_posix()]['source']).relative_to(active)
             shutil.rmtree(target)
-            target.symlink_to(self.source / relative)
+            fixture_symlink(target, self.source / relative, target_is_directory=True)
         for name in installed_payload.RECORD_FILENAMES:
             (self.ghost / name).unlink(missing_ok=True)
         (self.ghost / "install-state" / "claude.json").unlink()
@@ -318,7 +318,7 @@ raise SystemExit(cli.main(sys.argv[1:]))
         ledger = self.ghost / 'session-intent/retained.txt'
         ledger.parent.mkdir(parents=True, exist_ok=True)
         ledger.write_text('current history')
-        shutil.rmtree(self.source)
+        self.source_parent.cleanup()
         (self.home / '.codex').mkdir()  # A newly detected host is not an installed selection.
         result = subprocess.run([self.bash, str(first / 'install.sh'), '--local-source', '--adopt-source', '--skip-source-health'],
                                 cwd=self.home, env=installer_env(self.home), capture_output=True, text=True, timeout=180)
@@ -361,20 +361,28 @@ raise SystemExit(cli.main(sys.argv[1:]))
             '--skip-source-health', 'task-router'], cwd=legacy_home, env=legacy_env,
             capture_output=True, text=True, timeout=180)
         self.assertEqual(legacy_install.returncode, 0, legacy_install.stdout + legacy_install.stderr)
-        legacy_env.pop('GHOST_ALICE_SESSION_INTENT_ROOT')
-        question = 'Move your existing work records to the new location? [Y/n]'
-        code, output = run_pty([self.bash, str(legacy_home / '.ghost-alice/bin/ghost-alice'), 'update'],
-                              cwd=legacy_home, env=legacy_env, responses=[(question, 'n\n')])
-        self.assertEqual(code, 0, output)
-        self.assertEqual(output.count('Ghost-ALICE update is complete.'), 1)
-        self.assertEqual(output.count(question), 1)
-        self.assertNotIn('Ghost-ALICE installation is complete.', output)
-        self.assertEqual(json.loads((legacy_home / '.ghost-alice/config.json').read_text())
-                         ['install_locations']['claude']['ledger_root'], str(legacy_records))
-        self.assertEqual((legacy_records / 'retained.txt').read_text(), 'existing work records')
-        shutil.rmtree(self.source)
-        result = subprocess.run([self.bash, str(self.ghost / 'bin/ghost-alice'), 'update'],
-                                cwd=self.home, env=installer_env(self.home), capture_output=True, text=True, timeout=180)
+        # The terminal prompt is independent of the update after clone removal.
+        with self.subTest(update='interactive ledger move'):
+            legacy_env.pop('GHOST_ALICE_SESSION_INTENT_ROOT')
+            question = 'Move your existing work records to the new location? [Y/n]'
+            code, output = run_pty([self.bash, str(legacy_home / '.ghost-alice/bin/ghost-alice'), 'update'],
+                                  cwd=legacy_home, env=legacy_env, responses=[(question, 'n\n')])
+            self.assertEqual(code, 0, output)
+            self.assertEqual(output.count('Ghost-ALICE update is complete.'), 1)
+            self.assertEqual(output.count(question), 1)
+            self.assertNotIn('Ghost-ALICE installation is complete.', output)
+            self.assertEqual(json.loads((legacy_home / '.ghost-alice/config.json').read_text())
+                             ['install_locations']['claude']['ledger_root'], str(legacy_records))
+            self.assertEqual((legacy_records / 'retained.txt').read_text(), 'existing work records')
+        self.source_parent.cleanup()
+        env = installer_env(self.home)
+        if os.name == 'nt':
+            select_windows_installer_python(self, env)
+            command = [str(self.ghost / 'bin/ghost-alice.cmd')]
+        else:
+            command = [self.bash, str(self.ghost / 'bin/ghost-alice')]
+        result = subprocess.run([*command, 'update'], cwd=self.home, env=env, capture_output=True,
+                                text=True, encoding='utf-8', timeout=180)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         record = self.record()
         self.assertEqual({path: (entry['name'], entry['used_by']) for path, entry in record['targets'].items() if entry['kind'] == 'skill'}, expected)
@@ -425,7 +433,7 @@ raise SystemExit(cli.main(sys.argv[1:]))
         ledger = self.ghost / 'session-intent/retained.txt'
         ledger.parent.mkdir(parents=True, exist_ok=True)
         ledger.write_text('history')
-        shutil.rmtree(self.source)
+        self.source_parent.cleanup()
         result = subprocess.run([self.bash, str(self.ghost / 'bin/ghost-alice'), '--platform', 'claude',
                                  '--uninstall', 'task-router'], cwd=self.home, env=installer_env(self.home),
                                 capture_output=True, text=True, timeout=180)
@@ -479,7 +487,7 @@ raise SystemExit(cli.main(sys.argv[1:]))
         command = commands[1]
         installed = sorted(path.name for path in self.codex.iterdir())
         env = installer_env(self.home)
-        result = subprocess.run([self.bash, "-c", command + " --skip-source-health"], cwd=self.home, env=env,
+        result = subprocess.run([*self.printed_shell, command + " --skip-source-health"], cwd=self.home, env=env,
                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, check=False)
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
         self.assertEqual(sorted(path.name for path in self.codex.iterdir()), installed)
@@ -496,7 +504,7 @@ raise SystemExit(cli.main(sys.argv[1:]))
         (command,) = reinstall_commands(out)
         self.assertIn("--addon-source", command)
         codex = sorted(path.name for path in self.codex.iterdir())
-        result = subprocess.run([self.bash, "-c", command + " --skip-source-health"], cwd=self.home, env=installer_env(self.home),
+        result = subprocess.run([*self.printed_shell, command + " --skip-source-health"], cwd=self.home, env=installer_env(self.home),
                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, check=False)
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
         self.assertTrue(os.path.lexists(self.claude / "richskill"))
@@ -518,7 +526,7 @@ raise SystemExit(cli.main(sys.argv[1:]))
         self.run_installer("--platform", "codex", "--uninstall", "--addon", "noop")
         registry = self.ghost / "addons"
         self.assertEqual(sorted(path.name for path in (registry / "codex").glob("*.json")), ["rich.json"])
-        result = subprocess.run([self.bash, "-c", command + " --skip-source-health"], cwd=self.home, env=installer_env(self.home),
+        result = subprocess.run([*self.printed_shell, command + " --skip-source-health"], cwd=self.home, env=installer_env(self.home),
                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, check=False)
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
         # Each host keeps the addons that it holds: the removed one does not come back.
@@ -539,7 +547,7 @@ raise SystemExit(cli.main(sys.argv[1:]))
 
     def run_line(self, line):
         """Run a printed line with more words, from another folder."""
-        result = subprocess.run([self.bash, "-c", line + " --skip-source-health"], cwd=self.home, env=installer_env(self.home),
+        result = subprocess.run([*self.printed_shell, line + " --skip-source-health"], cwd=self.home, env=installer_env(self.home),
                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, check=False)
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
 
@@ -655,7 +663,7 @@ raise SystemExit(cli.main(sys.argv[1:]))
                    "targets": [{"name": "task-router", "kind": "skill", "provider": "core", "source": str(edited),
                                 "source_commit": "test", "dest": str(dest), "mode": "copy"}]}
         # The publish stops after its files and record changed and before its journal says done.
-        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+        with mock.patch.dict(os.environ, installer_env(self.home), clear=True):
             generation = install_lock.acquire_lock(self.ghost / "install.lock", owner="test")
             try:
                 with mock.patch.object(install_transaction.PublishBatch, "finalize", side_effect=KeyboardInterrupt):

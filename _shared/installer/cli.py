@@ -25,17 +25,39 @@ if __name__ == "__main__" and not __package__:
 
     raise SystemExit(_main())
 
+import argparse  # noqa: E402
 from dataclasses import dataclass, field, replace  # noqa: E402
-import os  # noqa: E402
 import json  # noqa: E402
+import os  # noqa: E402
+import subprocess  # noqa: E402
 import time  # noqa: E402
 from typing import Callable  # noqa: E402
 
+import install_destination  # noqa: E402
 import install_transaction  # noqa: E402
 import installed_payload  # noqa: E402
 import retired_assets  # noqa: E402
-from installer import (adapters, addons, auto, config, diagnostics, hosts, lifecycle, locations, lock, prerequisites,  # noqa: E402
-                       preservation, report, runner, selection, source, terminal, transaction)
+from installer import (  # noqa: E402
+    adapter_install,
+    adapters,
+    aside_participant,
+    addons,
+    auto,
+    config,
+    diagnostics,
+    hosts,
+    lifecycle,
+    locations,
+    lock,
+    prerequisites,
+    preservation,
+    report,
+    runner,
+    selection,
+    source,
+    terminal,
+    transaction,
+)
 from installer.runner import InstallerExit  # noqa: E402
 
 ISOLATED_REJECTION = "isolated destinations require the Python hook installer; shell source integration is unsupported"
@@ -48,9 +70,9 @@ ACQUIRED_RELEASE = '--install-acquired-release'
 
 @dataclass
 class Options:
-    """What `parse_options` reads from argv."""
+    """What `parse_options` reads from argv (no implicit Claude/Codex default, EQ-02)."""
 
-    platform: str = "claude"
+    platform: str | None = None
     platform_explicit: bool = False
     prompt_platform: bool = False
     skip_source_health: bool = False
@@ -76,7 +98,7 @@ class Context:
     runs from is `runner.REPO_ROOT`, never a field here."""
 
     options: Options
-    platform: str = "claude"
+    platform: str | None = None
     skills_dir: Path | None = None
     addon_sources: list[str] = field(default_factory=list)  # Effective install sources; Options retains the raw request.
     addon_sources_prepared: bool = False
@@ -137,6 +159,9 @@ HELP_USAGE = (
     ("", "Install to detected AI tools"),
     (" --platform claude", "Install only to Claude Code"),
     (" --platform codex", "Install to Codex"),
+    (" --platform antigravity", "Install to Antigravity"),
+    (" --platform aside", "Install to Aside"),
+    (" project install antigravity --project PATH", "Install explicit project adapter"),
 )
 
 # The handlers are lambdas, so they call the owning module's function as it is at run time.
@@ -146,8 +171,11 @@ UNINSTALL = Command(REMOVAL, "--uninstall, -u",
                     run=lambda ctx: lifecycle.uninstall(ctx, ctx.options.args[1:]), lock="uninstall")
 INSTALL = Command(ADVANCED, "SKILL_NAMES", "Install specified skills only", names=(),
                   run=lambda ctx: run_install(ctx), lock="install", checks_source=True, adopts_source=True)
+PROJECT = Command(COMMON, "project ACTION HOST... --project PATH",
+                  "Manage explicit project adapters (install|status|doctor|update|repair|uninstall)",
+                  names=("project",), run=lambda ctx: run_project_command(ctx), platform=False)
 COMMAND_LINE: tuple[HelpRow, ...] = (
-    HelpRow(COMMON, "--platform, -p PLAT", "Choose claude | codex"),
+    HelpRow(COMMON, "--platform, -p PLAT", "Choose claude | codex | antigravity | aside"),
     HelpRow(COMMON, "--prompt-platform", "Ask which AI tool to install"),
     Command(COMMON, "--status, -s", "Show install status", names=("--status", "-s"),
             run=lambda ctx: diagnostics.check_status(ctx), adapter_action="status"),
@@ -157,6 +185,7 @@ COMMAND_LINE: tuple[HelpRow, ...] = (
             run=lambda ctx: diagnostics.run_doctor(ctx), adapter_action="doctor"),
     Command(COMMON, "update [--remote URL]", "Update installed Core skills from the remote main branch",
             names=('update',), run=lambda ctx: run_update(ctx), platform=False),
+    PROJECT,
     Command(COMMON, "--repair", "Re-provision missing managed targets (never overwrites an occupied slot that is not a clean managed target)",
             names=("--repair",), run=lambda ctx: lifecycle.run_repair(ctx), lock="repair", checks_source=True,
             active_runs=True, adapter_action="repair"),
@@ -200,6 +229,64 @@ COMMANDS: tuple[Command, ...] = tuple(row for row in COMMAND_LINE if isinstance(
 def _fail(message: str, code: int = 1) -> None:
     report.error(message)
     raise InstallerExit(code)
+
+
+def run_project_command(ctx: Context) -> int:
+    """Option 2 explicit project CLI:
+    `ghost-alice project {install|status|doctor|update|repair|uninstall} HOST [HOST ...] --project PATH [--observe|--no-observe] [--intent|--no-intent]`
+    """
+    parser = argparse.ArgumentParser(
+        prog=f"{report.install_command()} project",
+        description="Manage Ghost-ALICE adapters in one explicit project directory.",
+    )
+    parser.add_argument("action", choices=("install", "status", "doctor", "update", "repair", "uninstall"))
+    parser.add_argument("hosts", nargs="+", choices=locations.PROJECT_ADAPTER_PLATFORMS)
+    parser.add_argument("--project", type=Path, required=True, help="Existing project directory")
+    parser.add_argument(
+        "--observe",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable or disable passive Antigravity hooks",
+    )
+    parser.add_argument(
+        "--intent",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Record verified Antigravity user prompts in the Core ledger",
+    )
+    try:
+        parsed = parser.parse_args(ctx.options.args[1:])
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 1
+        return code
+
+    if (parsed.observe is not None or parsed.intent is not None) and (
+        parsed.action not in ("install", "update") or "antigravity" not in parsed.hosts
+    ):
+        report.error("Changing hooks requires install or update for antigravity")
+        return 2
+
+    try:
+        project_dir = parsed.project.resolve(strict=True)
+        if not project_dir.is_dir() or project_dir in (locations.home().resolve(), project_dir.parent):
+            raise ValueError("Choose a project directory other than home or a filesystem root")
+        if parsed.action in ("status", "doctor"):
+            adapter_install.run_project(project_dir, parsed.action, set(parsed.hosts), parsed.observe, parsed.intent)
+        else:
+            lock_dir = install_destination.assert_mutation_path(project_dir / ".ghost-alice-adapter.lock")
+            lock_dir.mkdir()
+            try:
+                adapter_install.run_project(
+                    project_dir, parsed.action, set(parsed.hosts), parsed.observe, parsed.intent
+                )
+            finally:
+                lock_dir.rmdir()
+    except (OSError, ValueError, subprocess.CalledProcessError, RecursionError) as exc:
+        report.error(f"Project adapters: {exc}")
+        for note in getattr(exc, "__notes__", ()):
+            report.error(str(note))
+        return 1
+    return 0
 
 
 def install_release(root: Path, argv: list[str], *, remote: str | None = None, origin: dict | None = None) -> int:
@@ -248,7 +335,6 @@ def install_acquired(options: Options, root: str, remote: str) -> int:
 
 
 def _update_arguments(options: Options, *, downloaded: bool):
-    import argparse
     parser = argparse.ArgumentParser(prog='ghost-alice update', add_help=downloaded)
     parser.add_argument('--remote')
     parser.add_argument('--ref')
@@ -316,13 +402,16 @@ def parse_options(argv: list[str]) -> Options:
     while index < len(tokens):
         token = tokens[index]
         has_value = index + 1 < len(tokens)
+        if token == "project" and not options.args:
+            options.args.extend(tokens[index:])
+            break
         if token in ("--platform", "-p"):
             if not has_value:
-                _fail("--platform requires a value (claude|codex)")
+                _fail("--platform requires a value (claude|codex|antigravity|aside)")
             options.platform = tokens[index + 1]
             options.platform_explicit = True
-            if options.platform not in locations.PLATFORMS:
-                _fail(f"Unknown platform: {options.platform} (must be claude or codex)")
+            if options.platform not in locations.ALL_HOSTS:
+                _fail(f"Unknown platform: {options.platform} (must be claude, codex, antigravity, or aside)")
             index += 2
         elif token == "--prompt-platform":
             options.prompt_platform = True
@@ -425,15 +514,19 @@ def plain_full_uninstall_requested(options: Options) -> bool:
 
 
 def prompt_platform() -> str:
-    """Interactive platform choice; no TTY → error exit 1; `q` → `Installation cancelled.` exit 0."""
+    """Interactive platform choice across all 4 equal hosts; no TTY → error exit 1; `q` → cancel exit 0."""
     if not sys.stdin.isatty():
         _fail("--prompt-platform requires an interactive terminal.")
     while True:
         try:
-            choice = terminal.read_answer("Select AI tool to install:\n"
-                                          "  1) Claude Code  (~/.claude/skills)\n"
-                                          "  2) Codex        (~/.agents/skills)\n"
-                                          "  q) Cancel\nEnter number or name: ")
+            choice = terminal.read_answer(
+                "Select AI tool to install:\n"
+                "  1) Claude Code  (~/.claude/skills)\n"
+                "  2) Codex        (~/.agents/skills)\n"
+                "  3) Antigravity  (~/.gemini/config/plugins/ghost-alice)\n"
+                "  4) Aside        (~/.aside/u/<profile>)\n"
+                "  q) Cancel\nEnter number or name: "
+            )
         except (OSError, ValueError) as exc:
             _fail(report.message('terminal_input_unavailable', cause=exc))
         if choice is None:
@@ -443,6 +536,10 @@ def prompt_platform() -> str:
             return "claude"
         if lowered in ("2", "codex", "openai codex"):
             return "codex"
+        if lowered in ("3", "antigravity", "google antigravity"):
+            return "antigravity"
+        if lowered in ("4", "aside", "aside browser"):
+            return "aside"
         if lowered in ("q", "quit", "exit", "cancel"):
             report.info("Installation cancelled.")
             raise InstallerExit(0)
@@ -473,11 +570,19 @@ def print_help() -> int:
 
 def build_context(options: Options) -> Context:
     """Platform, skills dir, prepared addon sources and the effective visibility for one command."""
-    return Context(options=options, platform=options.platform,
-                   skills_dir=locations.skills_dir(options.platform),
-                   addon_sources=[] if options.addon_skip else list(options.addon_sources),
-                   addon_ids=list(options.addon_ids) or None,
-                   visibility=config.resolve_effective_visibility(options.visibility))
+    chosen_platform = options.platform
+    if chosen_platform is None:
+        detected = locations.detect_all_present_hosts()
+        chosen_platform = detected[0] if detected else None
+    skills_dir = locations.skills_dir(chosen_platform) if chosen_platform is not None else None
+    return Context(
+        options=options,
+        platform=chosen_platform,
+        skills_dir=skills_dir,
+        addon_sources=[] if options.addon_skip else list(options.addon_sources),
+        addon_ids=list(options.addon_ids) or None,
+        visibility=config.resolve_effective_visibility(options.visibility),
+    )
 
 
 def _details_log() -> None:
@@ -535,6 +640,11 @@ def _place_targets(ctx: Context, collected: selection.Collected, copy_only: bool
 def run_install(ctx: Context) -> int:
     """For the skills in `args` (every skill when none), under the install
     lock that `run_command` takes and releases (`docs/reference/installer-architecture.md`)."""
+    if ctx.platform in locations.PROJECT_ADAPTER_PLATFORMS:
+        adapters.install(ctx)
+        return 0
+    if ctx.platform not in locations.NATIVE_HOOK_PLATFORMS:
+        raise ValueError(f"Unsupported install platform: {ctx.platform!r}")
     options = ctx.options
     skills = selection.requested_skills(ctx, ctx.platform)
     skills_dir = Path(ctx.skills_dir)
@@ -610,7 +720,13 @@ def run_install(ctx: Context) -> int:
         raise InstallerExit(1)
     if not report.compact_output_enabled():
         report.info(f'[4/5] Hooks: {hook_status.legacy_status}')
-    bootstrap = hosts.ensure_claude_bootstrap if ctx.platform == "claude" else hosts.ensure_codex_bootstrap
+    bootstrap_handlers = {
+        "claude": hosts.ensure_claude_bootstrap,
+        "codex": hosts.ensure_codex_bootstrap,
+    }
+    bootstrap = bootstrap_handlers.get(ctx.platform)
+    if bootstrap is None:
+        raise ValueError(f"No native bootstrap handler for platform: {ctx.platform!r}")
     if not report.run_logged(bootstrap, ctx):
         raise InstallerExit(1)
     if report.run_logged(hosts.sync_commands, ctx, "sync", ctx.platform) != 0:
@@ -690,23 +806,83 @@ def _checks_source(command: Command) -> bool:
     return command.checks_source and not (command is INSTALL and 'start_registration' in (source.install_request() or {}))
 
 
+def _default_diagnostic_hosts() -> list[str]:
+    """Return the union of detected and registered hosts across all 4 equal hosts in canonical ALL_HOSTS order."""
+    found: set[str] = set(locations.detect_all_present_hosts())
+    found.update(locations.detect_uninstall_platforms())
+    try:
+        _, installed = source.recorded_core()
+        found.update(host for host in installed if host in locations.ALL_HOSTS)
+    except (OSError, ValueError, installed_payload.RecordError, install_transaction.InstallTransactionError):
+        pass
+    try:
+        found.update(source.managed_adapter_hosts())
+    except (OSError, ValueError):
+        if (locations.home() / adapters.MANIFEST).exists() or locations.install_state_path("adapters").is_file():
+            found.update(locations.PROJECT_ADAPTER_PLATFORMS)
+    base_home = locations.home()
+    if locations.antigravity_plugin_dir(base_home).exists() or (base_home / adapters.HOOKS).exists():
+        found.add("antigravity")
+    return [host for host in locations.ALL_HOSTS if host in found]
+
+
 def run_command(command: Command, ctx: Context) -> int:
     """`run` under the command's install lock when it names one; the exit code of `run`.
     A command that `checks_source` compares the install source again once it holds the lock."""
     def run():
-        if (command.adapter_action and not ctx.options.platform_explicit and
-                not ctx.options.prompt_platform and adapters.managed()):
-            adapters.sync(command.adapter_action, start=command.adapter_action == "repair")
+        explicit_adapter = (
+            ctx.platform in locations.PROJECT_ADAPTER_PLATFORMS
+            and (ctx.options.platform_explicit or ctx.options.prompt_platform)
+        )
+        if explicit_adapter:
+            if command is UNINSTALL:
+                if ctx.options.args[1:]:
+                    report.error(f"Selective skill removal is only supported for native skill hosts ({', '.join(locations.NATIVE_HOOK_PLATFORMS)}).")
+                    return 1
+                return adapters.uninstall(target_hosts=(ctx.platform,))
+            if command.adapter_action == "repair":
+                adapter_install.sync("repair", start=True, target_hosts=(ctx.platform,))
+                return 0
+            return command.run(ctx)
+        if (command.adapter_action in ("status", "doctor")
+                and not ctx.options.platform_explicit and not ctx.options.prompt_platform):
+            diagnostic_hosts = _default_diagnostic_hosts()
+            if not diagnostic_hosts:
+                if ctx.platform is not None:
+                    return command.run(ctx)
+                report.warn("No AI platform home directories detected. Open Claude, Codex, Antigravity or Aside first.")
+                return 0
+            rc = 0
+            if adapters.managed():
+                try:
+                    adapters.sync(command.adapter_action, start=False)
+                except (OSError, ValueError) as exc:
+                    report.error(f"Adapter {command.adapter_action} failed: {exc}")
+                    rc = 1
+            for host in diagnostic_hosts:
+                host_rc = command.run(replace(ctx, platform=host, skills_dir=locations.skills_dir(host)))
+                if host_rc != 0 and rc == 0:
+                    rc = host_rc
+            return rc
+        if (command.adapter_action == "repair" and not ctx.options.platform_explicit and
+                not ctx.options.prompt_platform and (adapters.managed() or adapters.discover())):
+            if adapters.managed():
+                adapters.sync("repair", start=True)
             native = locations.detect_uninstall_platforms()
             if not native:
                 return 0
             if ctx.platform not in native:
                 return command.run(replace(ctx, platform=native[0], skills_dir=locations.skills_dir(native[0])))
+        if command.platform and ctx.platform is None:
+            report.warn("No AI platform home directories detected. Open Claude, Codex, Antigravity or Aside first.")
+            return 0
         return command.run(ctx)
+
     if command.lock is None:
         return run()
-    lock_handle = (lock.acquire(command.lock, ctx.platform, inherit=True) if source.install_request()
-                   else lock.acquire(command.lock, ctx.platform))
+    lock_owner = ctx.platform or "installer"
+    lock_handle = (lock.acquire(command.lock, lock_owner, inherit=True) if source.install_request()
+                   else lock.acquire(command.lock, lock_owner))
     try:
         if _checks_source(command):
             source.recheck_install_source(ctx, can_adopt=command.adopts_source)
@@ -747,7 +923,13 @@ def _dispatch(options: Options, *, install_context: Context | None = None) -> in
         requested = (source.install_request() or {}).get('selections')
         detected = list(requested) if requested is not None else locations.detect_present_platforms()
         if not detected:
-            report.warn("No AI platform home directories detected. At least one of ~/.claude, ~/.codex is required.")
+            if adapters.discover() or adapters.managed():
+                ctx = install_context or build_context(options)
+                if _checks_source(command):
+                    source.check_install_source(ctx, can_adopt=command.adopts_source)
+                adapters.install(ctx)
+                return 0
+            report.warn("No AI platform home directories detected. At least one of ~/.claude, ~/.codex, ~/.gemini/antigravity, ~/.aside is required.")
             return 0
         ctx = install_context or build_context(options)
         if _checks_source(command):
@@ -781,7 +963,14 @@ def confirm_host_shutdown(platforms, *, interactive: bool, check_source=None) ->
     forced = set()
 
     def observe():
-        return hosts.observe_writers(platforms, include_desktops=True)
+        options = {}
+        if 'aside' in platforms:
+            watchers = [item for item in aside_participant.participants(locations.record_root())
+                        if isinstance(item, aside_participant.AsideWatcherParticipant)]
+            if watchers:
+                # The publish participant owns the stop and restart of its verified reader.
+                options.update(exclude_managed_watchers=True, managed_watchers=watchers)
+        return hosts.observe_writers(platforms, include_desktops=True, desktop_hosts=platforms, **options)
 
     def running_text(host, seen, pids):
         names = dict(seen.programs)
@@ -866,7 +1055,7 @@ def confirm_host_shutdown(platforms, *, interactive: bool, check_source=None) ->
         pids = sorted({pid for _, pid, _, _ in targets})
         apps = {pid: app for _, pid, app, _ in targets if app}
         force = {pid: start for _, pid, _, start in targets if start is not None}
-        if not apps and 'desktop' in current:
+        if 'desktop' in current and not any(host == 'desktop' for host, *_ in targets):
             continue  # Ask about the new desktop before stopping a backend.
         current_owners = {pid: children for seen in current.values() for pid, children in seen.windows_owners.items()
                           if pid in apps}
@@ -924,13 +1113,23 @@ def dispatch(options: Options, *, provenance: dict | None = None, reinstall_from
     package_source = reinstall_from or runner.REPO_ROOT
     uses_recorded_selection = request is None and (update_core is not None or (
         execution_cause == 'install' and not options.args and source.saved_package(package_source)))
+    start_adapters = None
     if uses_recorded_selection:
         record, installed = update_core if update_core is not None else source.recorded_core()
+        if platform in locations.PROJECT_ADAPTER_PLATFORMS:
+            start_adapters = source.managed_adapter_hosts()
         selected = source.reinstall_selection(None if update_core is not None else package_source,
-                                              core=(record, installed), platform=platform)
-    platforms = list(selected) if selected is not None else (
-        locations.detect_present_platforms() if auto_detect_requested(options) else [options.platform])
-    desktop = auto_detect_requested(options) and not options.args and bool(adapters.discover() or adapters.managed())
+                                              core=(record, installed), platform=platform,
+                                              managed_adapters=start_adapters)
+    selected_hosts = list(selected) if selected is not None else (
+        locations.detect_all_present_hosts() if auto_detect_requested(options)
+        else ([options.platform] if options.platform is not None else []))
+    unknown_hosts = [host for host in selected_hosts if host not in locations.ALL_HOSTS]
+    if unknown_hosts:
+        raise ValueError('Update requires adapters for installed hosts: ' + ', '.join(unknown_hosts))
+    platforms = [host for host in selected_hosts if host in locations.NATIVE_HOOK_PLATFORMS]
+    adapter_targets = [host for host in selected_hosts if host in locations.PROJECT_ADAPTER_PLATFORMS]
+    desktop = bool(adapter_targets) or (auto_detect_requested(options) and not options.args and bool(adapters.discover() or adapters.managed()))
     if not platforms and not desktop:
         report.warn('No AI platform home directories detected. Open Claude, Codex, Aside or Antigravity first.')
         return 0
@@ -938,8 +1137,6 @@ def dispatch(options: Options, *, provenance: dict | None = None, reinstall_from
         record, installed = source.recorded_core()
     ctx = build_context(options)
     chosen = selected if selected is not None else {host: options.args or list(selection.ALL_SKILLS) for host in platforms}
-    if any(host not in locations.PLATFORMS for host in platforms):
-        raise ValueError('Update requires adapters for installed hosts: ' + ', '.join(host for host in platforms if host not in locations.PLATFORMS))
     if request is None:
         if registered is ...:
             registered = source.registration(record)
@@ -957,20 +1154,32 @@ def dispatch(options: Options, *, provenance: dict | None = None, reinstall_from
         if not source.check_source_health(skip=options.skip_source_health):
             return 1
     ghost_root = locations.record_root()
-    shutdown_hosts = set(platforms) | set(installed)
+    changed_hosts = set(platforms) | set(adapter_targets)
+    if platforms:
+        # Native hook installs update shared ~/.ghost-alice/runtime/current consumed by installed native hosts.
+        changed_hosts.update(installed)
+    if desktop and not adapter_targets:
+        for profile in adapters.discover():
+            changed_hosts.add('antigravity' if profile == 'antigravity' else 'aside')
+        try:
+            changed_hosts.update(source.managed_adapter_hosts())
+        except (OSError, ValueError):
+            pass
+    pending_hosts: set[str] = set()
     pending = install_transaction.unfinished(ghost_root)
     for txid in pending:
         host = install_transaction.Journal.load(ghost_root, txid).data.get('host')
         if host and host != 'installer':
-            shutdown_hosts.add(host)
+            pending_hosts.add(host)
     if pending:
         try:
             current_path = installed_payload.read_path(ghost_root)
             current = installed_payload.read_file(current_path) or {}
-            shutdown_hosts.update(selection.installed_core_selection(current, current_path))
+            pending_hosts.update(selection.installed_core_selection(current, current_path))
         except installed_payload.RecordError:
             # The validated saved record and journal hosts cover the record that recovery will replace.
             pass
+    shutdown_hosts = hosts.affected_shutdown_hosts(changed_hosts, active_journal_hosts=pending_hosts)
     log_file = report.log_init() if request is None and report.compact_output_enabled() else None
     # A different installer can publish while this terminal is waiting for consent.
     # Recheck before signalling an app. The check under the install lock still guards publication.
@@ -988,7 +1197,7 @@ def dispatch(options: Options, *, provenance: dict | None = None, reinstall_from
         prerequisites.install_prerequisites()
         if not options.addon_skip and ctx.addon_sources:
             addons.prepare_sources(ctx)
-        handle = lock.acquire('prepare', ctx.platform)
+        handle = lock.acquire('prepare', ctx.platform or 'installer')
         try:
             folder, addon_commits = source.prepare_source(
                 ctx, provenance=input_source, selections=chosen,
@@ -1004,6 +1213,8 @@ def dispatch(options: Options, *, provenance: dict | None = None, reinstall_from
         request = dict(common, addon_commits=addon_commits, start_registration=registered)
         if uses_recorded_selection:
             request['start_core'] = source.for_platform(installed, platform)
+            if start_adapters is not None:
+                request['start_adapters'] = list(start_adapters)
             if update_core is None:
                 request['reinstall_from'] = str(package_source)
         if execution_cause != 'install':
@@ -1027,7 +1238,7 @@ def dispatch(options: Options, *, provenance: dict | None = None, reinstall_from
         return result.returncode
     if os.environ.get('GHOST_ALICE_INSTALL_HOST_CHILD') == '1':
         return _dispatch(options)
-    handle = lock.acquire('install', ctx.platform)
+    handle = lock.acquire('install', ctx.platform or 'installer')
     try:
         if 'start_registration' in request:
             record, installed = source.recorded_core()
@@ -1043,6 +1254,11 @@ def dispatch(options: Options, *, provenance: dict | None = None, reinstall_from
             if 'start_core' in request:
                 if source.for_platform(installed, platform) != request['start_core']:
                     raise ValueError(report.message('core_selection_changed'))
+                if 'start_adapters' in request:
+                    current_adapters = source.managed_adapter_hosts()
+                    if (list(current_adapters) != request['start_adapters']
+                            or ('reinstall_from' not in request and platform not in current_adapters)):
+                        raise ValueError(report.message('core_selection_changed'))
                 if 'reinstall_from' in request and source.reinstall_selection(
                         Path(request['reinstall_from']), core=(record, installed), platform=platform) != selected:
                     raise ValueError(report.message('core_selection_changed'))
@@ -1060,7 +1276,7 @@ def dispatch(options: Options, *, provenance: dict | None = None, reinstall_from
         transaction.activate(ctx, chosen)
         result = _dispatch(options, install_context=ctx) if platforms else 0
         if result == 0 and desktop:
-            adapters.install(ctx)
+            adapters.install(ctx, target_hosts=tuple(adapter_targets) if adapter_targets else None)
         if result == 0:
             for line in source.finalize_source(ctx, runner.REPO_ROOT.parent, platforms):
                 report.info(line)
@@ -1121,6 +1337,9 @@ def main(argv: list[str] | None = None) -> int:
         return dispatch(options)
     except InstallerExit as stop:
         return stop.code
+    except aside_participant.AsideParticipantError as error:
+        report.error(str(error))
+        return error.exit_code
     except (OSError, ValueError, install_transaction.InstallTransactionError) as error:
         report.error(str(error))
         return 1
