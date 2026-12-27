@@ -33,6 +33,7 @@ from installer.adapter_model import (
 )
 
 ANTIGRAVITY_HOOK_NAME = "ghost-alice"
+DEFAULT_PLUGIN_VERSION = "0.9.1"
 ANTIGRAVITY_INTENT_EVENTS = ("SessionStart", "PreInvocation", "Stop")
 
 
@@ -183,7 +184,7 @@ def render_default_antigravity_plugin(
     *,
     python_executable: str,
     platform: str,
-    version: str = "0.9.0",
+    version: str = DEFAULT_PLUGIN_VERSION,
 ) -> dict[str, bytes]:
     """Render the Antigravity 1A global plugin bundle under `.gemini/config/plugins/ghost-alice/`."""
     body = instructions("antigravity")
@@ -384,7 +385,7 @@ def plan_global_sync(
     login_specs: Mapping[str, LoginItemSpec],
     launcher_bytes: Mapping[str, bytes],
     plugin_files: Mapping[str, bytes] | None = None,
-    version: str = "0.9.0",
+    version: str = DEFAULT_PLUGIN_VERSION,
     start: bool = False,
     target_hosts: Collection[str] | None = None,
     approved_login_root: tuple[str, Path] | None = None,

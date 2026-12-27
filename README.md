@@ -26,7 +26,7 @@ if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOM
 if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
 ```
 
-The standard installer gets `main` (Core 0.9.0) and sets up every detected app for your user account. Claude Code, Codex, Antigravity and Aside share the same Core. This also covers projects you create later. Open each app once so it creates its settings folder.
+The standard installer gets `main` (Core 0.9.1) and sets up every detected app for your user account. Claude Code, Codex, Antigravity and Aside share the same Core. This also covers projects you create later. Open each app once so it creates its settings folder.
 
 When the installer lists apps, type `y` and press Enter to request a normal exit if you agree. If any apps stay open, the installer asks separately before forcing them to quit. Unsaved work may be lost. Reopen the apps after installation.
 
@@ -36,7 +36,7 @@ When the installer lists apps, type `y` and press Enter to request a normal exit
 
 | Source | How to install |
 | --- | --- |
-| `main` · Core 0.9.0 | Use [Quick Start](#quick-start). The installed `update` command also follows `main`. |
+| `main` · Core 0.9.1 | Use [Quick Start](#quick-start). The installed `update` command also follows `main`. |
 | [Published release v0.8.2](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.2) | Extract the release archive and follow the [local source instructions](./docs/getting-started/installation.md#install-from-a-repository-folder-or-release-archive). |
 
 ## What each app records

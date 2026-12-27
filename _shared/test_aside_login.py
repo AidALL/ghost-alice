@@ -1,9 +1,11 @@
-"""Test the Aside login item as data, without registering or launching it."""
+"""Test the installer launch options and Aside login item without starting a real reader."""
 from __future__ import annotations
 
+import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import plistlib
 import shlex
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -45,6 +47,18 @@ class AsideLoginTests(unittest.TestCase):
                     self.assertEqual(resolve_login_root(home, platform="win32"),
                                      ("windows_startup", redirected if profile == str(home) else fallback))
                     self.assertEqual(startup.call_count, int(profile == str(home)))
+
+    @unittest.skipUnless(os.name == "nt", "Windows process creation flags")
+    def test_install_starts_reader_without_opening_a_terminal(self):
+        from installer import adapter_platform
+
+        with patch.object(subprocess, "Popen") as spawn:
+            spawn.return_value.pid = 123
+            spawn.return_value.wait.side_effect = subprocess.TimeoutExpired("reader", 0.4)
+            adapter_platform.start_watcher(Path.home(), "0", "abc", python_executable=sys.executable)
+        flags = spawn.call_args.kwargs["creationflags"]
+        self.assertFalse(flags & subprocess.CREATE_NEW_CONSOLE)
+        self.assertTrue(flags & subprocess.CREATE_NO_WINDOW)
 
     def test_windows_visible_startup_command(self):
         path, data = self.render("win32")

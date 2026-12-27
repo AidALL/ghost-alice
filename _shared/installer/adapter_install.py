@@ -54,7 +54,7 @@ def _package_version() -> str:
             return text
     except OSError:
         pass
-    return "0.9.0"
+    return adapter_plan.DEFAULT_PLUGIN_VERSION
 
 
 def _render_antigravity_plugin(

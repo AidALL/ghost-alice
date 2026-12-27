@@ -63,7 +63,7 @@ Git이 `already exists`라고 표시하면 홈 폴더에 `ghost-alice` 폴더가
 - Windows에서는 `install.cmd`를 두 번 클릭하거나 PowerShell에서 `.\install.cmd`를 실행하세요.
 - macOS, Linux, WSL, Git Bash에서는 `bash install.sh`를 실행하세요.
 
-설치기는 Antigravity 플러그인을 설치하고 조건에 맞는 Aside 프로필마다 기록기를 설정합니다. Windows에서는 로그인할 때 Aside 기록기가 콘솔 창을 엽니다. 파일 위치와 기록 범위는 [Aside와 Antigravity 연동 안내](../reference/project-adapters.md)를 참고하세요.
+설치기는 Antigravity 플러그인을 설치하고 조건에 맞는 Aside 프로필마다 기록기를 설정합니다. Windows에서 설치기는 설치와 업데이트 중에 별도 터미널 창을 열지 않고 Aside 기록기를 시작합니다. Windows에 로그인할 때는 시작 프로그램에 등록된 기록기가 콘솔 창을 엽니다. 파일 위치와 기록 범위는 [Aside와 Antigravity 연동 안내](../reference/project-adapters.md)를 참고하세요.
 
 Windows에서는 `install.cmd`가 기본 래퍼를 통해 인스톨러를 실행합니다. Python 3.11 이상을 요구하고 콘솔을 UTF-8로 설정하며 `-NoP -EP Bypass`(`-NoProfile -ExecutionPolicy Bypass`의 축약형)를 사용합니다. PowerShell 실행 정책으로 인한 차단을 처리하되 사용자나 컴퓨터의 실행 정책은 변경하지 않습니다.
 
@@ -185,8 +185,8 @@ Claude Code와 Codex는 설치 검사에 문제가 없으면 `overall: ok`를 �
 | `installed` | 관리 대상 파일이 있나요? |
 | `configured` | 연동 설정이 등록됐나요? |
 | `runtime_started` | 필요한 프로세스가 시작된 것을 확인할 수 있나요? |
-| `host_adopted` | Core 0.9.0에서는 `unknown`으로 표시됩니다. 이 검사로는 앱이 연동을 불러왔는지 알 수 없습니다. |
-| `recording_verified` | Core 0.9.0에서는 `unknown`으로 표시됩니다. 이 검사는 대화 내용을 조회하지 않습니다. |
+| `host_adopted` | Core 0.9.1에서는 `unknown`으로 표시됩니다. 이 검사로는 앱이 연동을 불러왔는지 알 수 없습니다. |
+| `recording_verified` | Core 0.9.1에서는 `unknown`으로 표시됩니다. 이 검사는 대화 내용을 조회하지 않습니다. |
 
 특정 요청이나 답변이 저장됐는지 확인하려면 [저장한 답변과 요청 조회 방법](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#reply-traces)에 따라 세션과 턴을 대조하세요. 입력과 답변의 연결이 비어 있으면 둘의 관계를 확인할 근거가 부족했다는 뜻입니다. 예상한 기록이 보이지 않으면 [입력 기록과 진단](./troubleshooting.md#입력-기록과-진단)을 참고하세요.
 

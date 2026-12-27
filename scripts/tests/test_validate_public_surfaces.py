@@ -192,6 +192,13 @@ class PublicSurfaceParityValidatorTest(unittest.TestCase):
         self.assertIn('href="#main"', text)
         self.assertIn("main", ids)
 
+    def test_main_version_matches_core_on_both_homepages_and_roadmaps(self) -> None:
+        version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        for page in ("index.html", "index_ko.html", "roadmap.html", "roadmap_ko.html"):
+            with self.subTest(page=page):
+                text = (REPO_ROOT / page).read_text(encoding="utf-8")
+                self.assertEqual(re.findall(r"main <b>([^<]+)</b>", text), [version])
+
     def test_homepage_languages_share_navigation_and_accessible_structure(self) -> None:
         english = (REPO_ROOT / "index.html").read_text()
         korean = (REPO_ROOT / "index_ko.html").read_text()
