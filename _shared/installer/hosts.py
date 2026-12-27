@@ -814,7 +814,7 @@ def _is_managed_aside_watcher(argv: Sequence[str], pid: int, managed_watchers: C
             continue
         if not aside_participant._matches_watcher_tokens(
                 argv, profile=item.profile, lifetime_file=item.lifetime_file, script=item.script,
-                token=item.token, windows=windows_row is not None):
+                token=item.token, windows=windows_row is not None, previous=item.previous):
             continue
         try:
             if windows_row is not None:
@@ -1398,15 +1398,19 @@ def request_writer_termination(pids, *, desktop_apps: dict[int, DesktopApp] | No
                     action += ('if (-not $process.HasExited) {$process.Kill()}; '
                                'if (-not $process.WaitForExit(3000)) {throw "Process did not exit"}')
                 else:
-                    action += ('if (-not $process.CloseMainWindow()) {'
-                               'throw "No main window accepted a close request"}')
+                    action += ('if ($process.HasExited) {exit 0}; '
+                               'if ($process.MainWindowHandle -eq [IntPtr]::Zero) {exit 20}; '
+                               'if (-not $process.CloseMainWindow()) {exit 21}')
                 command = (f'try {{$process = Get-Process -Id {pid} -ErrorAction Stop}} '
                            'catch {if ($_.FullyQualifiedErrorId -like "NoProcessFoundForGivenId*") {exit 0}; '
-                           'Write-Error $_; exit 1}; '
+                           '[Console]::Error.WriteLine($_.Exception.Message); exit 1}; '
                            f'try {{{action}}} '
-                           'catch {Write-Error $_; exit 1}')
+                           'catch {[Console]::Error.WriteLine($_.Exception.Message); exit 1}')
                 result = _windows_process_command(command, executable=app.identity if app else None)
-                if not result.ok:
+                if result.returncode in (20, 21) and app and not force_desktops:
+                    failures[pid] = report.message('shutdown_no_window' if result.returncode == 20
+                                                   else 'shutdown_window_declined')
+                elif not result.ok:
                     failures[pid] = ((result.stderr or '').strip() or (result.stdout or '').strip()
                                      or f'Exit request failed with code {result.returncode}')
             elif platform == 'darwin' and app:

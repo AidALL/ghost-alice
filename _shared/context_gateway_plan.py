@@ -11,13 +11,12 @@ import hashlib
 import json
 from pathlib import Path
 import plistlib
-import shlex
 import codex_config_toml as tomllib
 
 from context_gateway_model import (GatewayBlocked, LABEL, Mutation, Plan, Preparation, TABLE_BEGIN, TABLE_END,
     TOP_BEGIN, TOP_END, digest, encoded)
 from hook_definitions import PROVIDER
-from macos_launcher import GATEWAY_NAME, python_launcher
+from macos_launcher import GATEWAY_NAME, parse_launcher_interpreter, python_launcher
 from service_exec_spec import build_gateway_argv, is_current_gateway_spec, parse_gateway_argv
 
 
@@ -177,29 +176,6 @@ def _require_interpreter(target, launcher):
     if candidate == launcher.path or candidate == launcher.resolved:
         raise GatewayBlocked('Gateway launcher must not exec itself: ' + str(launcher.path))
     return text
-
-
-def parse_launcher_interpreter(raw: bytes | None) -> str | None:
-    """Extract the absolute Python interpreter path from a managed macOS launcher script."""
-    if not isinstance(raw, (bytes, bytearray)):
-        return None
-    try:
-        text = bytes(raw).decode('utf-8')
-    except UnicodeDecodeError:
-        return None
-    lines = text.splitlines()
-    if len(lines) != 2 or lines[0] != '#!/bin/sh' or not lines[1].startswith('exec ') or not lines[1].endswith(' "$@"'):
-        return None
-    try:
-        tokens = shlex.split(lines[1], posix=True)
-    except ValueError:
-        return None
-    if len(tokens) != 3 or tokens[0] != 'exec' or tokens[2] != '$@':
-        return None
-    candidate = tokens[1]
-    if not candidate or not candidate.isprintable() or not Path(candidate).is_absolute():
-        return None
-    return candidate
 
 
 def registered_interpreter(inventory, service, *, linked_state=None) -> str:

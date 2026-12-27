@@ -680,9 +680,12 @@ def plan_global_sync(
                           else previous_python)
             if executable:
                 bindings[family] = executable
+        # An Antigravity-only change cannot upgrade a running schema-1 reader or
+        # nominate Antigravity's Python as the interpreter for that reader.
+        previous_aside = old.get("schema") == 1 and bool(untouched_aside) and "aside" not in bindings
         manifest_python = bindings.get("aside", bindings.get("antigravity"))
         manifest_data: dict[str, Any] | None = {
-            "schema": old.get("schema", 2) if (not mutable_hosts and not removed_hosts) else 2,
+            "schema": old.get("schema", 2) if previous_aside or not (mutable_hosts or removed_hosts) else 2,
             "profiles": sorted(final_hosts),
             "files": hashes,
             "rules": rules,
@@ -691,8 +694,9 @@ def plan_global_sync(
             "login_roots": login_roots,
             "created_dirs": sorted((owned & needed) | set(new_dirs)),
         }
-        if manifest_python is not None:
+        if manifest_python is not None and not previous_aside:
             manifest_data["python_executable"] = manifest_python
+        if bindings:
             manifest_data["python_executables"] = bindings
         if not mutable_hosts and not removed_hosts and not changes_list and inventory.manifest_raw is not None:
             after_manifest: bytes | None = inventory.manifest_raw

@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -22,6 +24,216 @@ from installer.runner import ToolResult
 from installer_testing import installer_env
 from test_aside_srp_and_participant import FakeAsideEffects
 from test_install_transaction_publish import PublishCase
+
+
+class PreviousWatcherTests(unittest.TestCase):
+    """Exercise an installed reader that predates per-host Python bindings and readiness files."""
+
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="old reader "))).resolve()
+        self.enterContext(mock.patch.dict(os.environ, installer_env(self.home), clear=True))
+        self.ghost = self.home / ".ghost-alice"
+        self.script = self.home / READER
+        self.lifetime = self.ghost / "adapters/aside-0.enabled"
+        self.manifest = self.ghost / "adapters/manifest.json"
+        self.token = "a" * 32
+        self.argv = [sys.executable, "-I", "-B", str(self.script), "--profile", "0", "--watch-profile",
+                     "--lifetime-file", str(self.lifetime), "--lifetime-id", self.token]
+        self.db = self.home / ".aside/u/0/state.db"
+        self.db.parent.mkdir(parents=True)
+        self.db.touch()
+        self.enterContext(mock.patch.object(adapter_install, "_runtime_files", return_value={
+            READER: b"reader", ".ghost-alice/adapters/common-governance.md": b"common",
+        }))
+        self.check_profile = self.enterContext(mock.patch.object(adapter_platform, "check_profile"))
+        self.enterContext(mock.patch.object(os, "getuid", return_value=101, create=True))
+
+    def install_previous(self, platform):
+        from macos_launcher import python_launcher
+        adapter_install.sync("install", home=self.home, platform=platform, python_executable=sys.executable)
+        current = json.loads(self.manifest.read_bytes())
+        entry = current["login_roots"]["0"]
+        self.login = Path(entry["root_path"]) / entry["rel_path"]
+        self.lifetime.write_text(self.token)
+        if platform == "darwin":
+            self.launcher = self.script.with_name("Ghost-ALICE Aside 0")
+            self.launcher.write_bytes(python_launcher(sys.executable))
+            self.launcher.chmod(0o700)
+            self.login.write_bytes(plistlib.dumps(dict(Label="org.ghost-alice.aside.0", RunAtLoad=True,
+                                                       ProgramArguments=[str(self.launcher), *self.argv[1:]])))
+        else:
+            command = (f'"{sys.executable}" -I -B "{self.script}" --profile 0 --watch-profile '
+                       f'--lifetime-file "{self.lifetime}" --lifetime-id {self.token}')
+            data = (f"@chcp 65001 >nul || exit /b 1\r\n@title Ghost-ALICE Aside 0\r\n@{command}\r\n"
+                    if platform == "win32" else f"[Desktop Entry]\nType=Application\nName=Ghost-ALICE Aside 0\nExec={command}\n")
+            self.login.write_bytes(data.encode())
+        old = {k: current[k] for k in ("files", "rules", "profiles", "hook", "created_dirs")}
+        old.update(schema=1, login={"0": self.token})
+        if platform == "darwin":
+            old["launchers"] = current["launchers"]
+        for path in (self.lifetime, self.login):
+            old["files"][path.relative_to(self.home).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.manifest.write_text(json.dumps(old))
+        self.part, = aside.participants(self.ghost, platform=platform)
+
+    def posix_inventory(self):
+        self.processes = {311: self.argv}
+        def inventory(*args, **kwargs):
+            rows = "".join(f"{pid} {' '.join(argv)}\n" for pid, argv in self.processes.items())
+            return subprocess.CompletedProcess([], 0, rows, "")
+        self.enterContext(mock.patch.object(aside.subprocess, "run", side_effect=inventory))
+        self.enterContext(mock.patch.object(hosts, "_process_argv", side_effect=lambda pid, _: self.processes[pid]))
+        self.enterContext(mock.patch.object(hosts.runner, "run_command", return_value=ToolResult(0, "311 1 python3\n")))
+
+    @unittest.skipUnless(os.name == "posix", "macOS launcher requires POSIX permissions")
+    @mock.patch.object(sys, "platform", "darwin")
+    def test_mac_preflight_hands_only_the_verified_reader_to_the_installer(self):
+        self.install_previous("darwin")
+        self.posix_inventory()
+        def inventory():
+            return hosts.observe_writers(["aside"], platform="darwin", exclude_managed_watchers=True,
+                                         managed_watchers=[self.part])["aside"]
+        self.assertEqual(inventory().state, "absent")
+        self.processes[312] = self.argv
+        self.assertEqual(inventory().manual_pids, (311,))
+        del self.processes[312]
+        for index, replacement in [(0, str(self.home / "wrong")), (5, "9"), (-1, "other")]:
+            with self.subTest(index=index):
+                self.processes[311] = self.argv.copy()
+                self.processes[311][index] = replacement
+                self.assertEqual(inventory().manual_pids, (311,))
+        self.processes[311] = self.argv
+        for path in [self.launcher, self.lifetime, self.login, self.script]:
+            with self.subTest(path=path):
+                saved = path.read_bytes()
+                path.write_bytes(saved + b"x")
+                self.assertNotEqual(inventory().state, "absent")
+                path.write_bytes(saved)
+        self.assertIsNotNone(aside.ledger_migration_participants(self.ghost, self.home / "a", self.home / "b",
+                                                               platform="darwin")[1])
+
+    @unittest.skipUnless(os.name == "posix", "freedesktop Exec requires POSIX paths")
+    def test_linux_previous_reader_is_bound_to_the_approved_login_file(self):
+        self.install_previous("linux")
+        self.posix_inventory()
+        self.assertTrue(hosts._is_managed_aside_watcher(self.argv, 311, [self.part]))
+        self.login.unlink()
+        self.assertFalse(hosts._is_managed_aside_watcher(self.argv, 311, [self.part]))
+
+    def test_windows_previous_reader_requires_the_same_session_and_interpreter(self):
+        self.install_previous("win32")
+        row = dict(ProcessId=311, SessionId=1, CurrentSessionId=1, ExecutablePath=sys.executable,
+                   CommandLine=subprocess.list2cmdline(self.argv))
+        with mock.patch.object(hosts, "_windows_process_rows", return_value=[row]):
+            def managed():
+                return hosts._is_managed_aside_watcher(self.argv, 311, [self.part], windows_row=row)
+            self.assertTrue(managed())
+            row["SessionId"] = 2
+            self.assertFalse(managed())
+            row.update(SessionId=1, ExecutablePath=str(self.home / "other.exe"))
+            self.assertFalse(managed())
+
+    @unittest.skipUnless(os.name == "posix", "macOS launcher requires POSIX permissions")
+    def test_migration_started_after_preflight_cannot_stop_previous_reader(self):
+        from installer.participant import PublishContext
+        self.install_previous("darwin")
+        self.posix_inventory()
+        self.assertTrue(hosts._is_managed_aside_watcher(self.argv, 311, [self.part]))
+        ledger_access.write_migration_barrier(self.ghost, generation="new",
+                                              source_root=self.home / "a", destination_root=self.home / "b")
+        self.assertFalse(hosts._is_managed_aside_watcher(self.argv, 311, [self.part]))
+        ctx = PublishContext(self.ghost, "codex", "test", (self.ghost / "runtime/current/_shared",),
+                             lambda key, value: None)
+        with self.assertRaises(aside.AsideBlocked):
+            self.part.before_publish(ctx)
+        self.assertEqual(self.lifetime.read_text(), self.token)
+
+    @unittest.skipUnless(os.name == "posix", "macOS launcher requires POSIX permissions")
+    def test_old_reader_resumes_only_after_commit_or_rollback(self):
+        from installer.participant import PublishContext
+        self.install_previous("darwin")
+        self.posix_inventory()
+        self.check_profile.side_effect = ValueError("profile temporarily unavailable")
+        state = {}
+        ctx = PublishContext(self.ghost, "codex", "test", (self.ghost / "runtime/current/_shared",),
+                             lambda key, value: state.update({key: value}))
+        unlink = Path.unlink
+        def retire(path, **kwargs):
+            unlink(path, **kwargs)
+            if path == self.lifetime:
+                self.processes.clear()
+        def launch(command, **kwargs):
+            self.assertEqual(self.lifetime.read_text(), self.token)
+            self.assertEqual(command[1:], self.argv[1:])
+            self.processes[404] = self.argv
+            return mock.Mock(pid=404, wait=mock.Mock(side_effect=subprocess.TimeoutExpired(command, 0.4)))
+        with mock.patch.object(Path, "unlink", retire), mock.patch.object(subprocess, "Popen", side_effect=launch):
+            self.part.before_publish(ctx)
+            self.assertFalse(self.processes)
+            self.part.after_publish(ctx)
+            self.assertFalse(self.processes)
+            recovered, = aside.recovery_participants(ctx, state, {}, platform="darwin")
+            recovered.after_publish(ctx)
+            recovered.enable_writes()
+            self.assertEqual(self.processes, {404: self.argv})
+            self.assertFalse(self.lifetime.with_suffix(".ready").exists())
+            self.part.before_publish(ctx)
+            self.part.before_restore(ctx)
+            self.part.after_restore(ctx)
+            self.assertEqual(self.processes, {404: self.argv})
+            self.assertEqual(self.lifetime.read_text(), self.token)
+
+    @unittest.skipUnless(os.name == "posix", "macOS launcher requires POSIX permissions")
+    def test_failed_adapter_upgrade_restores_old_reader_even_when_profile_is_locked(self):
+        self.install_previous("darwin")
+        self.posix_inventory()
+        saved = self.manifest.read_bytes()
+        self.check_profile.side_effect = ValueError("profile temporarily unavailable")
+        unlink = Path.unlink
+        def retire(path, **kwargs):
+            unlink(path, **kwargs)
+            if path == self.lifetime:
+                self.processes.clear()
+        def launch(command, **kwargs):
+            self.assertEqual(self.manifest.read_bytes(), saved)
+            self.assertEqual(self.lifetime.read_text(), self.token)
+            self.assertEqual(command, [str(self.launcher), *self.argv[1:]])
+            self.processes[412] = self.argv
+            return mock.Mock(pid=412, wait=mock.Mock(side_effect=subprocess.TimeoutExpired(command, 0.4)))
+        with mock.patch.object(Path, "unlink", retire), mock.patch.object(subprocess, "Popen", side_effect=launch):
+            with self.assertRaisesRegex(ValueError, "profile temporarily unavailable"):
+                adapter_install.sync("install", start=True, home=self.home, platform="darwin")
+        self.assertEqual(self.processes, {412: self.argv})
+        self.assertEqual(self.manifest.read_bytes(), saved)
+        self.assertFalse(self.lifetime.with_suffix(".ready").exists())
+
+    @unittest.skipUnless(os.name == "posix", "macOS launcher requires POSIX permissions")
+    def test_antigravity_only_update_preserves_previous_aside_registration(self):
+        self.install_previous("darwin")
+        (self.home / ".gemini/antigravity").mkdir(parents=True)
+        before = self.login.read_bytes()
+        with mock.patch.object(adapter_install, "_runtime_files", return_value={
+                ".ghost-alice/adapters/bin/intent.py": b"intent",
+                ".ghost-alice/adapters/common-governance.md": b"common"}):
+            adapter_install.sync("install", home=self.home, platform="darwin", target_hosts=("antigravity",))
+        self.assertEqual(self.login.read_bytes(), before)
+        self.posix_inventory()
+        part, = aside.participants(self.ghost, platform="darwin")
+        self.assertTrue(hosts._is_managed_aside_watcher(self.argv, 311, [part]))
+        self.assertIn("antigravity", json.loads(self.manifest.read_bytes())["python_executables"])
+
+    @unittest.skipUnless(os.name == "posix", "macOS launcher requires POSIX permissions")
+    def test_new_registration_cannot_downgrade_to_previous_arguments(self):
+        self.install_previous("darwin")
+        self.posix_inventory()
+        data = json.loads(self.manifest.read_bytes())
+        data.update(schema=2, python_executable=sys.executable)
+        self.manifest.write_text(json.dumps(data))
+        current, = aside.participants(self.ghost, platform="darwin")
+        for part in (current, self.part):
+            self.assertFalse(hosts._is_managed_aside_watcher(self.argv, 311, [part]))
+        with self.assertRaises(aside.AsideServiceError):
+            current.effects.observe_running("0", self.lifetime, self.token, self.script)
 
 
 class WatcherIntegrityTests(unittest.TestCase):
@@ -390,6 +602,21 @@ class PublishWritePermissionTests(PublishCase):
 
 
 class WindowsVisibleProcessTests(unittest.TestCase):
+    def test_windowless_or_declined_close_reports_a_short_reason_without_shell_source(self):
+        app = hosts.DesktopApp(r"C:\Tools\ChatGPT.exe", 900)
+        for language, missing, refused in [("en", "No main window", "declined"),
+                                           ("ko", "닫을 수 있는 창이 없습니다", "받아들이지 않았습니다")]:
+            with self.subTest(language=language), mock.patch.object(cli.report._state, "language", language), \
+                    mock.patch.object(hosts, "_windows_process_command", side_effect=[ToolResult(20), ToolResult(21)]) as run:
+                failures = hosts.request_writer_termination(
+                    [301, 302], platform="win32", desktop_apps={301: app, 302: app})
+                self.assertIn(missing, failures[301])
+                self.assertIn(refused, failures[302])
+        command = run.call_args.args[0]
+        self.assertLess(command.index("MainWindowHandle -eq"), command.index("CloseMainWindow()"))
+        self.assertNotIn("Write-Error", command)
+        self.assertNotIn(".Kill()", command)
+
     def test_visible_cli_requires_and_rechecks_creation_time(self):
         row = dict(ProcessId=301, ParentProcessId=1, Name="codex.exe", ExecutablePath=r"C:\Tools\codex.exe",
                    SessionId=1, CurrentSessionId=1, MainWindowHandle=15)

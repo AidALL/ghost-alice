@@ -277,6 +277,12 @@ _MESSAGES = {
     "shutdown_request_failed": (
         "The installer could not request normal termination of PID {pid}.",
         "인스톨러가 PID {pid}의 정상 종료를 요청하지 못했습니다."),
+    "shutdown_no_window": (
+        "No main window is available. The installer will check whether this process exits with the app.",
+        "이 프로세스에는 닫을 수 있는 창이 없습니다. 앱과 함께 종료되는지 다시 확인합니다."),
+    "shutdown_window_declined": (
+        "The window declined the close request. Save your work and close the app.",
+        "창이 종료 요청을 받아들이지 않았습니다. 작업을 저장하고 앱을 닫아 주세요."),
     "shutdown_force_failed": (
         "The installer could not force stop PID {pid}.",
         "인스톨러가 PID {pid}를 강제 종료하지 못했습니다."),

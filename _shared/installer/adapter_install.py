@@ -458,8 +458,7 @@ def _apply_with_watchers(
             for item in reversed(stopping):
                 try:
                     if not item.effects.observe_running(item.profile, item.lifetime_file, item.token, item.script):
-                        item.start_ready(phase_on_error="rollback", restored=False)
-                        item.enable_writes(restored=False)
+                        item.restart_restored()
                 except Exception as failure:
                     errors.append(str(failure))
         if errors:
