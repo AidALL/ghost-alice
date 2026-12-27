@@ -38,9 +38,9 @@ This document is the repository map.
 | [install.cmd](https://github.com/AidALL/ghost-alice/blob/main/install.cmd) | Windows CMD wrapper delegating to `install.ps1` |
 | [platforms/claude/](https://github.com/AidALL/ghost-alice/tree/main/platforms/claude) | Claude Code global contract source |
 | [platforms/codex/](https://github.com/AidALL/ghost-alice/tree/main/platforms/codex) | Codex loader and bootstrap source |
-| [platforms/antigravity/](https://github.com/AidALL/ghost-alice/tree/main/platforms/antigravity) | Antigravity global 1A plugin renderer and pure-Python 6-stage validator (`platforms/antigravity/plugin.py`), direct-Python project hook builder (`project.py`), lifecycle hook runtime (`intent.py`), observer (`observe.py`), and host mechanics (`AGENTS.md`) |
+| [platforms/antigravity/](https://github.com/AidALL/ghost-alice/tree/main/platforms/antigravity) | Antigravity global plugin renderer and pure-Python 6-stage validator (`platforms/antigravity/plugin.py`), direct-Python project hook builder (`project.py`), lifecycle hook runtime (`intent.py`), observer (`observe.py`), and host mechanics (`AGENTS.md`) |
 | [platforms/aside/](https://github.com/AidALL/ghost-alice/tree/main/platforms/aside) | Aside read-only SQLite profile reader and watcher (`sync.py`) and host mechanics (`AGENTS.md`) |
-| `_shared/installer/adapter_{model,inventory,plan,platform,transaction,install}.py` | 6-module SRP architecture for global user adapters (Antigravity 1A plugin and Aside profiles) and Option 2 `ghost-alice project` adapters |
+| `_shared/installer/adapter_{model,inventory,plan,platform,transaction,install}.py` | Modules for global user adapters (Antigravity plugin and Aside profiles) and `ghost-alice project` adapters |
 | `_shared/installer/aside_participant.py`, `_shared/installer/participants.py` | `AsideWatcherParticipant` staged lifecycle participant and composite Gateway + Aside participant selector and journal recovery factory |
 | `_shared/installer/aside_login.py` | OS-approved Aside sign-in renderer (`LaunchAgents`, `$XDG_CONFIG_HOME/autostart`, and Windows `SHGetKnownFolderPath(FOLDERID_Startup)` preserving a visible console window) |
 | [hooks/](https://github.com/AidALL/ghost-alice/tree/main/hooks) | Source of the `post-merge` script that the installer writes to `~/.ghost-alice/git-hooks/` |
@@ -95,11 +95,11 @@ These paths live outside the repository under the user's home directory.
 | `~/.ghost-alice/secrets.env` | Standard credential helper storage |
 | `~/.agents/skills/` | Codex user skill copy install target |
 | `~/.claude/skills/` | Claude Code skill install target |
-| `~/.gemini/config/plugins/ghost-alice/` | Antigravity global 1A plugin (`plugin.json`, root `hooks.json`, `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`); `~/.gemini/config/config.json` remains user-owned and read-only |
+| `~/.gemini/config/plugins/ghost-alice/` | Antigravity global plugin (`plugin.json`, root `hooks.json`, `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`); `~/.gemini/config/config.json` remains user-owned and read-only |
 | `~/.aside/u/<N>/` | Aside numeric profile managed `AGENTS.md` block and `skills/ghost-alice/`; `state.db`/`-wal`/`-shm` remain Aside-owned and read-only |
 | OS-approved Aside login root | `~/Library/LaunchAgents/org.ghost-alice.aside.<N>.plist` (macOS), `$XDG_CONFIG_HOME/autostart/ghost-alice-aside-<N>.desktop` (Linux), or `SHGetKnownFolderPath(FOLDERID_Startup)/Ghost-ALICE Aside <N>.cmd` (Windows) |
 
-The platform installation supplies common governance for every project across all four equal hosts. The Codex managed loader names `~/.codex/ghost-alice-governance.md`, Claude's managed global `CLAUDE.md` contains the common contract, Antigravity's global 1A plugin (`~/.gemini/config/plugins/ghost-alice/`) and Aside's profile `AGENTS.md` blocks point to `~/.ghost-alice/adapters/common-governance.md`. Project instruction files supply project-specific constraints. The [installation guide](../getting-started/installation.md#common-governance-and-project-instructions) describes the source, installation and model handoffs.
+The platform installation supplies common governance for every project across all four hosts. The Codex managed loader names `~/.codex/ghost-alice-governance.md`, Claude's managed global `CLAUDE.md` contains the common contract, Antigravity's global plugin (`~/.gemini/config/plugins/ghost-alice/`) and Aside's profile `AGENTS.md` blocks point to `~/.ghost-alice/adapters/common-governance.md`. Project instruction files supply project-specific constraints. The [installation guide](../getting-started/installation.md#common-governance-and-project-instructions) describes the source, installation and model handoffs.
 
 ## Runtime State Retention
 
@@ -119,7 +119,7 @@ The platform installation supplies common governance for every project across al
 | `~/.ghost-alice/context-gateway/service.log` | Past 5 MB it is copied to `service.log.1` and emptied, because launchd keeps it open for the service | The gateway, when it starts |
 | `~/.ghost-alice/context-gateway/backups/` | The newest 5 registrations and the backup the install record names | Each committed gateway registration |
 | `settings.json.bak*` and `hooks.json.bak*` in the host folders | The newest 3 | Each hook settings write |
-| `~/.ghost-alice/adapters/**`, `~/.gemini/config/plugins/ghost-alice/**`, `~/.aside/u/*/AGENTS.md`, `~/.aside/u/*/skills/ghost-alice/**`, OS-approved Aside login items | `overwrite`: managed adapter runtime, Antigravity 1A plugin (and legacy compatibility files), Aside profile blocks/skills, and sign-in items (`LaunchAgents`, `$XDG_CONFIG_HOME/autostart`, `Startup`) | User-adapter sync (`adapter_transaction`) |
+| `~/.ghost-alice/adapters/**`, `~/.gemini/config/plugins/ghost-alice/**`, `~/.aside/u/*/AGENTS.md`, `~/.aside/u/*/skills/ghost-alice/**`, OS-approved Aside login items | `overwrite`: managed adapter runtime, Antigravity plugin (and legacy compatibility files), Aside profile blocks/skills, and sign-in items (`LaunchAgents`, `$XDG_CONFIG_HOME/autostart`, `Startup`) | User-adapter sync (`adapter_transaction`) |
 | `~/.ghost-alice/ledger-migration-barrier.json` | `owner-completed`: blocks writes to old and new ledgers during the 9-step migration and clears only after post-commit readiness | Ledger migration owner (`installer.transaction.migrate_ledger`) |
 | `{claude_skills,codex_skills,runtime/current}/.ghost-alice-install-rollback/**` | `owner-completed`: same-volume rollback staging created when a publish destination crosses a filesystem volume boundary (`EXDEV`) | `install_transaction.ReplacementBatch` cleanup and recovery |
 | Sibling `*.lock` files beside session logs, `io-trace.jsonl`, `state-retention-failures.jsonl`, install-state events, and gateway usage | `overwrite`: lock coordination files kept separate from rotated log files | `state_retention.append` and `_record_failure` |

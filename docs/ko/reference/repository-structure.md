@@ -38,9 +38,9 @@
 | [install.cmd](https://github.com/AidALL/ghost-alice/blob/main/install.cmd) | `install.ps1`로 위임하는 Windows CMD 래퍼 |
 | [platforms/claude/](https://github.com/AidALL/ghost-alice/tree/main/platforms/claude) | Claude Code 전역 계약 원본 |
 | [platforms/codex/](https://github.com/AidALL/ghost-alice/tree/main/platforms/codex) | Codex 로더와 부트스트랩 원본 |
-| [platforms/antigravity/](https://github.com/AidALL/ghost-alice/tree/main/platforms/antigravity) | Antigravity 전역 1A 플러그인 생성기·순수 Python 6단계 검증기(`platforms/antigravity/plugin.py`), 직접 Python 프로젝트 훅 생성기(`project.py`), 수명주기 훅 런타임(`intent.py`), 관찰기(`observe.py`), 호스트 메커니즘(`AGENTS.md`) |
+| [platforms/antigravity/](https://github.com/AidALL/ghost-alice/tree/main/platforms/antigravity) | Antigravity 전역 플러그인 생성기·순수 Python 6단계 검증기(`platforms/antigravity/plugin.py`), 직접 Python 프로젝트 훅 생성기(`project.py`), 수명주기 훅 런타임(`intent.py`), 관찰기(`observe.py`), 호스트 메커니즘(`AGENTS.md`) |
 | [platforms/aside/](https://github.com/AidALL/ghost-alice/tree/main/platforms/aside) | Aside 읽기 전용 SQLite 프로필 판독기·기록기(`sync.py`)와 호스트 메커니즘(`AGENTS.md`) |
-| `_shared/installer/adapter_{model,inventory,plan,platform,transaction,install}.py` | 전역 사용자 어댑터(Antigravity 1A 플러그인·Aside 프로필)와 옵션 2 `ghost-alice project` 어댑터의 6모듈 SRP 구조 |
+| `_shared/installer/adapter_{model,inventory,plan,platform,transaction,install}.py` | 전역 사용자 어댑터(Antigravity 플러그인·Aside 프로필)와 `ghost-alice project` 어댑터의 역할 분담 |
 | `_shared/installer/aside_participant.py`, `_shared/installer/participants.py` | `AsideWatcherParticipant` 단계적 수명주기 참여자와 게이트웨이+Aside 복합 참여자 선택기·저널 복구 팩토리 |
 | `_shared/installer/aside_login.py` | OS 승인 Aside 로그인 항목 생성기(`LaunchAgents`, `$XDG_CONFIG_HOME/autostart`, 가시 콘솔 창을 유지하는 Windows `SHGetKnownFolderPath(FOLDERID_Startup)`) |
 | [hooks/](https://github.com/AidALL/ghost-alice/tree/main/hooks) | 인스톨러가 `~/.ghost-alice/git-hooks/`에 작성하는 `post-merge` 스크립트의 원본 |
@@ -95,11 +95,11 @@
 | `~/.ghost-alice/secrets.env` | 표준 자격 증명 도우미의 저장소 |
 | `~/.agents/skills/` | Codex용 사용자 스킬 복사 설치 위치 |
 | `~/.claude/skills/` | Claude Code용 스킬 설치 위치 |
-| `~/.gemini/config/plugins/ghost-alice/` | Antigravity 전역 1A 플러그인(`plugin.json`, 루트 `hooks.json`, `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`); `~/.gemini/config/config.json`은 사용자 소유이며 읽기 전용 |
+| `~/.gemini/config/plugins/ghost-alice/` | Antigravity 전역 플러그인(`plugin.json`, 루트 `hooks.json`, `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`); `~/.gemini/config/config.json`은 사용자 소유이며 읽기 전용 |
 | `~/.aside/u/<N>/` | Aside 숫자 프로필 관리 `AGENTS.md` 블록과 `skills/ghost-alice/`; `state.db`/`-wal`/`-shm`은 Aside 소유이며 읽기 전용 |
 | OS 승인 Aside 로그인 루트 | `~/Library/LaunchAgents/org.ghost-alice.aside.<N>.plist`(macOS), `$XDG_CONFIG_HOME/autostart/ghost-alice-aside-<N>.desktop`(Linux), 또는 `SHGetKnownFolderPath(FOLDERID_Startup)/Ghost-ALICE Aside <N>.cmd`(Windows) |
 
-플랫폼 설치본은 동등한 네 호스트 모두에서 모든 프로젝트에 공통 거버넌스를 제공합니다. Codex의 관리 로더는 `~/.codex/ghost-alice-governance.md`를 지정하고, Claude의 관리되는 전역 `CLAUDE.md`는 공통 계약을 담으며, Antigravity 전역 1A 플러그인(`~/.gemini/config/plugins/ghost-alice/`)과 Aside 프로필 `AGENTS.md` 블록은 `~/.ghost-alice/adapters/common-governance.md`를 가리킵니다. 프로젝트 지침 파일은 프로젝트 고유 제약을 제공합니다. [설치 안내](../getting-started/installation.md#공통-거버넌스와-프로젝트-지침)는 소스·설치본·응답 모델 사이의 전달을 설명합니다.
+플랫폼 설치본은 네 호스트 모두에서 모든 프로젝트에 공통 거버넌스를 제공합니다. Codex의 관리 로더는 `~/.codex/ghost-alice-governance.md`를 지정하고, Claude의 관리되는 전역 `CLAUDE.md`는 공통 계약을 담으며, Antigravity 전역 플러그인(`~/.gemini/config/plugins/ghost-alice/`)과 Aside 프로필 `AGENTS.md` 블록은 `~/.ghost-alice/adapters/common-governance.md`를 가리킵니다. 프로젝트 지침 파일은 프로젝트 고유 제약을 제공합니다. [설치 안내](../getting-started/installation.md#공통-거버넌스와-프로젝트-지침)는 소스·설치본·응답 모델 사이의 전달을 설명합니다.
 
 ## 런타임 상태 보존
 
@@ -119,7 +119,7 @@
 | `~/.ghost-alice/context-gateway/service.log` | 5MB를 넘으면 `service.log.1`로 복사한 뒤 비움. launchd가 서비스를 위해 이 파일을 열어 두기 때문 | 게이트웨이, 시작할 때 |
 | `~/.ghost-alice/context-gateway/backups/` | 최근 등록 5개와 설치 기록이 가리키는 백업 | 게이트웨이 등록이 성공할 때마다 |
 | 호스트 폴더의 `settings.json.bak*`, `hooks.json.bak*` | 최근 3개 | 훅 설정을 작성할 때마다 |
-| `~/.ghost-alice/adapters/**`, `~/.gemini/config/plugins/ghost-alice/**`, `~/.aside/u/*/AGENTS.md`, `~/.aside/u/*/skills/ghost-alice/**`, OS 승인 Aside 로그인 항목 | `overwrite`: 관리 어댑터 런타임, Antigravity 1A 플러그인(및 기존 호환 파일), Aside 프로필 블록·스킬, 로그인 항목(`LaunchAgents`, `$XDG_CONFIG_HOME/autostart`, `Startup`) | 사용자 어댑터 동기화(`adapter_transaction`) |
+| `~/.ghost-alice/adapters/**`, `~/.gemini/config/plugins/ghost-alice/**`, `~/.aside/u/*/AGENTS.md`, `~/.aside/u/*/skills/ghost-alice/**`, OS 승인 Aside 로그인 항목 | `overwrite`: 관리 어댑터 런타임, Antigravity 플러그인(및 기존 호환 파일), Aside 프로필 블록·스킬, 로그인 항목(`LaunchAgents`, `$XDG_CONFIG_HOME/autostart`, `Startup`) | 사용자 어댑터 동기화(`adapter_transaction`) |
 | `~/.ghost-alice/ledger-migration-barrier.json` | `owner-completed`: 9단계 이관 중 이전·새 원장 쓰기를 차단하고 확정 후 준비 완료 시 해제 | 원장 이관 소유자(`installer.transaction.migrate_ledger`) |
 | `{claude_skills,codex_skills,runtime/current}/.ghost-alice-install-rollback/**` | `owner-completed`: 게시 대상이 파일시스템 볼륨 경계를 넘을 때(`EXDEV`) 생성되는 동일 볼륨 롤백 스테이징 | `install_transaction.ReplacementBatch` 정리와 복구 |
 | 세션 로그, `io-trace.jsonl`, `state-retention-failures.jsonl`, install-state 이벤트, 게이트웨이 사용량 옆의 형제 `*.lock` 파일 | `overwrite`: 회전되는 로그 파일과 분리된 잠금 조정 파일 | `state_retention.append`와 `_record_failure` |

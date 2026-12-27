@@ -12,7 +12,7 @@ Save your work. On Windows, open **PowerShell 7** from Start. The Windows instal
 
 Install [Git](https://git-scm.com/downloads) first. Windows also requires [PowerShell 7.6 or later](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows).
 
-Copy the command for your system, paste it and press Enter. You can start in any folder.
+Use the [copy button for your system](https://aidall.github.io/ghost-alice/#get-started) or copy a command below. Paste it and press Enter. The same command works for both installation and updates.
 
 ### Windows · PowerShell
 
@@ -26,7 +26,7 @@ if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOM
 if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
 ```
 
-The standard installer gets `main` and sets up every detected host among all four equal first-class hosts (Claude Code, Codex, Antigravity global 1A plugin, and Aside) for your user account, and a single `update` command refreshes them together. This also covers projects you create later. Open each app once so it creates its settings folder.
+Open the apps you use once before installing. The installer gets Core from `main` and sets up Claude Code, Codex, Antigravity and Aside wherever it finds their settings. This also covers new projects.
 
 When the installer lists affected apps, type `y` and press Enter to request a normal exit if you agree. If any affected apps stay open, the installer asks separately before forcing them to quit. Unsaved work may be lost. Reopen the apps after installation.
 
@@ -40,7 +40,7 @@ When the installer lists affected apps, type `y` and press Enter to request a no
 - [Close Programs Before Installation](#close-programs-before-installation)
 - [Install Addons](#install-addons)
 - [Install One Platform](#install-one-platform)
-- [Install For A Single Project (Option 2)](#install-for-a-single-project-option-2)
+- [Install For A Single Project](#install-for-a-single-project)
 - [Check Status](#check-status)
 - [Update](#update)
 - [Move Existing Work Records](#move-existing-work-records)
@@ -63,7 +63,7 @@ If you previously selected specific apps or skills, see [Update](#update). If in
 - On Windows, double-click `install.cmd` or run `.\install.cmd` in PowerShell.
 - On macOS, Linux, WSL or Git Bash, run `bash install.sh`.
 
-The installer detects all four equal hosts automatically. For **Antigravity**, it installs the global 1A plugin under `~/.gemini/config/plugins/ghost-alice/` (with `plugin.json`, root `hooks.json`, `rules/ghost-alice.md`, and `skills/ghost-alice/SKILL.md`) alongside legacy `~/.gemini/config/` compatibility without modifying `~/.gemini/config/config.json`. For **Aside**, it writes each numeric profile's managed `AGENTS.md` block and skill, starts the local read-only reader, and registers a sign-in item in the OS-approved login root: `~/Library/LaunchAgents` with `Ghost-ALICE Aside N` on macOS, `$XDG_CONFIG_HOME/autostart` (or `~/.config/autostart`) on Linux, and the Startup Known Folder (`SHGetKnownFolderPath(FOLDERID_Startup)`) with a visible console window on Windows. See [Aside and Antigravity adapters](../reference/project-adapters.md) for profile recording and project-level options.
+The installer configures the Antigravity plugin and an Aside reader for each eligible profile. Windows shows a console when the Aside reader starts at sign-in. See [what runs automatically](../reference/project-adapters.md#what-runs-automatically) for file locations and recording scope.
 
 On Windows, `install.cmd` keeps the native wrapper path, Python 3.11+ installer contract, UTF-8 console setup, and `-NoP -EP Bypass` (short for `-NoProfile -ExecutionPolicy Bypass`). This handles PowerShell execution policy blocks and does not change the user or machine execution policy.
 
@@ -97,7 +97,7 @@ Wait for each question before typing. The installer discards earlier keystrokes.
 | Enter, `n`, `no` or end of input (EOF) | Cancel installation with exit code 1 before changing installed files. |
 | Other input | Ask again. |
 
-The installer classifies running processes in two stages across all four equal hosts before requesting exit: candidate identity (bundle ID or executable path, product metadata, package root, and parent tree) followed by pre-action verification (PID, start time, session ID, parent start order, parsed `argv`, and resource overlap). Unverified helpers remain `unknown` and are never terminated automatically. Close any running affected apps missing from the list yourself.
+The installer classifies running processes in two stages across all four hosts before requesting exit: candidate identity (bundle ID or executable path, product metadata, package root, and parent tree) followed by pre-action verification (PID, start time, session ID, parent start order, parsed `argv`, and resource overlap). Unverified helpers remain `unknown` and are never terminated automatically. Close any running affected apps missing from the list yourself.
 
 On macOS the installer tracks all four host bundle trees—including Codex helper bundles (`com.openai.codex`, `com.openai.codex.cli`, `com.openai.sky.app` with symlinked `Spot.app` executable resolution, `com.openai.sky.CUAService`), Claude Desktop (`com.anthropic.claudefordesktop`, kept separate from `com.anthropic.claude-code-url-handler`), Antigravity (`com.google.antigravity`), and Aside (`at.studio.AsideBrowser`)—and groups bundled helpers with their parent app. On Windows the installer keeps `Claude.exe` (`ProductName="Claude"`) separate from bundled `claude.exe` (`ProductName="Claude Code"`), recognizes `Antigravity.exe`, `Aside.exe`, `aside-daemon.exe`, `aside-memory-engine.exe`, `codex-computer-use.exe`, and `ChatGPT.exe` processes that restart Codex backends, and verifies handles before acting. Asking Windows to close a window may leave an app running in the system tray. If a process has no main window, Windows cannot deliver the window-close request.
 
@@ -125,13 +125,13 @@ For git URL addon sources, `--addon-tag` selects the branch or tag to clone into
 
 ## Install One Platform
 
-The following commands install Core for one selected host among the four equal hosts. Add `--addon-source PATH|URL` to include an addon for Claude Code or Codex.
+The following commands install Core for one selected host among the four hosts. Add `--addon-source PATH|URL` to include an addon for Claude Code or Codex.
 
 | Target | macOS / Linux / WSL | Windows Command Prompt / PowerShell |
 | --- | --- | --- |
 | Claude Code | `bash install.sh --platform claude` | `.\install.cmd --platform claude` |
 | Codex | `bash install.sh --platform codex` | `.\install.cmd --platform codex` |
-| Antigravity (global 1A plugin) | `bash install.sh --platform antigravity` | `.\install.cmd --platform antigravity` |
+| Antigravity (global plugin) | `bash install.sh --platform antigravity` | `.\install.cmd --platform antigravity` |
 | Aside (profile adapters) | `bash install.sh --platform aside` | `.\install.cmd --platform aside` |
 
 To choose interactively among all four hosts:
@@ -144,9 +144,11 @@ bash install.sh --prompt-platform
 .\install.cmd --prompt-platform
 ```
 
-## Install For A Single Project (Option 2)
+<a id="install-for-a-single-project-option-2"></a>
 
-Default global installation (Option 1) covers every project automatically. When you explicitly want project-scoped installation for Antigravity or Aside in a single folder, run the Option 2 `project` subcommand through the installed `ghost-alice` command:
+## Install For A Single Project
+
+The default installation already covers new and existing projects. To configure Antigravity or Aside for just one folder, use the installed `ghost-alice project` command.
 
 ```bash
 ~/.ghost-alice/bin/ghost-alice project install aside antigravity --project /path/to/project
@@ -162,7 +164,7 @@ Supported project subcommands are `install`, `status`, `doctor`, `update`, `repa
 
 ## Check Status
 
-By default `--doctor` checks installed Claude Code, Codex, Antigravity and Aside hosts. `--platform` limits diagnosis to the selected host. Both paths check the schema of managed Aside profiles when selected. A missing Antigravity validator or an invalid plugin or hooks object fails the structure check. These checks leave host settings unchanged and skip automatic Python setup. It reports five independent verification states—`installed`, `configured`, `runtime_started`, `host_adopted`, and `recording_verified`—along with runtime binding drift (`registered_missing`, `fallback_available`, `selected_provider`, and `selection_source`) and pure-Python 6-stage Antigravity 1A plugin checks (`files_present`, `structure_valid`, `config_registered`, `user_enabled`, `surface_loaded`, `hook_executed`) that inspect `~/.gemini/config/config.json` read-only. Doctor returns exit code 1 when `overall` is `error`, when an unfinished add-on removal left a `.removing` marker, or when the hook status check cannot complete. Use it before changing a suspicious install. The `hook-rejections` line lists the hook commands the Ghost-ALICE hook runner refused to run in the last 14 days, one line per session with the count and the last refusal's time, hook and reason, and it does not change `overall`.
+Run the check below before changing settings. It inspects all installed apps. To check one app, add `--platform` and the app name from [Install One Platform](#install-one-platform). The check leaves settings unchanged and skips automatic Python installation.
 
 ```bash
 bash install.sh --doctor
@@ -175,6 +177,20 @@ bash install.sh --status
 ```
 
 The healthy target is `overall: ok`.
+
+| Result | Question it answers |
+| --- | --- |
+| `installed` | Are the managed files present? |
+| `configured` | Is the integration registered? |
+| `runtime_started` | Did the required process start? |
+| `host_adopted` | Is there evidence that the app loaded the integration? |
+| `recording_verified` | Did the ledger receive a verified record? |
+
+Check each result separately. If the app has no recent activity, open it and try a new task before checking again. An installed file alone cannot establish that recording works.
+
+The report includes missing runtime paths and available alternatives (`registered_missing`, `fallback_available`, `selected_provider`, `selection_source`). For Aside it checks the managed profile schema. For Antigravity it checks the plugin and hooks, reads `config.json` without changing it and distinguishes file presence, structure, registration, user enablement, loading and hook execution. A missing validator or an invalid plugin or hooks object fails the structure check.
+
+The check returns exit code 1 if `overall` is `error`, an unfinished addon removal left a `.removing` marker or the hook check could not finish. The `hook-rejections` line lists the count and most recent refusal for each affected session in the past 14 days, including the time, hook and reason. The list does not change `overall`.
 
 Doctor reports the failures described in [input records and diagnostics](./troubleshooting.md#input-records-and-diagnostics). These lists do not change `overall` or the exit code. Doctor and status also report old record paths whose cleanup remains pending in existing move journals. These diagnostics do not move records, retry deletion or decide that the current files may be deleted.
 
@@ -268,7 +284,7 @@ The installer sets the repository's git hook path (`core.hooksPath`, which every
 | Full uninstall | `bash install.sh --uninstall` | `.\install.cmd --uninstall` |
 | Selective uninstall | `bash install.sh --platform codex --uninstall task-router` | `.\install.cmd --platform codex --uninstall task-router` |
 | Clean false pending entries | `bash install.sh --platform claude --cleanup-pending` | `.\install.cmd --platform claude --cleanup-pending` |
-| Project-scoped adapter (Option 2) | `~/.ghost-alice/bin/ghost-alice project install aside antigravity --project /path/to/project` | `"%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd" project install aside antigravity --project C:\path\to\project` |
+| Project-scoped adapter | `~/.ghost-alice/bin/ghost-alice project install aside antigravity --project /path/to/project` | `"%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd" project install aside antigravity --project C:\path\to\project` |
 
 ## Runtime And Platform Reference
 
@@ -366,7 +382,7 @@ A full install deploys:
 - Claude Code permission allowlist
 - Claude `${CLAUDE_CONFIG_DIR:-~/.claude}/CLAUDE.md` global bootstrap
 - Codex `~/.codex/AGENTS.md` loader and managed `~/.codex/ghost-alice-governance.md` common contract
-- Antigravity global 1A plugin under `~/.gemini/config/plugins/ghost-alice/` (`plugin.json`, root `hooks.json`, `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`) alongside legacy `~/.gemini/config/` compatibility files (`~/.gemini/config/config.json` is never modified)
+- Antigravity global plugin under `~/.gemini/config/plugins/ghost-alice/` (`plugin.json`, root `hooks.json`, `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`) alongside legacy `~/.gemini/config/` compatibility files (`~/.gemini/config/config.json` is never modified)
 - Aside per-profile managed `AGENTS.md` blocks and `skills/ghost-alice/` under `~/.aside/u/<N>/`, shared adapter runtime and manifest v2 under `~/.ghost-alice/adapters/`, and OS-approved sign-in items (`LaunchAgents`, `$XDG_CONFIG_HOME/autostart`, or Windows `FOLDERID_Startup`)
 - the install record `~/.ghost-alice/installed-payload-v2.json` or `~/.ghost-alice/installed-payload-v3.json`: one file shared across hosts that names every install location, its source and the fingerprints of copied files, written in the same step as each placement
 - `~/.ghost-alice/rollbacks/<txid>/`: the files one placement replaced (plus same-volume `.ghost-alice-install-rollback` staging for cross-volume targets), the install record as it was before, and the placement's journal; the next locked installer command restores a placement that stopped halfway through composite Gateway and Aside recovery, and [runtime state retention](../reference/repository-structure.md#runtime-state-retention) sets how many finished folders stay
@@ -378,14 +394,14 @@ The installer owns only the marked Ghost-ALICE block in each global rule file. I
 
 ### Common Governance and Project Instructions
 
-Ghost-ALICE common governance applies across projects and task domains for all four equal hosts. On a normal Codex route, the response model reads the common contract at the path rendered into the managed `~/.codex/AGENTS.md` loader; the installer writes that contract to the sibling `ghost-alice-governance.md`. Claude Code receives the common contract directly in the managed portion of `${CLAUDE_CONFIG_DIR:-~/.claude}/CLAUDE.md`. Antigravity receives a global 1A plugin under `~/.gemini/config/plugins/ghost-alice/` (`rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`, and root `hooks.json`) pointing to `~/.ghost-alice/adapters/common-governance.md`, and Aside receives per-profile managed `AGENTS.md` blocks and `skills/ghost-alice/` pointing to the same shared contract. Project instruction files add project-specific constraints; they do not supply a second copy of the common procedures. The common contract's [Operating Model](https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#operating-model) defines the precedence of instructions that the human user enters in the conversation and the constraints stated in instruction files.
+Ghost-ALICE common governance applies across projects and task domains for all four hosts. On a normal Codex route, the response model reads the common contract at the path rendered into the managed `~/.codex/AGENTS.md` loader; the installer writes that contract to the sibling `ghost-alice-governance.md`. Claude Code receives the common contract directly in the managed portion of `${CLAUDE_CONFIG_DIR:-~/.claude}/CLAUDE.md`. Antigravity receives a global plugin under `~/.gemini/config/plugins/ghost-alice/` (`rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`, and root `hooks.json`) pointing to `~/.ghost-alice/adapters/common-governance.md`, and Aside receives per-profile managed `AGENTS.md` blocks and `skills/ghost-alice/` pointing to the same shared contract. Project instruction files add project-specific constraints; they do not supply a second copy of the common procedures. The common contract's [Operating Model](https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#operating-model) defines the precedence of instructions that the human user enters in the conversation and the constraints stated in instruction files.
 
 ```mermaid
 flowchart LR
     S["Common contract source (platforms/common-governance.md)"] --> I["Installer publishes host-owned pointers and blocks"]
     I --> C["Codex loader + ghost-alice-governance.md"]
     I --> H["Claude global CLAUDE.md block"]
-    I --> A["Antigravity 1A plugin (rules, skill, root hooks.json)"]
+    I --> A["Antigravity plugin (rules, skill, root hooks.json)"]
     I --> AS["Aside profile AGENTS.md + skill + watcher"]
     C --> M["Model applies common procedures"]
     H --> M

@@ -143,7 +143,7 @@ git diff --staged > ghost-alice-local-staged.diff
 
 첫 설치를 마치기 전에 Git이 멈췄다면, 복구한 체크아웃에서 [빠른 설치](./installation.md#빠른-설치)의 `bash install.sh` 또는 `.\install.cmd`를 실행해 주세요.
 
-기존 설치를 갱신하려면 아래 명령으로 감지된 모든 호스트(Claude Code, Codex, Antigravity, Aside)를 함께 갱신하고 결과를 확인해 주세요. 옵션 2 프로젝트 전용 설치본은 `ghost-alice project doctor HOST --project PATH`로 점검합니다. Windows 예시는 명령 프롬프트용입니다. PowerShell에서는 [업데이트 안내](./installation.md#업데이트)의 명령을 사용해 주세요.
+기존 설치를 갱신하려면 아래 명령으로 감지된 모든 호스트(Claude Code, Codex, Antigravity, Aside)를 함께 갱신하고 결과를 확인해 주세요. 프로젝트 전용 설치본은 `ghost-alice project doctor HOST --project PATH`로 점검합니다. Windows 예시는 명령 프롬프트용입니다. PowerShell에서는 [업데이트 안내](./installation.md#업데이트)의 명령을 사용해 주세요.
 
 ```bash
 ~/.ghost-alice/bin/ghost-alice update
@@ -199,7 +199,7 @@ Homebrew `Cellar` 업그레이드나 Windows `WindowsApps` 패키지 버전 갱�
 
 ## Antigravity 플러그인 검증과 대화 기록 한계
 
-Antigravity의 전역 1A 플러그인(`~/.gemini/config/plugins/ghost-alice/`)에 대해 `--doctor`는 순수 Python 6단계 검증기를 실행하여 `files_present`, `structure_valid`, `config_registered`, `user_enabled`, `surface_loaded`, `hook_executed`를 각각 보고하고, `agy` CLI가 설치돼 있으면 선택적 보조 검증 결과도 함께 보고합니다. Ghost-ALICE는 `~/.gemini/config/config.json`을 읽기 전용으로만 조회하며 사용자 플러그인 활성화 설정을 수정하지 않습니다. `config_registered`가 `unregistered`이거나 `user_enabled`가 `disabled`이면 인스톨러가 `config.json`을 고치기를 기다리지 말고 Antigravity 안에서 플러그인을 직접 활성화해 주세요.
+Antigravity의 전역 플러그인(`~/.gemini/config/plugins/ghost-alice/`)에 대해 `--doctor`는 순수 Python 6단계 검증기를 실행하여 `files_present`, `structure_valid`, `config_registered`, `user_enabled`, `surface_loaded`, `hook_executed`를 각각 보고하고, `agy` CLI가 설치돼 있으면 선택적 보조 검증 결과도 함께 보고합니다. Ghost-ALICE는 `~/.gemini/config/config.json`을 읽기 전용으로만 조회하며 사용자 플러그인 활성화 설정을 수정하지 않습니다. `config_registered`가 `unregistered`이거나 `user_enabled`가 `disabled`이면 인스톨러가 `config.json`을 고치기를 기다리지 말고 Antigravity 안에서 플러그인을 직접 활성화해 주세요.
 
 턴이 진행되는 동안 `platforms/antigravity/intent.py`는 훅이 지정한 `transcriptPath` 파일만 읽으며 형제 대화 기록 파일로 대체하지 않습니다. `PreInvocation` 시점에 대화 기록 플러시가 늦어지면 필요한 경우에만 `GHOST_ALICE_TRANSCRIPT_WAIT_MS`(최대 400ms 제한)를 설정할 수 있습니다. `Stop`에서 `USER_CANCELED` 또는 `ERROR`로 끝난 턴은 이후 호출이 오복구하지 못하도록 종결 표지(`CANCELED`/`FAILED`)를 기록하며, 지정 전사가 잘렸거나 최종 유휴 완료 없이 계속 실행 중인 턴(`continuationActive: true`)은 부분 응답을 오확정하거나 일괄 취소하지 않고 `UNRESOLVED` 상태로 남깁니다.
 

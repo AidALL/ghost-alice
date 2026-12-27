@@ -4,40 +4,34 @@
 
 [Documentation](docs/README.md)
 
-Ghost-ALICE Core is the collection of how the generative backend works under this philosophy: the common contract, the skills, and the Core code (hooks, ledger and context gateway). An adapter translates Core for one host, such as Claude Code or Codex: the instruction template, hook event names, transcript format and configuration. The host runs the generative backend and its tools, and the response model follows Core's instructions, performs the work that the human user's instructions authorize and judges its results. The [design philosophy](https://github.com/AidALL/ghost-alice/wiki/Design-Principles) makes the human user's purpose the standard for judgment; agreement between procedures or records alone does not prove success.
+Ghost-ALICE Core supplies common instructions, skills and code for recording and reviewing work. Each adapter translates one app’s events and settings into records Core can check. The app runs tools and enforces permissions. The response model checks the result against the user’s objective and constraints. The [design principles](https://github.com/AidALL/ghost-alice/wiki/Design-Principles) explain what those checks can establish.
 
 ## Structure and boundaries
 
-The response model submits its answer once. Claude Code or Codex displays it and manages the conversation history. When the host includes the answer in a Stop event, Core checks any report block and asks the session ledger to store the supplied text. The host handles any notice separately and ends the turn.
+The app displays the answer and keeps the conversation history. Ghost-ALICE receives different evidence from each app. The diagram follows that evidence into the local ledger.
 
 ```mermaid
 flowchart TB
-  subgraph GA["Ghost-ALICE"]
-    C["Core: how the generative backend works under this philosophy<br/>common contract, skills, Core code"]
-    AC["Claude Code adapter<br/>instruction template, hook events, transcript format, settings"]
-    AX["Codex adapter<br/>instruction template, hook events, transcript format, config"]
-  end
-  subgraph OUT["Outside Ghost-ALICE, behavior not guaranteed"]
-    HC["Host: Claude Code"]
-    HX["Host: Codex"]
-    BC["Generative backend: Claude"]
-    BX["Generative backend: GPT"]
-  end
-  U["Human user: objective and authority"]
-  AD["Add-on"]
-  C -->|translated for Claude Code| AC
-  C -->|translated for Codex| AX
-  AC -->|installed into| HC
-  AX -->|installed into| HX
-  HC -->|model requests| BC
-  HX -->|Model requests via the gateway when registered or directly otherwise| BX
-  U -->|input| HC
-  U -->|input| HX
-  HC -.->|Registered add-on events| AD
-  HX -.->|Registered add-on events| AD
+  C["Claude Code"] --> CH["Input and Stop hooks<br/>Native message chain"]
+  X["Codex"] --> XH["Input and Stop hooks<br/>Turn and delegation evidence"]
+  G["Antigravity"] --> GH["Plugin or project hooks<br/>Designated transcript"]
+  A["Aside"] --> AH["Profile or project reader<br/>Read-only Tasks database"]
+  CH --> R["Core checks session identity and turn evidence"]
+  XH --> R
+  GH --> R
+  AH --> R
+  R --> L["Local SQLite ledger"]
+  R -->|Missing or conflicting evidence| U["Leave the association unconfirmed"]
 ```
 
-Core and the adapters are Ghost-ALICE; the hosts and the generative backends are not. Ghost-ALICE therefore cannot guarantee how either one behaves; it instructs and records within the limits they expose. The user and the add-ons also stand outside. Core code's context gateway runs only on macOS. After the user registers it with the [registration command](docs/getting-started/installation.md#python-contract), it relays Codex's model requests; without that registration, Codex sends them directly to the generative backend. Host formats that still sit in Core code, such as Codex configuration, Claude tool names and the Codex patch format, belong to the adapters. The wiki's [design principles: structure boundaries](https://github.com/AidALL/ghost-alice/wiki/Design-Principles#structure-boundaries) explains why each boundary sits where it does.
+| App | What the adapter can verify |
+| --- | --- |
+| Claude Code | A direct reply can be linked through the native message chain. The Stop hook uses the delivered text. |
+| Codex | The adapter compares the host turn, tool event and delivered reply. A verified delegation records its source separately from human input. |
+| Antigravity | The adapter compares the prompt with the user step in the designated transcript. It requires a complete final step and explicit termination signals to confirm the reply. |
+| Aside | The reader checks the selected profile or project, task eligibility and the message sequence before recording a completed text pair. |
+
+[Installer architecture](docs/reference/installer-architecture.md) describes how the installer selects runtimes and preserves unrelated registrations. [Project adapters](docs/reference/project-adapters.md) covers the Antigravity and Aside recording rules. The optional [context gateway](docs/getting-started/installation.md#python-contract) relays Codex model requests on macOS when registered. Other hosts do not depend on it.
 
 ## Responsibilities and flow
 
@@ -60,7 +54,7 @@ flowchart TD
   H -->|Request and instructions| I["Model identifies the request's objective, constraints and acceptance criteria"]
   H -->|Model recognizes a correction| C["Model stops conflicting actions and reports prior<br/>conflicting changes to the user"]
   C -->|Reconsider only affected decisions| I
-  H -->|Prompt sent to the input hook| E["Core records receipt and stores the text by input ID"]
+  H -->|Input verified by the adapter| E["Core records receipt and stores the text by input ID"]
   I -->|Interpretation in context| Q{"Do reasonable readings imply different next actions?<br/>Does a decision still require the user?"}
   Q -->|Either| K["Model explains the consequences of the options<br/>or assumption and asks the user"]
   K -->|User's reply| H
@@ -111,9 +105,9 @@ The model chooses the next judgment target: micro for an individual result, meso
 
 ## Hook calls
 
-On both hosts the input hook records each nonempty prompt and its receipt in the ledger. On Claude Code, Core separately locates the transcript row for that input. This lookup never retrieves an answer for Stop. See [input records and diagnostics](docs/getting-started/troubleshooting.md#input-records-and-diagnostics) for errors.
+On Claude Code and Codex the input hook records each nonempty prompt and its receipt in the ledger. On Claude Code, Core separately locates the transcript row for that input. This lookup never retrieves an answer for Stop. See [input records and diagnostics](docs/getting-started/troubleshooting.md#input-records-and-diagnostics) for errors.
 
-The host runs the registered command of each Core hook and add-on hook through the hook runner, `_shared/hook_profile_gate.py`, which writes each call to the hook log `~/.ghost-alice/session-logs/<host>/<session>/strict-hook-output.jsonl`. When that write fails, the runner records the failure in the retention failure record `~/.ghost-alice/state-retention-failures.jsonl` when it can, and passes the hook's output to the host as usual. Each registered command carries an installation binding, the value that names the installation's locations, including its ledger root. The figure follows one call of an enabled Core hook whose binding is valid. For an add-on hook, the runner takes the same steps and runs the add-on's own script, which is outside Ghost-ALICE, in place of the Core hook script.
+Claude Code and Codex run the registered command of each Core hook and add-on hook through the hook runner, `_shared/hook_profile_gate.py`, which writes each call to the hook log `~/.ghost-alice/session-logs/<host>/<session>/strict-hook-output.jsonl`. When that write fails, the runner records the failure in the retention failure record `~/.ghost-alice/state-retention-failures.jsonl` when it can, and passes the hook's output to the host as usual. Each registered command carries an installation binding, the value that names the installation's locations, including its ledger root. The figure follows one call of an enabled Core hook whose binding is valid. For an add-on hook, the runner takes the same steps and runs the add-on's own script, which is outside Ghost-ALICE, in place of the Core hook script.
 
 ```mermaid
 sequenceDiagram
@@ -184,7 +178,7 @@ Core starts with the input the model named. When the input record and Stop event
 
 The handler assigns a distinct `observation_id` to each Stop invocation. The writer stores the supplied text in `core_reply_texts` for that host and session. A repeated native final event with the same verified evidence returns its existing key. Without that identity, equal answers can have different keys. The writer records a confirmed input in `core_reply_links` and includes the registration sequence when Core established the selection. A write failure leaves the assessment and turn ending unchanged.
 
-The Codex adapter checks the receiving transcript, host trigger, named tool result and final message against the Stop delivery. Core keeps delegated text in `core_delegations` and host observations in `core_reply_origins`. The [trace commands](session-intent-analyzer/references/ledger-schema.md#reply-traces) expose the sending turn, request and reply separately from explicit targets. A delegated request grants no human approval. The [Aside adapter](docs/reference/project-adapters.md) can observe open inputs and completed text pairs in a selected task or new project tasks. Claude checks the native parent chain on direct text replies. Antigravity checks the terminal model step. Core records an observed pair separately from the model’s registered answer target.
+The Codex adapter checks the receiving transcript, host trigger, named tool result and final message against the Stop delivery. Core keeps delegated text in `core_delegations` and host observations in `core_reply_origins`. The [trace commands](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#reply-traces) expose the sending turn, request and reply separately from explicit targets. A delegated request grants no human approval. The [Aside adapter](docs/reference/project-adapters.md) can observe open inputs and completed text pairs in a selected task or new project tasks. Claude checks the native parent chain on direct text replies. Antigravity checks the terminal model step. Core records an observed pair separately from the model’s registered answer target.
 
 The result identifies the input (`input_event_id`), work registration (`registration_sequence`), text digest (`body_digest`) and stored reply (`reply_key`) when available. Stop keeps `response_reference` and `claims` set to `null` for compatibility with existing readers. The [reviewer](#evidence-and-native-delivery) uses `reply_key` to check judgments on a particular reply.
 

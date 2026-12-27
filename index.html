@@ -4,13 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Ghost-ALICE OS — AI task review and activity records</title>
-  <meta name="description" content="Ghost-ALICE helps AI check its work against your request and correct omissions before replying. It records file paths and commands locally.">
+  <meta name="description" content="Ghost-ALICE helps AI check results against your request. Review the files, commands and answers your app reports in a local record.">
   <link rel="alternate" hreflang="en" href="https://aidall.github.io/ghost-alice/">
   <link rel="alternate" hreflang="ko" href="https://aidall.github.io/ghost-alice/index_ko.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ghost-ALICE OS">
   <meta property="og:title" content="Ghost-ALICE OS">
-  <meta property="og:description" content="Ghost-ALICE helps AI check its work against your request and correct omissions before replying. It records file paths and commands locally.">
+  <meta property="og:description" content="Ghost-ALICE helps AI check results against your request. Review the files, commands and answers your app reports in a local record.">
   <meta property="og:url" content="https://aidall.github.io/ghost-alice/">
   <meta property="og:image" content="https://aidall.github.io/ghost-alice/imgs/Ghost-ALICE_logo.png">
   <meta property="og:image:alt" content="Ghost-ALICE OS logo">
@@ -28,9 +28,9 @@
   <header class="topbar"><div class="wrap">
     <a class="brand" href="./index.html"><img src="icon.png" alt="" width="33" height="33">Ghost-ALICE OS</a>
     <nav aria-label="Main navigation">
+      <a href="#features">How it works</a>
+      <a href="#hosts">Apps</a>
       <a href="#get-started">Install</a>
-      <a href="#features">Features</a>
-      <a href="#how-it-works">How it works</a>
       <a href="#routes">Docs</a>
       <a href="./roadmap.html">Roadmap</a>
       <a href="https://github.com/AidALL/ghost-alice">GitHub <span aria-hidden="true">↗</span></a>
@@ -47,21 +47,43 @@
   <main id="main" tabindex="-1">
     <section class="hero" id="why" aria-labelledby="hero-heading">
       <div class="wrap hero-grid">
-        <div class="hero-logo-lockup"><img src="imgs/Ghost-ALICE_logo.png" alt="Ghost-ALICE OS" width="1254" height="1254" fetchpriority="high"></div>
         <div class="intro">
-          <h1 id="hero-heading">AI checks its work<br><em>before it replies</em></h1>
-          <p class="lead">The AI checks the result against your goal, corrects omissions and tells you what it couldn’t verify. Ghost-ALICE logs file paths and commands on your computer. It also saves the text of prompts and replies it receives from the app. The saved prompts and replies remain after you <a href="./docs/getting-started/uninstall.html">uninstall Ghost-ALICE</a>.</p>
-          <a class="jump" href="#get-started">Install or update <span aria-hidden="true">↓</span></a>
-          <a class="jump" href="./roadmap.html">Roadmap <span aria-hidden="true">→</span></a>
-          <div class="support">
-            <div id="support-label">Published release <a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.8.2">Core 0.8.2</a></div>
-            <table aria-labelledby="support-label">
-              <tr><th scope="rowgroup" rowspan="2">User-wide install</th><td>Claude Code</td><td>Codex</td></tr>
-              <tr><td>Antigravity</td><td>Aside</td></tr>
-            </table>
-          </div>
-          <p class="project-support"><a href="./docs/reference/project-adapters.html">How Aside and Antigravity work across projects <span aria-hidden="true">→</span></a></p>
+          <div class="versions"><a href="https://github.com/AidALL/ghost-alice/tree/main"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v12 M6 15a3 3 0 1 0 0 6 3 3 0 1 0 0-6Z M18 3a3 3 0 1 0 0 6 3 3 0 1 0 0-6ZM18 9c0 7-9 3-10 7"/></svg>main <b>0.9.0</b></a><a href="https://github.com/AidALL/ghost-alice/releases/tag/v0.8.2">Release 0.8.2 <span aria-hidden="true">↗</span></a></div>
+          <h1 id="hero-heading">See what your AI<br><em>actually checked.</em></h1>
+          <p class="lead">Ghost-ALICE helps your AI check its work against your request. See which files it used, which commands it ran and what it couldn’t verify.</p>
+          <section id="get-started" class="quick" aria-labelledby="quick-heading">
+            <h2 id="quick-heading">Install or update</h2>
+            <p>Save your work and copy the command for your system. Paste it into PowerShell on Windows or Terminal on macOS or Linux, then press Enter.</p>
+            <div class="commands">
+              <div class="platform">
+                <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
+                <details><summary>Show command</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
+              </div>
+              <div class="platform">
+                <h3><span>Linux · macOS <small>Terminal</small></span></h3>
+                <details><summary>Show command</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
+              </div>
+            </div>
+            <p>Requires <a href="https://git-scm.com/downloads">Git</a>. Installs from <code>main</code> for all detected apps. <a href="#install-info">What gets saved?</a></p>
+          </section>
         </div>
+        <div class="hero-logo-lockup"><img src="imgs/Ghost-ALICE_logo.png" alt="Ghost-ALICE OS" width="1254" height="1254" fetchpriority="high"></div>
+      </div>
+      <div class="wrap app-strip">
+        <a class="kicker" href="#hosts">Supported apps</a>
+        <a href="#claude"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18v14H3z M7 10l2 2-2 2m5 0h4"/></svg>Claude Code</a>
+        <a href="#codex"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5m8-10 5 5-5 5M14 4l-4 16"/></svg>Codex</a>
+        <a href="#antigravity"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 18 10 4l3 5m2 2 6 7M6 18l6-5 6 5"/></svg>Antigravity</a>
+        <a href="#aside"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 9l1.5 1.5L12 7.5M8 15h8M14 9h2"/></svg>Aside</a>
+      </div>
+    </section>
+    <section class="wrap split block" id="features" aria-labelledby="features-heading">
+      <div>
+        <p class="kicker">How it works</p>
+        <h2 id="features-heading">From request to result</h2>
+        <p>For a task that uses tools, the AI states the goal and scope. If you correct the request, it stops conflicting actions. It checks the result against the original files or tests and flags what still needs a check.</p>
+        <a class="text-link" href="https://github.com/AidALL/ghost-alice/wiki/Design-Principles">Design principles ↗</a>
+      </div>
         <fieldset class="examples">
           <legend>Example task</legend>
           <input name="case" id="report" type="radio" aria-controls="report-example" checked>
@@ -85,51 +107,69 @@
             </dl>
           </div>
         </fieldset>
+    </section>
+    <section id="hosts" class="tint" aria-labelledby="hosts-heading">
+      <div class="wrap split block">
+        <div>
+          <p class="kicker">Supported apps</p>
+          <h2 id="hosts-heading">Four apps, one local record</h2>
+          <p>Each app controls its tools and permissions. Ghost-ALICE saves the activity the app shares and links inputs to replies when the evidence matches. Expand an app to see what it supplies.</p>
+          <a class="text-link" href="./docs/getting-started/installation.html#check-status">Check your installation →</a>
+        </div>
+        <div class="host-list">
+          <details>
+            <summary><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18v14H3z M7 10l2 2-2 2m5 0h4"/></svg>Claude Code</summary>
+            <p id="claude">The input hook records the prompt. For a direct reply, the adapter checks the native message chain against the answer Claude Code sends at Stop.</p>
+          </details>
+          <details>
+            <summary><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5m8-10 5 5-5 5M14 4l-4 16"/></svg>Codex</summary>
+            <p id="codex">Core keeps the answer Codex supplies at Stop even when the input is missing from an initialized ledger. It links delegated requests only when the conversation and turn evidence agree.</p>
+          </details>
+          <details>
+            <summary><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 18 10 4l3 5m2 2 6 7M6 18l6-5 6 5"/></svg>Antigravity</summary>
+            <p id="antigravity">The plugin compares each prompt with the transcript named by the app. Repeated calls for the same user step share one input. An incomplete transcript can leave a turn unconfirmed.</p>
+          </details>
+          <details>
+            <summary><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 9l1.5 1.5L12 7.5M8 15h8M14 9h2"/></svg>Aside</summary>
+            <p id="aside">A local reader opens the Tasks database in read-only mode for each enabled profile. It follows eligible new tasks across projects and excludes private and temporary tasks.</p>
+          </details>
+        </div>
       </div>
     </section>
-    <section id="get-started" aria-labelledby="install-heading">
+    <section id="install-info" class="install-guide" aria-labelledby="install-heading">
       <div class="wrap install">
         <div class="instruction">
-          <h2 id="install-heading">Installation and updates</h2>
-          <p>Open the app once to finish setup and save your work. Run the command in a new terminal to install from <code>main</code> on GitHub.</p>
-        </div>
-        <div class="platform">
-          <h3><span>Windows <small>PowerShell 7.6+</small></span></h3>
-          <details><summary>Show command</summary><pre><code>if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { &amp; "$HOME/.ghost-alice/bin/ghost-alice.cmd" update } else { git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice"; if ($?) { &amp; "$HOME/ghost-alice/install.cmd" } }</code></pre></details>
-        </div>
-        <div class="platform">
-          <h3><span>Linux · macOS · WSL <small>Terminal</small></span></h3>
-          <details><summary>Show command</summary><pre><code>if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" &amp;&amp; bash "$HOME/ghost-alice/install.sh"; fi</code></pre></details>
+          <p class="kicker">Core · main</p>
+          <h2 id="install-heading">Before you install</h2>
+          <p>Open each app once so the installer can find its settings. Use a separate terminal. When installation finishes, reopen the apps.</p>
+          <a href="#get-started">Go to install commands ↑</a>
+          <p><a href="./docs/getting-started/installation.html#install-one-platform">Choose one app →</a></p>
         </div>
         <div class="notes">
-          <p>Check the <a href="./docs/getting-started/installation.html#close-programs-before-installation">list of apps</a> and enter <code>y</code> to request a normal exit if you agree. The installer asks separately before forcing remaining apps to quit. Unsaved work may be lost. Reopen the apps after installation. <a href="https://git-scm.com/downloads">Git required</a> · <a href="https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows">Windows requires PowerShell 7.6+</a></p>
+          <p>Ghost-ALICE saves the prompts and replies it receives on this computer. These records remain after you <a href="./docs/getting-started/uninstall.html">uninstall Ghost-ALICE</a>.</p>
+          <p>Check the <a href="./docs/getting-started/installation.html#close-programs-before-installation">list of apps</a> and enter <code>y</code> to request a normal exit if you agree. The installer asks separately before forcing remaining apps to quit. Unsaved work may be lost. <a href="https://git-scm.com/downloads">Git required</a> · <a href="https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows">Windows requires PowerShell 7.6+</a></p>
           <p><a href="./docs/getting-started/installation.html#if-installation-stops">If installation stops</a> · <a href="./docs/getting-started/installation.html#update">Update guide</a></p>
         </div>
       </div>
     </section>
-    <section class="wrap block" id="features" aria-labelledby="features-heading">
-      <h2 id="features-heading">How the AI reviews its work</h2>
-      <ol class="steps">
-        <li><h3>Request and scope</h3><p>For tasks that use tools, the AI shows its interpretation of your goal and constraints when it forms or revises it. If you correct it, the AI stops actions that conflict with your correction.</p><a href="https://github.com/AidALL/ghost-alice/wiki/Design-Principles">Design principles <span aria-hidden="true">↗</span></a></li>
-        <li><h3>Files and commands</h3><p>Ghost-ALICE records file paths and commands from tool calls reported by the app.</p><a href="https://github.com/AidALL/ghost-alice/blob/main/platforms/common-governance.md#io-trace-transparency-rule">How tool calls are recorded <span aria-hidden="true">↗</span></a></li>
-        <li><h3>Checks and corrections</h3><p>The AI checks each requirement against source material or test results. If it missed something, it corrects what it can within the agreed scope and checks again.</p><a href="https://github.com/AidALL/ghost-alice/wiki/Verification-and-Evidence">Verification and evidence <span aria-hidden="true">↗</span></a></li>
-      </ol>
-    </section>
-    <section class="wrap block" id="how-it-works" aria-labelledby="how-heading">
-      <h2 id="how-heading">How it works</h2>
+    <section class="wrap split block" id="how-it-works" aria-labelledby="how-heading">
+      <div>
+        <p class="kicker">Ghost-ALICE Core</p>
+        <h2 id="how-heading">What stays on your device?</h2>
+      </div>
       <div class="explanation">
-        <p>One install covers Claude Code, Codex, Antigravity and Aside wherever their user settings exist. Antigravity uses user hooks. A local Aside reader starts at installation and sign-in to record new eligible tasks across projects.</p>
-        <p>The app controls tool permissions and displays the answer. A Ghost-ALICE Stop notice cannot change the answer or start another task.</p>
-        <p><strong>Reply delivery</strong> · The AI submits the answer once. The app displays it. Core stores the answer the app sends at Stop and links the input and work selection it can confirm. When needed, an authorized reviewer retrieves the answer by key.</p>
-        <p>When another conversation sends a request to Codex, Core links the original text and source to the reply when it can verify them. It keeps the reply even if it cannot find the request.</p>
-        <a href="./docs/reference/reply-review.html">Reply delivery and review</a> · <a href="./architecture.html">Core architecture</a> · <a href="https://github.com/AidALL/ghost-alice/blob/main/boundary-contract/SKILL.md">Task boundaries</a> · <a href="https://github.com/AidALL/ghost-alice/wiki/Design-Principles#structure-boundaries">Limits</a>
+        <p>Core stores the prompts and replies it receives in a local SQLite database. Tool logs can include file paths and commands. Check these records for sensitive information before sharing them.</p>
+        <p>The app displays the answer. A Stop notice cannot rewrite it or start a new task. Uninstalling Ghost-ALICE leaves your saved records in place.</p>
+        <a href="./docs/reference/reply-review.html">Reply delivery and review</a> · <a href="./architecture.html">Core architecture</a>
       </div>
     </section>
-    <section class="wrap block" id="routes" aria-labelledby="docs-heading">
+    <section class="wrap split block" id="routes" aria-labelledby="docs-heading">
       <div><h2 id="docs-heading">Documentation</h2>
         <a href="./docs/README.html#start-here">All guides</a> · <a href="https://github.com/AidALL/ghost-alice/wiki">Wiki</a>
       </div>
       <div class="links">
+        <a href="./docs/reference/project-adapters.html">Antigravity and Aside setup <span aria-hidden="true">→</span></a>
+        <a href="./docs/reference/installer-architecture.html">Installer architecture <span aria-hidden="true">→</span></a>
         <a href="./docs/getting-started/installation.html">Installation and updates <span aria-hidden="true">→</span></a>
         <a href="./docs/getting-started/troubleshooting.html">Troubleshooting <span aria-hidden="true">→</span></a>
         <a href="./docs/getting-started/uninstall.html">Uninstall <span aria-hidden="true">→</span></a>
@@ -138,13 +178,16 @@
         <a href="./docs/reference/skills.html">Skill catalog <span aria-hidden="true">→</span></a>
       </div>
     </section>
-    <section class="wrap block" id="addons" aria-labelledby="addons-heading">
+    <section class="wrap split block" id="addons" aria-labelledby="addons-heading">
       <h2 id="addons-heading">Addons</h2>
       <div class="explanation"><p>You can install extra skills and hooks from an addon repository or a local folder. Installing an addon does not grant permission to act.</p>
         <a href="./docs/reference/addons.html">Install addons</a> · <a href="https://github.com/AidALL/ghost-alice/wiki/Addon-Authoring">Write an addon</a>
       </div>
     </section>
   </main>
-  <footer><div class="wrap"><a href="https://github.com/AidALL/ghost-alice">Ghost-ALICE OS ↗</a><a href="https://github.com/AidALL/ghost-alice/blob/main/LICENSE">Apache-2.0</a></div></footer>
+  <footer><div class="wrap">
+    <a class="brand" href="./index.html"><img src="icon.png" alt="" width="28" height="28">Ghost-ALICE OS</a>
+    <a href="https://github.com/AidALL/ghost-alice">GitHub ↗</a><a href="https://github.com/AidALL/ghost-alice/releases">Releases</a><a href="https://github.com/AidALL/ghost-alice/blob/main/LICENSE">Apache-2.0</a>
+  </div></footer>
 </body>
 </html>

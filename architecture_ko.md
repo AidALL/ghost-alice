@@ -4,40 +4,34 @@
 
 [문서 목록](docs/ko/README.md)
 
-Ghost-ALICE Core는 생성 백엔드가 이 철학대로 동작하는 방식의 모음입니다. 공통 계약, 스킬, Core 코드(훅, 원장, 문맥 게이트웨이)로 이뤄집니다. 어댑터는 Core를 Claude Code나 Codex 같은 호스트 하나의 형식으로 번역하는 층이며, 지침 틀, 훅 이벤트 이름, 대화 기록 형식, 설정을 담당합니다. 호스트는 생성 백엔드와 도구를 실행하고, 응답 모델은 Core의 지침을 따라 인간 사용자의 지시가 허가한 작업을 수행하고 결과를 판단합니다. [설계 철학](https://github.com/AidALL/ghost-alice/wiki/설계-원칙)은 인간 사용자의 목적을 판단의 기준으로 삼으며, 절차나 기록이 서로 일치한다는 사실만으로 성공을 입증하지 않습니다.
+Ghost-ALICE Core는 작업을 기록하고 검토하는 공통 지침과 스킬, 코드를 제공합니다. 각 어댑터는 앱의 이벤트와 설정을 Core가 확인할 수 있는 기록으로 변환합니다. 도구를 실행하고 권한을 적용하는 주체는 앱입니다. 응답 모델은 사용자의 목적과 제약에 비추어 결과를 확인합니다. 각 확인으로 무엇을 입증할 수 있는지는 [설계 원칙](https://github.com/AidALL/ghost-alice/wiki/설계-원칙)을 참고하세요.
 
 ## 구조와 경계
 
-응답 모델은 답변을 한 번 제출합니다. Claude Code나 Codex가 그 답변을 표시하고 대화 이력을 관리합니다. 호스트가 Stop 이벤트에 답변을 담아 보내면 Core는 보고 블록이 있는 경우 형식을 확인하고 세션 원장에 답변 원문 보관을 요청합니다. 호스트는 안내가 있으면 별도로 처리하고 턴을 종료합니다.
+앱은 답변을 표시하고 대화 이력을 관리합니다. Ghost-ALICE가 받는 근거는 앱에 따라 다릅니다. 아래 그림은 각 앱의 기록이 로컬 원장에 도달하는 과정을 보여 줍니다.
 
 ```mermaid
 flowchart TB
-  subgraph GA["Ghost-ALICE"]
-    C["Core: 생성 백엔드가 이 철학대로 동작하는 방식<br/>공통 계약, 스킬, Core 코드"]
-    AC["Claude Code 어댑터<br/>지침 틀, 훅 이벤트, 대화 기록 형식, 설정"]
-    AX["Codex 어댑터<br/>지침 틀, 훅 이벤트, 대화 기록 형식, 설정"]
-  end
-  subgraph OUT["Ghost-ALICE 밖, 동작을 보장할 수 없음"]
-    HC["호스트: Claude Code"]
-    HX["호스트: Codex"]
-    BC["생성 백엔드: Claude"]
-    BX["생성 백엔드: GPT"]
-  end
-  U["인간 사용자: 목적과 권한"]
-  AD["애드온"]
-  C -->|Claude Code용으로 번역| AC
-  C -->|Codex용으로 번역| AX
-  AC -->|설치| HC
-  AX -->|설치| HX
-  HC -->|모델 요청| BC
-  HX -->|등록한 문맥 게이트웨이를 거치거나 직접 모델 요청| BX
-  U -->|입력| HC
-  U -->|입력| HX
-  HC -.->|등록한 애드온 이벤트 전달| AD
-  HX -.->|등록한 애드온 이벤트 전달| AD
+  C["Claude Code"] --> CH["입력·Stop 훅<br/>상위 메시지 연결 관계"]
+  X["Codex"] --> XH["입력·Stop 훅<br/>턴과 위임 근거"]
+  G["Antigravity"] --> GH["플러그인 또는 프로젝트 훅<br/>앱이 지정한 대화 기록"]
+  A["Aside"] --> AH["프로필 또는 프로젝트 기록기<br/>읽기 전용 Tasks 데이터베이스"]
+  CH --> R["Core가 세션 식별자와 턴의 근거 확인"]
+  XH --> R
+  GH --> R
+  AH --> R
+  R --> L["로컬 SQLite 원장"]
+  R -->|근거가 없거나 서로 충돌함| U["입력과 답변의 연결을 미확정으로 유지"]
 ```
 
-Core와 어댑터가 Ghost-ALICE이고, 호스트와 생성 백엔드는 그 밖에 있습니다. 그래서 Ghost-ALICE는 둘의 동작을 보장할 수 없고, 둘이 열어 둔 한계 안에서 지시하고 기록합니다. 사용자와 애드온도 밖에 있습니다. Core 코드의 문맥 게이트웨이는 macOS에서만 동작합니다. 사용자가 [등록 명령](docs/ko/getting-started/installation.md#python-계약)으로 게이트웨이를 등록하면 게이트웨이가 Codex의 모델 요청을 중계하고, 등록하지 않으면 Codex는 모델 요청을 생성 백엔드에 직접 전달합니다. Codex 설정, Claude 도구 이름, Codex 패치 형식처럼 아직 Core 코드 안에 있는 호스트 형식은 어댑터의 몫입니다. 경계마다 왜 그 자리에 있는지는 위키의 [설계 원칙: 구조의 경계](https://github.com/AidALL/ghost-alice/wiki/설계-원칙#구조의-경계)가 설명합니다.
+| 앱 | 어댑터가 확인하는 내용 |
+| --- | --- |
+| Claude Code | 직접 답변을 대화 기록의 상위 메시지와 연결할 수 있습니다. Stop 훅은 앱이 전달한 본문을 사용합니다. |
+| Codex | 호스트 턴, 도구 이벤트, 전달된 답변을 대조합니다. 확인된 위임의 출처는 사용자 직접 입력과 구분해 기록합니다. |
+| Antigravity | 앱이 지정한 대화 기록의 사용자 단계와 요청을 대조합니다. 마지막 단계가 완전하고 종료 신호가 명시된 경우에만 답변을 확정합니다. |
+| Aside | 선택한 프로필이나 프로젝트, 작업의 기록 조건과 메시지 순서를 확인한 뒤 완료된 텍스트 요청과 답변을 기록합니다. |
+
+런타임 선택과 다른 앱의 등록 정보 보존은 [인스톨러 아키텍처](docs/ko/reference/installer-architecture.md), Antigravity와 Aside의 기록 조건은 [프로젝트 어댑터](docs/ko/reference/project-adapters.md)를 참고하세요. macOS에서 [문맥 게이트웨이](docs/ko/getting-started/installation.md#python-계약)를 등록하면 Codex의 모델 요청을 중계합니다. 다른 호스트는 이 게이트웨이에 의존하지 않습니다.
 
 ## 책임과 흐름
 
@@ -60,7 +54,7 @@ flowchart TD
   H -->|요청과 적용할 지시| I["모델이 답할 요청의 목적과<br/>제약·수락 기준을 파악합니다"]
   H -->|모델이 정정으로 해석| C["모델이 충돌하는 행동을 멈추고<br/>이미 지시와 어긋나게 바꾼<br/>내용을 사용자에게 알립니다"]
   C -->|영향받는 결정만 다시 판단| I
-  H -->|입력 훅에 전달한 글| E["Core가 수신 사건을 기록하고<br/>원문을 입력 ID로 보관합니다"]
+  H -->|어댑터가 확인한 입력| E["Core가 수신 사건을 기록하고<br/>원문을 입력 ID로 보관합니다"]
   I -->|문맥을 고려한 해석| Q{"합리적인 해석이 여럿이고<br/>다음 행동이 달라집니까?<br/>사용자만 정할 일이 있습니까?"}
   Q -->|하나라도 예| K["모델이 각 선택의 영향을 밝히고<br/>사용자에게 묻습니다"]
   K -->|사용자의 답| H
@@ -111,9 +105,9 @@ flowchart TD
 
 ## 훅 호출
 
-두 호스트의 입력 훅은 비어 있지 않은 입력을 받으면 원문과 접수 기록을 원장에 저장합니다. Claude Code에서는 Core가 해당 입력의 대화 기록 행을 나중에 찾아 연결합니다. 이 조회는 답변 복원과 무관합니다. 오류가 발생하면 [입력 기록과 진단](docs/ko/getting-started/troubleshooting.md#입력-기록과-진단)을 참고하세요.
+Claude Code와 Codex의 입력 훅은 비어 있지 않은 입력을 받으면 원문과 접수 기록을 원장에 저장합니다. Claude Code에서는 Core가 해당 입력의 대화 기록 행을 나중에 찾아 연결합니다. 이 조회는 답변 복원과 무관합니다. 오류가 발생하면 [입력 기록과 진단](docs/ko/getting-started/troubleshooting.md#입력-기록과-진단)을 참고하세요.
 
-호스트는 Core 훅과 애드온 훅의 등록된 명령을 모두 훅 실행기 `_shared/hook_profile_gate.py`로 실행하고, 실행기는 호출마다 훅 로그 `~/.ghost-alice/session-logs/<host>/<session>/strict-hook-output.jsonl`에 기록합니다. 이 기록이 실패하면 실행기는 가능하면 그 실패를 보존 실패 기록 `~/.ghost-alice/state-retention-failures.jsonl`에 기록하고, 훅의 출력을 평소대로 호스트에 전달합니다. 등록된 명령에는 원장 위치를 비롯한 설치 위치를 담은 값(설치 바인딩)이 들어 있습니다. 그림은 켜져 있고 설치 바인딩이 올바른 Core 훅의 호출 한 번을 따릅니다. 애드온 훅에서도 실행기는 같은 단계를 거치고, Core 훅 스크립트 자리에서 Ghost-ALICE 밖에 있는 애드온 스크립트를 실행합니다.
+Claude Code와 Codex는 Core 훅과 애드온 훅의 등록된 명령을 모두 훅 실행기 `_shared/hook_profile_gate.py`로 실행하고, 실행기는 호출마다 훅 로그 `~/.ghost-alice/session-logs/<host>/<session>/strict-hook-output.jsonl`에 기록합니다. 이 기록이 실패하면 실행기는 가능하면 그 실패를 보존 실패 기록 `~/.ghost-alice/state-retention-failures.jsonl`에 기록하고, 훅의 출력을 평소대로 호스트에 전달합니다. 등록된 명령에는 원장 위치를 비롯한 설치 위치를 담은 값(설치 바인딩)이 들어 있습니다. 그림은 켜져 있고 설치 바인딩이 올바른 Core 훅의 호출 한 번을 따릅니다. 애드온 훅에서도 실행기는 같은 단계를 거치고, Core 훅 스크립트 자리에서 Ghost-ALICE 밖에 있는 애드온 스크립트를 실행합니다.
 
 ```mermaid
 sequenceDiagram
@@ -184,7 +178,7 @@ Core는 모델이 지정한 입력에서 시작합니다. 입력 기록과 Stop 
 
 처리기는 Stop 호출마다 별도의 `observation_id`를 부여합니다. 기록 함수는 해당 호스트와 세션의 `core_reply_texts`에 전달받은 원문을 보관합니다. 같은 호스트 최종 이벤트가 동일한 근거와 함께 다시 도착하면 기존 키를 반환합니다. 식별 근거가 없으면 답변 문구가 같아도 별도 키를 부여할 수 있습니다. 확인된 입력을 `core_reply_links`에 연결하고 작업 선택도 확인했으면 당시 등록 순번을 함께 기록합니다. 저장에 실패해도 대조 결과와 턴 종료에는 영향이 없습니다.
 
-Codex 어댑터는 수신 대화 기록, 턴을 시작한 경로, 해당 도구의 결과와 최종 메시지를 Stop에 전달된 내용과 대조합니다. Core는 위임 원문을 `core_delegations`에, 호스트의 관측 근거를 `core_reply_origins`에 보존합니다. [조회 명령](session-intent-analyzer/references/ledger-schema.md#reply-traces)으로 발신 턴·요청·답변과 명시적 답변 대상을 구별해서 볼 수 있습니다. 위임에 사람의 승인 권한을 부여하지 않습니다. [Aside 어댑터](docs/ko/reference/project-adapters.md)는 선택한 작업이나 프로젝트의 새 작업에서 진행 중인 입력과 완료된 텍스트 요청·답변을 기록할 수 있습니다. Claude는 일반 텍스트 답변의 상위 메시지 연결을, Antigravity는 마지막 모델 단계를 확인합니다. Core는 앱에서 관측한 관계와 모델이 등록한 답변 대상을 구분합니다.
+Codex 어댑터는 수신 대화 기록, 턴을 시작한 경로, 해당 도구의 결과와 최종 메시지를 Stop에 전달된 내용과 대조합니다. Core는 위임 원문을 `core_delegations`에, 호스트의 관측 근거를 `core_reply_origins`에 보존합니다. [조회 명령](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#reply-traces)으로 발신 턴·요청·답변과 명시적 답변 대상을 구별해서 볼 수 있습니다. 위임에 사람의 승인 권한을 부여하지 않습니다. [Aside 어댑터](docs/ko/reference/project-adapters.md)는 선택한 작업이나 프로젝트의 새 작업에서 진행 중인 입력과 완료된 텍스트 요청·답변을 기록할 수 있습니다. Claude는 일반 텍스트 답변의 상위 메시지 연결을, Antigravity는 마지막 모델 단계를 확인합니다. Core는 앱에서 관측한 관계와 모델이 등록한 답변 대상을 구분합니다.
 
 결과에는 확인한 입력(`input_event_id`), 작업 등록 순번(`registration_sequence`), 원문 지문(`body_digest`), 보관한 답변의 키(`reply_key`)를 담습니다. Stop은 기존 조회 코드와의 호환을 위해 `response_reference`와 `claims`를 `null`로 둡니다. [검토 모델](#근거와-네이티브-표시)은 `reply_key`로 해당 답변에 대한 판정을 확인합니다.
 

@@ -2,22 +2,22 @@
 
 [English](../../reference/project-adapters.md) · [설치 안내](../getting-started/installation.md)
 
-기본 설치(옵션 1)를 한 번 실행하세요. Windows에서는 `install.cmd`를 열고, macOS와 Linux에서는 `bash install.sh`를 실행합니다. 설치기가 Claude Code·Codex와 함께 기존 Antigravity와 Aside 사용자 프로필을 감지하여 `~/.ghost-alice/adapters/`에 공통 지침과 Core 스킬을 설치하고(`launchers`와 `login_roots`를 담은 `manifest.json` v2로 추적), `ghost-alice update` 한 번으로 동등한 네 호스트를 함께 갱신합니다. 기존 프로젝트와 새 프로젝트 모두 따로 설정할 필요가 없습니다. 프로젝트 폴더와 앱 실행 파일은 변경하지 않습니다.
+[기본 설치](../getting-started/installation.md#빠른-설치)는 Claude Code, Codex와 함께 Antigravity와 Aside를 감지합니다. 두 앱의 공통 지침과 Core 스킬은 `~/.ghost-alice/adapters/`에 설치하고 관리 파일은 `manifest.json`에 기록합니다. 기존 프로젝트와 새 프로젝트 모두 따로 설정할 필요가 없습니다. 프로젝트 폴더와 앱 실행 파일은 변경하지 않습니다.
 
 ## 자동으로 실행되는 기능
 
 - **Aside**는 `~/.aside/u/N/` 아래 정규 숫자 프로필(`0` 또는 0으로 시작하지 않는 ASCII 숫자)마다 `AGENTS.md`에 관리 블록을 추가하고 `skills/ghost-alice/`에 스킬을 설치합니다. macOS에서는 `~/Library/LaunchAgents/org.ghost-alice.aside.N.plist`와 `Ghost-ALICE Aside N` 실행기를, Linux에서는 `$XDG_CONFIG_HOME/autostart/ghost-alice-aside-N.desktop`(기본 `~/.config/autostart`)을, Windows에서는 Startup 알려진 폴더의 가시 콘솔 `Ghost-ALICE Aside N.cmd`를 사용합니다. 기록기는 Python을 `-I -B -X utf8`로 실행하고 프로필의 `state.db`를 읽기 전용으로 엽니다. Browser `User Data`는 건드리지 않습니다. 관리 기록기는 `~/.aside/runtime/home`을 포함한 계정 홈과 설치본의 등록 원장을 쓰기 전에 확인합니다. 관리 기록기를 재시작할 때 `AsideWatcherParticipant`가 PID, 수명 토큰, 원장 경로와 이관 세대를 확인한 뒤 쓰기를 허용합니다.
-- **Antigravity**에는 `~/.gemini/config/plugins/ghost-alice/` 아래에 전역 1A 플러그인(`plugin.json`, 검증된 Python `-I -B -X utf8`을 직접 호출하는 `SessionStart`·`PreInvocation`·`Stop` 루트 `hooks.json`, `trigger: always_on`이 설정된 `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`)과 기존 `~/.gemini/config/` 호환 파일을 함께 설치합니다. 순수 Python 6단계 검증기(`files_present`, `structure_valid`, `config_registered`, `user_enabled`, `surface_loaded`, `hook_executed`)는 `~/.gemini/config/config.json`을 엄격히 읽기 전용으로만 조회하여 사용자 활성화 설정을 수정하지 않으며, `agy` CLI가 설치된 경우에만 선택적 보조 검증(`agy plugin validate`)을 실행합니다. 훅은 `conversationId`를 정규 UUID 호스트 전용 후보로 검증하고(공용 `session_identity.PAYLOAD_KEYS`를 오염시키지 않음), 쓰기 전 바인딩 충돌을 검사하며, 전역 1A 훅과 프로젝트 훅이 같은 턴을 보내도 한 번만 기록합니다. 설치기는 `~/.gemini/config/config.json`, 다른 플러그인, 다른 훅과 신뢰 설정을 그대로 둡니다.
+- **Antigravity**에는 `~/.gemini/config/plugins/ghost-alice/` 아래에 전역 플러그인(`plugin.json`, 검증된 Python `-I -B -X utf8`을 직접 호출하는 `SessionStart`·`PreInvocation`·`Stop` 루트 `hooks.json`, `trigger: always_on`이 설정된 `rules/ghost-alice.md`, `skills/ghost-alice/SKILL.md`)과 기존 `~/.gemini/config/` 호환 파일을 함께 설치합니다. 순수 Python 6단계 검증기(`files_present`, `structure_valid`, `config_registered`, `user_enabled`, `surface_loaded`, `hook_executed`)는 `~/.gemini/config/config.json`을 엄격히 읽기 전용으로만 조회하여 사용자 활성화 설정을 수정하지 않으며, `agy` CLI가 설치된 경우에만 선택적 보조 검증(`agy plugin validate`)을 실행합니다. 훅은 `conversationId`를 정규 UUID 호스트 전용 후보로 검증하고(공용 `session_identity.PAYLOAD_KEYS`를 오염시키지 않음), 쓰기 전 바인딩 충돌을 검사하며, 전역 훅과 프로젝트 훅이 같은 턴을 보내도 한 번만 기록합니다. 설치기는 `~/.gemini/config/config.json`, 다른 플러그인, 다른 훅과 신뢰 설정을 그대로 둡니다.
 
 ## 앱 업데이트 후 점검
 
-Aside 기록기는 조회할 때마다 데이터베이스 연결을 닫고 일시적 SQLite 잠금이나 검증 불일치(`ValueError`) 시 커서를 전진시키지 않은 채 재시도하거나 오류를 보존합니다. 앱 업데이트로 사용자 설정이 초기화되거나 데이터베이스 형식이 달라질 수 있습니다. 파일이 사라지면 `ghost-alice update`나 기본 설치를 다시 실행하세요. 다른 지침을 보존하고 사용자가 편집한 관리 파일은 덮어쓰지 않습니다. 설치기의 `--doctor`는 순수 Python 6단계 Antigravity 1A 플러그인 검증과 Aside 파일·스키마 점검을 수행하고 다섯 가지 독립 상태(`installed`, `configured`, `runtime_started`, `host_adopted`, `recording_verified`)를 보고합니다. 형식이 호환되지 않으면 기록기를 갱신해야 합니다. 파일 점검만으로는 앱이 지침을 읽었는지 확인할 수 없습니다.
+Aside 기록기는 조회할 때마다 데이터베이스 연결을 닫고 일시적 SQLite 잠금이나 검증 불일치(`ValueError`) 시 커서를 전진시키지 않은 채 재시도하거나 오류를 보존합니다. 앱 업데이트로 사용자 설정이 초기화되거나 데이터베이스 형식이 달라질 수 있습니다. 파일이 사라지면 `ghost-alice update`나 기본 설치를 다시 실행하세요. 다른 지침을 보존하고 사용자가 편집한 관리 파일은 덮어쓰지 않습니다. 설치기의 `--doctor`는 순수 Python 6단계 Antigravity 플러그인 검증과 Aside 파일·스키마 점검을 수행하고 다섯 가지 독립 상태(`installed`, `configured`, `runtime_started`, `host_adopted`, `recording_verified`)를 보고합니다. 형식이 호환되지 않으면 기록기를 갱신해야 합니다. 파일 점검만으로는 앱이 지침을 읽었는지 확인할 수 없습니다.
 
-전체 제거 시 소유권을 확인한 관리 기록기를 중지하고 현재 OS가 승인한 위치에서 변경되지 않은 로그인 항목을 삭제합니다. 이전 로그인 경로가 더 이상 승인되지 않으면 기존 항목을 보존하고 경고합니다. 설치기는 Antigravity 1A 플러그인과 관리 호환 파일을 포함한 관리 어댑터 파일을 정리합니다. `~/.gemini/config/config.json`, 원장과 별도로 설치한 옵션 2 프로젝트는 남습니다.
+전체 제거 시 소유권을 확인한 관리 기록기를 중지하고 현재 OS가 승인한 위치에서 변경되지 않은 로그인 항목을 삭제합니다. 이전 로그인 경로가 더 이상 승인되지 않으면 기존 항목을 보존하고 경고합니다. 설치기는 Antigravity 플러그인과 관리 호환 파일을 포함한 관리 어댑터 파일을 정리합니다. `~/.gemini/config/config.json`, 원장과 별도로 설치한 프로젝트는 남습니다.
 
 ## 특정 프로젝트에만 설치하는 선택 사항
 
-이하 내용은 명시적 프로젝트 단위 CLI인 옵션 2와 그 기록 옵션에 관한 안내입니다. 기본 전역 설치(옵션 1)를 마쳤다면 건너뛰세요.
+특정 폴더만 연동할 때 이 절차를 사용하세요. 계정 전체에 설치했다면 아래의 앱별 기록 조건부터 읽어도 됩니다.
 
 Python 3.11 이상이 필요합니다. 체크아웃에서는 Git으로 파일을 열거합니다. 설치된 Core 패키지는 검증한 파일 목록을 사용하므로 Git 없이도 작동합니다. `path/to/project`를 앱에서 여는 기존 프로젝트 폴더 경로로 바꾸세요. 한 호스트만 사용한다면 명령에 그 호스트의 이름만 남기세요. 기본 진입점은 Core 설치 후 어느 폴더에서나 실행할 수 있는 `ghost-alice project`이며, 저장소 체크아웃의 `scripts/project_adapters.py`는 `_shared/installer/adapter_install.py`로 위임하는 얇은 호환 래퍼로 유지됩니다.
 
@@ -27,7 +27,7 @@ Python 3.11 이상이 필요합니다. 체크아웃에서는 Git으로 파일을
 ~/.ghost-alice/bin/ghost-alice project doctor aside antigravity --project "path/to/project"
 ~~~
 
-지원하는 옵션 2 하위 명령은 `install`, `status`, `doctor`, `update`, `repair`, `uninstall`입니다. Windows에서는 `"%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd" project <action> HOST [HOST ...] --project "C:\path\to\project"`를 실행하세요. 저장소 체크아웃에서는 `python -I -B -X utf8 scripts/project_adapters.py <action> aside antigravity --project "path/to/project"`가 같은 공용 구현을 실행합니다.
+지원하는 하위 명령은 `install`, `status`, `doctor`, `update`, `repair`, `uninstall`입니다. Windows에서는 `"%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd" project <action> HOST [HOST ...] --project "C:\path\to\project"`를 실행하세요. 저장소 체크아웃에서는 `python -I -B -X utf8 scripts/project_adapters.py <action> aside antigravity --project "path/to/project"`가 같은 공용 구현을 실행합니다.
 
 설치기는 프로젝트 루트의 `AGENTS.md`에 선택한 앱의 관리 블록을 넣고 공통 계약을 `.agents/ghost-alice/common-governance.md`에 복사합니다. 두 앱은 `.agents/skills/` 아래의 Core 스킬과 지원 코드를 공유합니다. 프로젝트 훅은 `/bin/sh -c` 래퍼 없이 검증된 Python `-I -B -X utf8` 명령을 직접 생성합니다. 전역 설치와 앱 실행 상태는 건드리지 않습니다. 다른 앱도 같은 프로젝트의 스킬을 발견할 수 있습니다.
 
