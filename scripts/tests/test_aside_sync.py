@@ -17,6 +17,43 @@ QUESTION = '  같은 내용 & <tag>\r\n다음 줄  '
 ANSWER = '  답변\n완료  '
 
 
+class ExchangePublicationTests(unittest.TestCase):
+    def test_exchange_files_appear_complete_and_never_replace_existing_data(self):
+        from platforms.aside import sync
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp).resolve()
+            for name in ('receipt.json', 'result.json'):
+                with self.subTest(name=name):
+                    target = folder / name
+                    visible = []
+
+                    class ObservedPayload(dict):
+                        def items(self):
+                            visible.append(target.exists())
+                            return super().items()
+
+                    sync._publish(folder, name, ObservedPayload(status='ready'))
+                    self.assertEqual(visible, [False])
+                    self.assertEqual(json.loads(target.read_bytes()), {'status': 'ready'})
+                    with self.assertRaises(FileExistsError):
+                        sync._publish(folder, name, {'status': 'replacement'})
+                    self.assertEqual(json.loads(target.read_bytes()), {'status': 'ready'})
+                    target.unlink()
+                    self.assertEqual(list(folder.iterdir()), [])
+
+    def test_failed_exchange_serialization_leaves_the_name_available_for_retry(self):
+        from platforms.aside import sync
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp).resolve()
+            with self.assertRaises(TypeError):
+                sync._publish(folder, 'result.json', {'bad': object()})
+            self.assertEqual(list(folder.iterdir()), [])
+            sync._publish(folder, 'result.json', {'ok': True})
+            self.assertEqual(json.loads((folder / 'result.json').read_bytes()), {'ok': True})
+
+
 class AsideSync(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

@@ -10,6 +10,7 @@ from pathlib import Path
 import sqlite3
 import stat
 import sys
+import tempfile
 import time
 
 _REPARSE_ATTR = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
@@ -592,16 +593,27 @@ def _register(core, owner, receipt, choice, *, home=None):
 
 
 def _publish(folder, name, payload):
+    """Expose a complete exchange document exactly once, even with competing writers."""
     if folder.resolve(strict=True) != folder:
         raise ValueError('Unexpected exchange path')
-    with (folder / name).open('x', encoding='utf8') as output:
-        json.dump(payload, output)
+    target = folder / name
+    output = tempfile.NamedTemporaryFile(mode='w', encoding='utf8', dir=folder, delete=False)
+    staged = Path(output.name)
+    try:
+        with output:
+            json.dump(payload, output)
+        # Windows rename refuses an existing destination. On Unix only the
+        # link operation preserves the exclusive creation guarantee here.
+        if os.name == 'nt':
+            staged.rename(target)
+        else:
+            os.link(staged, target)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def exchange_one(database, project, session, core, root, seconds, *, home=None):
     """Exchange JSON with one selected task when the model only has project file tools."""
-    import tempfile
-
     owner = dict(root=root, platform='aside', session_id=session)
     if session not in sync(database, project, None, core, root, home=home):
         raise ValueError('No supported task for exchange')
