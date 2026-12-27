@@ -1,22 +1,26 @@
-"""What the installer registers in the host: hooks, managed rule blocks and command wrappers."""
+"""What the installer registers in the host: hooks, managed rule blocks, command wrappers,
+and 2-stage 4-host process observation with zero regular expressions (`RX-03`, `W-REQ-7`, `MAC-LIVE-1`, `ARCH-7`).
+"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from pathlib import Path
+from collections.abc import Collection, Mapping, Sequence
 import configparser
+from dataclasses import dataclass, field
 import json
 import ntpath
 import os
+from pathlib import Path
 import plistlib
-import re
+import posixpath
 import shlex
 import shutil
 import signal
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from xml.parsers.expat import ExpatError
 
+import binding_validation
 import hook_definitions
 import ledger_access
 from installer import addons, locations, report, runner, source, terminal
@@ -32,14 +36,68 @@ CLAUDE_MANAGED_BLOCK_BEGIN = "<!-- Ghost-ALICE managed block begin: claude-boots
 CLAUDE_MANAGED_BLOCK_END = "<!-- Ghost-ALICE managed block end: claude-bootstrap -->"
 HOOK_ACTION_LABEL = " + ".join(hook_definitions.CORE_HOOK_IDS)
 GLOBAL_RULE_BLOCKS = "_shared/global_rule_blocks.py"
-# A bundle without a host adapter participates only in installer shutdown.
-MACOS_DESKTOP_BUNDLES = {'com.openai.codex': 'codex', 'com.anthropic.claudefordesktop': 'claude',
-                         'at.studio.AsideBrowser': None, 'com.google.antigravity': None}
+
+# All 4 equal hosts mapped cleanly with zero None values (EQ-05, MAC-LIVE-1).
+MACOS_DESKTOP_BUNDLES = {
+    'com.openai.codex': 'codex',
+    'com.openai.codex.cli': 'codex',
+    'com.openai.sky.app': 'codex',
+    'com.openai.sky.CUAService': 'codex',
+    'com.anthropic.claudefordesktop': 'claude',
+    'com.google.antigravity': 'antigravity',
+    'at.studio.AsideBrowser': 'aside',
+}
+# Distinct bundles that share an executable basename with a CLI (e.g. `claude`)
+# and must NEVER be classified as a host CLI or desktop app (MAC-LIVE-1).
+MACOS_EXCLUDED_BUNDLES = frozenset({
+    'com.anthropic.claude-code-url-handler',
+})
+
 # Executable stem -> product names declared by the executable or desktop entry.
-DESKTOP_PRODUCTS = {'chatgpt': ('chatgpt', 'chatgpt desktop', 'codex'),
-                    'claude': ('claude', 'claude desktop'),
-                    'aside': ('aside', 'aside browser', 'asidebrowser'),
-                    'antigravity': ('antigravity', 'google antigravity')}
+DESKTOP_PRODUCTS = {
+    'chatgpt': ('chatgpt', 'chatgpt desktop', 'codex'),
+    'claude': ('claude', 'claude desktop'),
+    'aside': ('aside', 'aside browser', 'asidebrowser'),
+    'antigravity': ('antigravity', 'google antigravity'),
+}
+DESKTOP_PRODUCT_HOST = {
+    'chatgpt': 'codex',
+    'claude': 'claude',
+    'aside': 'aside',
+    'antigravity': 'antigravity',
+}
+WINDOWS_INSPECTED_EXECUTABLES = (
+    'ChatGPT.exe',
+    'Claude.exe',
+    'Aside.exe',
+    'Antigravity.exe',
+    'aside-daemon.exe',
+    'aside-memory-engine.exe',
+    'codex-computer-use.exe',
+)
+_CODEX_CUA_PRODUCTS = frozenset({'codex', 'chatgpt', 'chatgpt desktop', 'codex computer use'})
+_LEDGER_CLI_SCRIPTS = frozenset({
+    ledger_access.LEDGER_PATH.name,
+    'session_intent_analyzer_hook.py',
+    'session_check_cache.py',
+    'claude_stop_verification_hook.py',
+    'pending_merge_precheck_hook.py',
+    'io_trace_hook.py',
+    'response_route.py',
+    'context_lifecycle.py',
+    'completion_assessment.py',
+    'source_lookup.py',
+})
+_MANAGED_ANTIGRAVITY_SCRIPT_SUFFIXES = (
+    '/.ghost-alice/adapters/bin/intent.py',
+    '/.agents/ghost-alice/intent.py',
+    '/platforms/antigravity/intent.py',
+)
+_MANAGED_ASIDE_SCRIPT_SUFFIXES = (
+    '/.ghost-alice/adapters/bin/aside_sync.py',
+    '/.agents/ghost-alice/aside_sync.py',
+    '/platforms/aside/sync.py',
+)
 
 
 @dataclass(frozen=True)
@@ -48,6 +106,32 @@ class DesktopApp:
 
     identity: str
     started: int
+
+
+@dataclass(frozen=True)
+class WindowsProcessCandidate:
+    """Stage 1 Windows process classification (identity only; grants no shutdown authority, W-REQ-7)."""
+
+    pid: int
+    host: str | None
+    role: str  # 'desktop' | 'cli' | 'daemon' | 'helper' | 'unknown' | 'unrelated'
+    executable: str
+    product_name: str
+    packaged: bool = False
+    detail: str = ''
+
+
+@dataclass(frozen=True)
+class WindowsProcessActionDecision:
+    """Stage 2 Windows pre-action verification (PID+StartTime, SessionId, parent order, scope, W-REQ-7)."""
+
+    pid: int
+    host: str | None
+    role: str
+    action: str  # 'desktop_close' | 'force_backend' | 'manual' | 'skip' | 'unknown'
+    started: int | None = None
+    desktop_app: DesktopApp | None = None
+    detail: str = ''
 
 
 @dataclass(frozen=True)
@@ -66,24 +150,136 @@ class WriterObservation:
     windows_owners: dict[int, tuple[int, ...]] = field(default_factory=dict)
 
 
-def _macos_desktop_bundle(executable: str) -> str | None:
-    """Identify the bundle's main executable regardless of the app's installed name or location."""
+def affected_shutdown_hosts(
+    changed_hosts: Sequence[str] | Collection[str],
+    active_journal_hosts: Sequence[str] | Collection[str] = (),
+    ledger_move_hosts: Sequence[str] | Collection[str] = (),
+) -> frozenset[str]:
+    """Compute resource-based shutdown scope across all 4 equal hosts (ARCH-7)."""
+    affected: set[str] = set()
+    for group in (changed_hosts, active_journal_hosts, ledger_move_hosts):
+        for item in group or ():
+            if item == 'adapters':
+                affected.update(locations.PROJECT_ADAPTER_PLATFORMS)
+            elif item in locations.PROCESS_OBSERVATION_HOSTS:
+                affected.add(item)
+    return frozenset(affected)
+
+
+def _is_script_runtime_name(name: str) -> bool:
+    """Zero-regex check for python, pythonw, python3, python3.<digits>, or node (RX-03)."""
+    if name in ('node', 'python', 'pythonw', 'python3'):
+        return True
+    if name.startswith('python3.'):
+        minor = name[len('python3.'):]
+        return bool(minor) and minor.isascii() and minor.isdigit()
+    return False
+
+
+def _split_windows_cmdline_tokens(command: str | None) -> list[str]:
+    """Split a Windows command line into tokens without regex."""
+    if not isinstance(command, str) or not command.strip():
+        return []
+    tokens = hook_definitions._split_windows_command(command)
+    if tokens is not None:
+        return tokens
+    try:
+        return [arg.strip('"') for arg in shlex.split(command, posix=False)]
+    except ValueError:
+        return [part.strip('"') for part in command.split()]
+
+
+def _has_chromium_type_flag(command: str | None, *, argv: Sequence[str] | None = None) -> bool:
+    """Zero-regex check for Electron/Chromium `--type=...` helper flag (RX-03)."""
+    tokens = list(argv) if argv is not None else _split_windows_cmdline_tokens(command)
+    return any(isinstance(token, str) and token.startswith('--type=') for token in tokens)
+
+
+def _strip_python_options(args: list[str]) -> list[str]:
+    """Advance past Python interpreter options to the script path without regex (RX-03)."""
+    remaining = list(args)
+    while remaining and remaining[0].startswith('-'):
+        option = remaining[0]
+        if option == '-':
+            break
+        if option == '--':
+            remaining = remaining[1:]
+            break
+        if option == '--check-hash-based-pycs':
+            remaining = remaining[2:]
+            continue
+        if option.startswith('--'):
+            remaining = remaining[1:]
+            continue
+        flags = option[1:]
+        stop_short = False
+        separate_value = False
+        for idx, ch in enumerate(flags):
+            if ch in ('c', 'm'):
+                stop_short = True
+                break
+            if ch in ('W', 'X'):
+                separate_value = idx == len(flags) - 1
+                break
+        if stop_short:
+            break
+        remaining = remaining[2:] if separate_value else remaining[1:]
+    return remaining
+
+
+def _matches_bundle_executable(path: Path, bundle_executable: str) -> bool:
+    """Match a macOS bundle executable directly or via a symlink inside `Contents/MacOS` (MAC-LIVE-1)."""
+    if path.name == bundle_executable:
+        return True
+    try:
+        if not path.is_symlink():
+            return False
+        raw_target = os.readlink(path)
+        target_path = Path(raw_target)
+        if not target_path.is_absolute():
+            target_path = path.parent / target_path
+        normalized_target = Path(os.path.normpath(str(target_path)))
+        normalized_macos = Path(os.path.normpath(str(path.parent)))
+        if normalized_target.parent == normalized_macos and normalized_target.name == bundle_executable:
+            return True
+        resolved = path.resolve(strict=True)
+        if resolved.parent == path.parent.resolve(strict=True) and resolved.name == bundle_executable:
+            return True
+    except OSError:
+        return False
+    return False
+
+
+def _macos_bundle_classification(executable: str) -> tuple[str | None, bool]:
+    """Return `(matched_bundle_id, is_bundle_executable)` for a macOS `.app/Contents/MacOS/...` path."""
     if '/Contents/MacOS/' not in executable:
-        return None
+        return None, False
     path = Path(executable)
     contents = path.parent.parent
     if not path.is_absolute() or path.parent.name != 'MacOS' or contents.name != 'Contents' or contents.parent.suffix != '.app':
-        return None
+        return None, False
     try:
         with (contents / 'Info.plist').open('rb') as handle:
             info = plistlib.load(handle)
     except (OSError, ValueError, ExpatError, plistlib.InvalidFileException):
-        return None
-    if isinstance(info, dict) and info.get('CFBundleExecutable') == path.name:
-        identifier = info.get('CFBundleIdentifier')
-        if isinstance(identifier, str) and identifier in MACOS_DESKTOP_BUNDLES:
-            return identifier
-    return None
+        return None, False
+    if not isinstance(info, dict):
+        return None, False
+    bundle_executable = info.get('CFBundleExecutable')
+    identifier = info.get('CFBundleIdentifier')
+    if not isinstance(bundle_executable, str) or not _matches_bundle_executable(path, bundle_executable):
+        return None, False
+    if isinstance(identifier, str) and identifier in MACOS_DESKTOP_BUNDLES:
+        return identifier, True
+    if isinstance(identifier, str) and identifier:
+        return None, True
+    return None, False
+
+
+def _macos_desktop_bundle(executable: str) -> str | None:
+    """Identify a tracked macOS bundle's main executable regardless of installed name, location, or symlink."""
+    bundle_id, _ = _macos_bundle_classification(executable)
+    return bundle_id
 
 
 def _macos_launch_times(bundles: dict[int, str]) -> dict[int, int]:
@@ -159,6 +355,301 @@ def _ancestor_pids(pid: int, parents: dict[int, int]) -> set[int]:
     return result
 
 
+def _is_under_windows_root(executable: str, root: str | None) -> bool:
+    if not root or not ntpath.isabs(root) or not executable or not ntpath.isabs(executable):
+        return False
+    norm_root = ntpath.normcase(ntpath.normpath(root))
+    norm_exe = ntpath.normcase(ntpath.normpath(executable))
+    return norm_exe.startswith(norm_root + '\\')
+
+
+def classify_windows_process_candidate(
+    row: Mapping[str, Any],
+    *,
+    parent_executable: str = '',
+    codex_root: str | None = None,
+) -> WindowsProcessCandidate:
+    """Stage 1 Windows process classification (W-REQ-7).
+
+    Separates candidate identity (`ExecutablePath`, `ProductName`, Appx package root, parent)
+    from action verification. Never grants shutdown authority on its own.
+    """
+    pid = int(row['ProcessId'])
+    executable = str(row.get('ExecutablePath') or row.get('Name') or '')
+    stem = ntpath.basename(executable).lower().removesuffix('.exe')
+    product = str(row.get('ProductName') or '').strip().casefold()
+    command = row.get('CommandLine')
+    root = codex_root if codex_root is not None else row.get('CodexRoot')
+    packaged = _is_under_windows_root(executable, root if isinstance(root, str) else None)
+    same_exe_as_parent = bool(
+        parent_executable
+        and executable
+        and ntpath.normcase(parent_executable) == ntpath.normcase(executable)
+    )
+    chromium_helper = same_exe_as_parent or _has_chromium_type_flag(command)
+
+    if stem == 'chatgpt':
+        if packaged or product in DESKTOP_PRODUCTS['chatgpt']:
+            role = 'helper' if chromium_helper else 'desktop'
+            return WindowsProcessCandidate(pid, 'codex', role, executable, product, packaged=packaged)
+        return WindowsProcessCandidate(pid, None, 'unrelated', executable, product)
+
+    if stem == 'codex-computer-use':
+        in_codex_cua = '.codex\\computer-use\\' in ntpath.normcase(executable)
+        if packaged or product in _CODEX_CUA_PRODUCTS or in_codex_cua:
+            role = 'helper' if chromium_helper else 'desktop'
+            return WindowsProcessCandidate(pid, 'codex', role, executable, product, packaged=packaged)
+        return WindowsProcessCandidate(
+            pid,
+            'codex',
+            'unknown',
+            executable,
+            product,
+            detail='Unverified codex-computer-use.exe product metadata',
+        )
+
+    if stem == 'claude':
+        if product in DESKTOP_PRODUCTS['claude']:
+            role = 'helper' if chromium_helper else 'desktop'
+            return WindowsProcessCandidate(pid, 'claude', role, executable, product)
+        if product == 'claude code':
+            return WindowsProcessCandidate(pid, 'claude', 'cli', executable, product)
+        if product:
+            return WindowsProcessCandidate(pid, None, 'unrelated', executable, product)
+        return WindowsProcessCandidate(
+            pid,
+            'claude',
+            'unknown',
+            executable,
+            product,
+            detail='Cannot distinguish Claude desktop from Claude Code',
+        )
+
+    if stem == 'codex':
+        return WindowsProcessCandidate(pid, 'codex', 'cli', executable, product, packaged=packaged)
+
+    if stem == 'antigravity':
+        if product in DESKTOP_PRODUCTS['antigravity']:
+            role = 'helper' if chromium_helper else 'desktop'
+            return WindowsProcessCandidate(pid, 'antigravity', role, executable, product)
+        if product:
+            return WindowsProcessCandidate(pid, None, 'unrelated', executable, product)
+        return WindowsProcessCandidate(
+            pid,
+            'antigravity',
+            'unknown',
+            executable,
+            product,
+            detail='Unverified Antigravity.exe product metadata',
+        )
+
+    if stem == 'aside':
+        if product in DESKTOP_PRODUCTS['aside']:
+            role = 'helper' if chromium_helper else 'desktop'
+            return WindowsProcessCandidate(pid, 'aside', role, executable, product)
+        if product:
+            return WindowsProcessCandidate(pid, None, 'unrelated', executable, product)
+        return WindowsProcessCandidate(
+            pid,
+            'aside',
+            'unknown',
+            executable,
+            product,
+            detail='Unverified Aside.exe product metadata',
+        )
+
+    if stem == 'aside-daemon':
+        in_aside_dir = 'aside' in ntpath.dirname(executable).lower()
+        if product in DESKTOP_PRODUCTS['aside'] or in_aside_dir:
+            return WindowsProcessCandidate(pid, 'aside', 'daemon', executable, product)
+        return WindowsProcessCandidate(
+            pid,
+            'aside',
+            'unknown',
+            executable,
+            product,
+            detail='Unverified aside-daemon.exe metadata',
+        )
+
+    if stem == 'aside-memory-engine':
+        if product in DESKTOP_PRODUCTS['aside']:
+            return WindowsProcessCandidate(pid, 'aside', 'helper', executable, product)
+        return WindowsProcessCandidate(
+            pid,
+            'aside',
+            'unknown',
+            executable,
+            product,
+            detail='Unverified aside-memory-engine.exe helper; not targeted for shutdown',
+        )
+
+    if stem == 'language_server':
+        return WindowsProcessCandidate(
+            pid,
+            None,
+            'unknown',
+            executable,
+            product,
+            detail='Unverified language_server.exe helper; not targeted for shutdown',
+        )
+
+    for host in locations.NATIVE_HOOK_PLATFORMS:
+        if stem.startswith((host + ' helper', host + ' (')):
+            return WindowsProcessCandidate(pid, host, 'helper', executable, product)
+
+    return WindowsProcessCandidate(pid, None, 'unrelated', executable, product)
+
+
+def verify_windows_process_for_action(
+    candidate: WindowsProcessCandidate,
+    row: Mapping[str, Any],
+    *,
+    expected_session_id: int | None = None,
+    parent_started: int | None = None,
+    verified_argv: Sequence[str] | None = None,
+    affected_hosts: Collection[str] | None = None,
+) -> WindowsProcessActionDecision:
+    """Stage 2 Windows pre-action verification (W-REQ-7).
+
+    Verifies PID + StartTime, SessionId, parent start-order, verified argv, and
+    resource intersection before allowing any shutdown action. Unverified helpers
+    remain `unknown` and are never targeted for shutdown.
+    """
+    if candidate.role == 'unrelated':
+        return WindowsProcessActionDecision(candidate.pid, None, 'unrelated', 'skip', detail=candidate.detail)
+    if candidate.role == 'unknown':
+        return WindowsProcessActionDecision(
+            candidate.pid,
+            candidate.host,
+            'unknown',
+            'unknown',
+            detail=candidate.detail or 'Unverified process metadata',
+        )
+    if affected_hosts is not None and candidate.host not in affected_hosts:
+        return WindowsProcessActionDecision(
+            candidate.pid,
+            candidate.host,
+            candidate.role,
+            'skip',
+            detail='Host outside affected shutdown scope',
+        )
+    row_session = row.get('SessionId')
+    if expected_session_id is not None and row_session is not None and row_session != expected_session_id:
+        return WindowsProcessActionDecision(
+            candidate.pid,
+            candidate.host,
+            candidate.role,
+            'unknown',
+            detail='Process belongs to a different Windows session',
+        )
+    raw_started = row.get('StartTime')
+    started = raw_started if type(raw_started) is int and raw_started > 0 else None
+    if parent_started is not None and started is not None and parent_started > started:
+        return WindowsProcessActionDecision(
+            candidate.pid,
+            candidate.host,
+            candidate.role,
+            'manual',
+            started=started,
+            detail='Parent start time is newer than child (possible PID reuse)',
+        )
+    if verified_argv is not None and candidate.role == 'desktop' and _has_chromium_type_flag(None, argv=verified_argv):
+        return WindowsProcessActionDecision(
+            candidate.pid,
+            candidate.host,
+            'helper',
+            'skip',
+            started=started,
+            detail='Chromium helper process',
+        )
+
+    handle = row.get('MainWindowHandle')
+    lookup_error = row.get('WindowLookupError')
+    if candidate.role == 'desktop':
+        if not ntpath.isabs(candidate.executable) or not candidate.executable.lower().endswith('.exe'):
+            return WindowsProcessActionDecision(
+                candidate.pid,
+                candidate.host,
+                'desktop',
+                'manual',
+                detail='Process executable path unavailable',
+            )
+        if type(handle) is not int or lookup_error:
+            return WindowsProcessActionDecision(
+                candidate.pid,
+                candidate.host,
+                'desktop',
+                'manual',
+                detail='Main-window lookup unavailable: ' + str(lookup_error or 'no result'),
+            )
+        if started is None:
+            return WindowsProcessActionDecision(
+                candidate.pid,
+                candidate.host,
+                'desktop',
+                'manual',
+                detail='Process start time unavailable',
+            )
+        return WindowsProcessActionDecision(
+            candidate.pid,
+            candidate.host,
+            'desktop',
+            'desktop_close',
+            started=started,
+            desktop_app=DesktopApp(candidate.executable, started),
+        )
+
+    if candidate.role == 'cli':
+        if type(handle) is not int or lookup_error:
+            return WindowsProcessActionDecision(
+                candidate.pid,
+                candidate.host,
+                'cli',
+                'manual',
+                detail='Main-window lookup unavailable: ' + str(lookup_error or 'no result'),
+            )
+        if not ntpath.isabs(candidate.executable) or started is None:
+            return WindowsProcessActionDecision(
+                candidate.pid, candidate.host, 'cli', 'manual',
+                detail='Process start time unavailable' if started is None else 'Process executable path unavailable',
+            )
+        if handle == 0:
+            return WindowsProcessActionDecision(
+                candidate.pid,
+                candidate.host,
+                'cli',
+                'force_backend',
+                started=started,
+            )
+        return WindowsProcessActionDecision(
+            candidate.pid,
+            candidate.host,
+            'cli',
+            'desktop_close',
+            started=started,
+            desktop_app=DesktopApp(candidate.executable, started),
+        )
+
+    if candidate.role == 'daemon':
+        return WindowsProcessActionDecision(
+            candidate.pid,
+            candidate.host,
+            'daemon',
+            'manual',
+            started=started,
+            detail='Daemon lifecycle is owned by its host app or participant',
+        )
+
+    return WindowsProcessActionDecision(
+        candidate.pid,
+        candidate.host,
+        'helper',
+        'skip',
+        started=started,
+        detail='Helper process is not targeted directly',
+    )
+
+
 def _windows_codex_owners(pid: int, executables: dict[int, str], parents: dict[int, int],
                           packages: dict[int, str]) -> list[int]:
     """Follow only the desktop and utility processes that own this packaged Codex backend."""
@@ -208,13 +699,13 @@ def _windows_process_command(command: str, *, executable: str | None = None) -> 
 
 
 def _windows_process_rows(include_desktops: bool) -> list[dict]:
-    """Use the current session's live process metadata and the registered Codex package."""
-    desktop_names = ','.join(f'"{name}.exe"' for name in DESKTOP_PRODUCTS) if include_desktops else ''
+    """Inspect live Windows process metadata across sessions and the registered Codex package."""
+    inspected_names = ','.join(f'"{name}"' for name in WINDOWS_INSPECTED_EXECUTABLES) if include_desktops else ''
     command = """
 $session = (Get-Process -Id $PID).SessionId
-$rows = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {$_.SessionId -eq $session})
+$rows = @(Get-CimInstance Win32_Process -ErrorAction Stop)
 $root = $null
-if ($rows.Name -contains "ChatGPT.exe") {
+if ($rows.Name -contains "ChatGPT.exe" -or $rows.Name -contains "codex-computer-use.exe") {
     try {
         $root = Get-AppxPackage -Name OpenAI.Codex -ErrorAction Stop |
             Where-Object {$_.PackageFamilyName -eq "OpenAI.Codex_2p2nqsd0c76g0"} |
@@ -235,12 +726,14 @@ $rows | ForEach-Object {
         }
     } catch { $failure = $_.Exception.Message }
     [pscustomobject]@{
-        ProcessId=$row.ProcessId; ParentProcessId=$row.ParentProcessId; Name=$row.Name
-        ExecutablePath=$row.ExecutablePath; CommandLine=$row.CommandLine; ProductName=$product
-        CodexRoot=$root; MainWindowHandle=$handle; StartTime=$started; WindowLookupError=$failure
+        ProcessId=$row.ProcessId; ParentProcessId=$row.ParentProcessId; SessionId=$row.SessionId
+        CurrentSessionId=$session
+        Name=$row.Name; ExecutablePath=$row.ExecutablePath; CommandLine=$row.CommandLine
+        ProductName=$product; CodexRoot=$root; MainWindowHandle=$handle; StartTime=$started
+        WindowLookupError=$failure
     }
 } | ConvertTo-Json -Compress
-""" % desktop_names
+""" % inspected_names
     result = _windows_process_command(command)
     if not result.ok:
         raise ValueError(result.stderr or 'Windows process discovery failed')
@@ -248,14 +741,147 @@ $rows | ForEach-Object {
     return [rows] if isinstance(rows, dict) else rows
 
 
-def observe_writers(platforms, *, platform: str | None = None,
-                    include_desktops: bool = False) -> dict[str, WriterObservation]:
-    """Observe supported host processes and surviving host ledger/hook CLIs.
+def _norm_slash_path(value: str | Path) -> str:
+    text = str(value).replace('\\', '/')
+    if not text:
+        return ''
+    return posixpath.normpath(text)
 
-    The OS inventory covers the current POSIX user or Windows session. Missing CLI identity remains
-    unknown. This snapshot neither tracks process history nor proves that no writer can start after
-    the observation. Only installation asks for a separate desktop group. Record movement and
-    cleanup check the selected hosts alone.
+
+def _is_managed_adapter_script(script: str, host: str) -> bool:
+    """Match the active checkout or the verified bytes of a registered installation or project."""
+    from installer import adapter_inventory, adapter_model, adapter_transaction
+
+    path = Path(script)
+    if not path.is_absolute() or '..' in path.parts:
+        return False
+    try:
+        source = runner.REPO_ROOT / 'platforms' / host / ('intent.py' if host == 'antigravity' else 'sync.py')
+        if path == source and source.is_file() and not source.is_symlink():
+            return True
+        home = locations.record_root().parent
+        relative = adapter_model.INTENT if host == 'antigravity' else adapter_model.READER
+        if path == home / relative:
+            raw = adapter_inventory.read_local(home / adapter_model.MANIFEST, home)
+            registration = adapter_inventory.load_manifest(raw, home)
+            if not any(item.split(':')[0] == host for item in registration['profiles']):
+                return False
+            root = home
+        else:
+            relative = adapter_model.PROJECT_INTENT if host == 'antigravity' else adapter_model.PROJECT_ASIDE_SYNC
+            if len(path.parents) < 3 or path != path.parents[2] / relative:
+                return False
+            root = path.parents[2]
+            raw = adapter_inventory.read_local(root / adapter_model.PROJECT_MANIFEST, root)
+            registration = adapter_transaction.load_project_manifest(raw, {})
+            if host not in registration['hosts']:
+                return False
+        content = adapter_inventory.read_local(path, root)
+        return content is not None and adapter_transaction.digest(content) == registration['files'].get(relative)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return False
+
+
+def _matches_python_executable(observed: str, registered: str) -> bool:
+    """A macOS framework launcher execs Python.app from its own interpreter version."""
+    actual, expected = Path(observed), Path(registered).resolve(strict=True)
+    if actual.samefile(expected):
+        return True
+    if sys.platform != 'darwin' or expected.parent.name != 'bin':
+        return False
+    version = expected.parent.parent
+    if version.parent.name != 'Versions' or version.parent.parent.name != 'Python.framework':
+        return False
+    return actual.samefile(version / 'Resources/Python.app/Contents/MacOS/Python')
+
+
+def _references_aside_watcher(argv: Sequence[str], managed_watchers: Collection, *, windows: bool) -> bool:
+    from installer import aside_participant
+
+    return '--watch-profile' in argv and any(
+        aside_participant._same_path_text(value, item.lifetime_file, windows=windows)
+        for option, value in zip(argv, argv[1:]) if option == '--lifetime-file'
+        for item in managed_watchers if isinstance(item, aside_participant.AsideWatcherParticipant)
+    )
+
+
+def _is_managed_aside_watcher(argv: Sequence[str], pid: int, managed_watchers: Collection, *, windows_row=None) -> bool:
+    """Only a registered participant can account for a live reader before the stop phase."""
+    from installer import aside_participant
+
+    for item in managed_watchers:
+        if not isinstance(item, aside_participant.AsideWatcherParticipant) or not item.python_executable:
+            continue
+        if not aside_participant._matches_watcher_tokens(
+                argv, profile=item.profile, lifetime_file=item.lifetime_file, script=item.script,
+                token=item.token, windows=windows_row is not None):
+            continue
+        try:
+            if windows_row is not None:
+                aside_participant._verify_windows_watcher(pid, windows_row, argv[0], item.python_executable)
+            else:
+                aside_participant._verify_interpreter(pid, argv[0], item.python_executable)
+            if item.acknowledges_process(pid):
+                return True
+        except (OSError, ValueError, aside_participant.AsideServiceError):
+            continue
+    return False
+
+
+def _attribute_script_host(argv: list[str], name: str, args: list[str]) -> tuple[str | None, str, bool]:
+    """Identify the host and script basename for a live Python or Node process without regex (PX-14, B-03).
+
+    Returns `(host, script_basename, is_ghost_alice_script)`.
+    """
+    if not args:
+        return None, '', False
+    script = args[0].replace('\\', '/')
+    script_name = ntpath.basename(script)
+    if name == 'node' and script_name in locations.NATIVE_HOOK_PLATFORMS:
+        return script_name, script_name, True
+    if script.endswith('/@openai/codex/bin/codex.js'):
+        return 'codex', script_name, True
+    if script.endswith('/@anthropic-ai/claude-code/cli.js'):
+        return 'claude', script_name, True
+    if script_name == 'hook_profile_gate.py':
+        # Pass argv directly without shlex.join() round-trip (F-03, PX-14).
+        parsed = hook_definitions.parse_hook_runner_argv(argv)
+        if parsed is None:
+            parsed = hook_definitions.parse_hook_runner_argv([argv[0], *args])
+        return (parsed or {}).get('platform'), script_name, True
+    if script_name == 'intent.py':
+        if _is_managed_adapter_script(script, 'antigravity'):
+            return 'antigravity', script_name, True
+        return None, script_name, False
+    if script_name in ('aside_sync.py', 'sync.py'):
+        if _is_managed_adapter_script(script, 'aside'):
+            return 'aside', script_name, True
+        return None, script_name, False
+    if script_name in _LEDGER_CLI_SCRIPTS:
+        # A parent app does not establish the CLI's environment-bound or default record host.
+        host = next((arg.split('=', 1)[1] for arg in args[1:] if arg.startswith('--platform=')), None)
+        if '--platform' in args:
+            index = args.index('--platform') + 1
+            host = args[index] if index < len(args) else None
+        return host, script_name, True
+    return None, script_name, False
+
+
+def observe_writers(
+    platforms,
+    *,
+    platform: str | None = None,
+    include_desktops: bool = False,
+    desktop_hosts: Collection[str] | None = None,
+    exclude_managed_watchers: bool = False,
+    managed_watchers: Collection = (),
+) -> dict[str, WriterObservation]:
+    """Observe supported 4-host processes and surviving host ledger/hook CLIs.
+
+    The OS inventory covers the current POSIX user or Windows processes. Missing CLI identity or
+    unverified Windows host candidates remain `unknown`. This snapshot neither tracks process history
+    nor proves that no writer can start after the observation. Only installation asks for a separate
+    desktop group. Record movement and cleanup check the selected hosts alone.
     """
     selected = tuple(dict.fromkeys(platforms))
     if not selected:
@@ -268,21 +894,33 @@ def observe_writers(platforms, *, platform: str | None = None,
     windows_owners = {}
     windows_products = {}
     windows_packages = {}
+    windows_rows_by_pid: dict[int, dict[str, Any]] = {}
+    expected_session_id: int | None = None
+    inspect_products = False
     linux_desktops = None
     try:
         if platform == 'win32':
             processes = []
-            native = {host + '.exe' for host in hook_definitions.SUPPORTED_PLATFORMS}
-            for row in _windows_process_rows(include_desktops):
+            native = {host + '.exe' for host in locations.NATIVE_HOOK_PLATFORMS}
+            inspect_products = include_desktops or any(
+                host not in locations.NATIVE_HOOK_PLATFORMS for host in selected
+            )
+            win_rows = _windows_process_rows(inspect_products)
+            for row in win_rows:
+                if expected_session_id is None and type(row.get('CurrentSessionId')) is int:
+                    expected_session_id = row['CurrentSessionId']
+            for row in win_rows:
                 pid = int(row['ProcessId'])
                 executable = row.get('ExecutablePath') or row['Name']
                 processes.append((pid, int(row['ParentProcessId']), executable, row.get('CommandLine')))
+                windows_rows_by_pid[pid] = row
                 windows_products[pid] = (row.get('ProductName') or '').strip().casefold()
                 root = row.get('CodexRoot')
-                if root and ntpath.isabs(root):
-                    root = ntpath.normcase(ntpath.normpath(root))
-                    if ntpath.normcase(ntpath.normpath(executable)).startswith(root + '\\'):
-                        windows_packages[pid] = root
+                if isinstance(root, str) and _is_under_windows_root(executable, root):
+                    windows_packages[pid] = ntpath.normcase(ntpath.normpath(root))
+                row_session = row.get('SessionId')
+                if expected_session_id is not None and row_session is not None and row_session != expected_session_id:
+                    continue
                 handle, started = row.get('MainWindowHandle'), row.get('StartTime')
                 if type(handle) is not int or row.get('WindowLookupError'):
                     manual[pid] = 'Main-window lookup unavailable: ' + (row.get('WindowLookupError') or 'no result')
@@ -291,6 +929,8 @@ def observe_writers(platforms, *, platform: str | None = None,
                     windows_started[pid] = started
                 if handle:
                     windows_visible.add(pid)
+                    if pid not in windows_started or not ntpath.isabs(executable):
+                        manual[pid] = 'Process start time or executable path unavailable'
                 if handle == 0:
                     # Interpreters may be writing records. Only native backends can be force stopped.
                     if ntpath.basename(executable).lower() not in native:
@@ -301,6 +941,10 @@ def observe_writers(platforms, *, platform: str | None = None,
                         manual[pid] = 'Process start time unavailable'
                     else:
                         windows_force[pid] = started
+            if expected_session_id is None and os.getpid() in windows_rows_by_pid:
+                self_session = windows_rows_by_pid[os.getpid()].get('SessionId')
+                if type(self_session) is int:
+                    expected_session_id = self_session
         elif platform in ('darwin', 'linux'):
             result = runner.run_command(['ps', '-ww', '-U', str(os.getuid()), '-o', 'pid=,ppid=,comm='], capture=True)
             if not result.ok:
@@ -319,87 +963,283 @@ def observe_writers(platforms, *, platform: str | None = None,
         return {host: WriterObservation('unknown', str(exc)) for host in selected}
 
     running = {host: set() for host in selected}
+    host_unknown: dict[str, list[str]] = {host: [] for host in selected}
     executables = {pid: executable for pid, _, executable, _ in processes}
     programs = {pid: ntpath.basename(executable) for pid, executable in executables.items()}
     parents = {pid: parent for pid, parent, _, _ in processes}
     ancestors = _ancestor_pids(os.getpid(), parents)
     apps = {}
     desktops = {}
+    if platform == 'win32':
+        # Windowed CLIs need the same instance proof as windowed desktop applications.
+        desktops.update({pid: DesktopApp(executables[pid], windows_started[pid])
+                         for pid in windows_visible if pid not in manual})
     desktop_pids = set()
     unknown = []
+    writer_scope = frozenset(selected)
+    desktop_scope = (
+        affected_shutdown_hosts(desktop_hosts)
+        if desktop_hosts is not None
+        else frozenset(locations.PROCESS_OBSERVATION_HOSTS)
+    )
+
     for pid, parent, executable, command in processes:
         if platform == 'darwin':
-            bundle = _macos_desktop_bundle(executable)
+            bundle, is_bundle_exe = _macos_bundle_classification(executable)
             if bundle:
                 host = MACOS_DESKTOP_BUNDLES[bundle]
                 if include_desktops:
-                    desktop_pids.add(pid)
-                    apps[pid] = bundle
+                    if desktop_hosts is None or host in desktop_hosts:
+                        desktop_pids.add(pid)
+                        apps[pid] = bundle
                 elif host in running:
                     running[host].add(pid)
                     apps[pid] = bundle
                 continue
+            if is_bundle_exe:
+                # Distinct non-owned macOS app bundle (e.g. Claude Code URL Handler.app):
+                # never misclassify by bare executable basename (MAC-LIVE-1).
+                continue
+
         name = ntpath.basename(executable).lower().removesuffix('.exe')
-        if include_desktops and name in DESKTOP_PRODUCTS:
-            if platform == 'win32':
-                product = windows_products[pid]
-                packaged = name == 'chatgpt' and pid in windows_packages
-                if not packaged and product not in DESKTOP_PRODUCTS[name]:
-                    if name == 'claude':
-                        # Claude Code and the desktop share a filename. Missing product
-                        # metadata must not turn an unrecognized app into a force-only CLI.
-                        if product != 'claude code':
+        if platform == 'win32':
+            row = windows_rows_by_pid[pid]
+            candidate = classify_windows_process_candidate(
+                row,
+                parent_executable=executables.get(parent, ''),
+                codex_root=windows_packages.get(pid),
+            )
+            row_parent_started = windows_started.get(parent)
+            row_argv = _split_windows_cmdline_tokens(command) if command else None
+            row_session = row.get('SessionId')
+            if expected_session_id is not None and row_session is not None and row_session != expected_session_id:
+                windows_force.pop(pid, None)
+                if candidate.role != 'unrelated' and candidate.host in running:
+                    decision = verify_windows_process_for_action(
+                        candidate,
+                        row,
+                        expected_session_id=expected_session_id,
+                        parent_started=row_parent_started,
+                        verified_argv=row_argv,
+                        affected_hosts=writer_scope | (desktop_scope if include_desktops else frozenset()),
+                    )
+                    host_unknown[candidate.host].append(
+                        f'PID {pid}: {decision.detail or "Process belongs to a different Windows session"}'
+                    )
+                continue
+            if include_desktops and name in DESKTOP_PRODUCTS:
+                desktop_allowed = desktop_hosts is None or candidate.host in desktop_hosts
+                if candidate.role == 'unrelated':
+                    continue
+                if candidate.role == 'cli':
+                    if name == 'claude' and 'claude' in running:
+                        decision = verify_windows_process_for_action(
+                            candidate,
+                            row,
+                            expected_session_id=expected_session_id,
+                            parent_started=row_parent_started,
+                            verified_argv=row_argv,
+                            affected_hosts=writer_scope,
+                        )
+                        if decision.action == 'unknown':
                             windows_force.pop(pid, None)
-                            manual.setdefault(pid, 'Cannot distinguish Claude desktop from Claude Code')
-                        if name in running:
-                            running[name].add(pid)
+                            host_unknown['claude'].append(f'PID {pid}: {decision.detail}')
+                            continue
+                        if decision.action == 'manual':
+                            windows_force.pop(pid, None)
+                            manual.setdefault(pid, decision.detail or 'Process verification requires manual exit')
+                        running['claude'].add(pid)
+                    continue
+                if candidate.role == 'unknown':
+                    windows_force.pop(pid, None)
+                    if name == 'claude':
+                        manual.setdefault(pid, 'Cannot distinguish Claude desktop from Claude Code')
+                        if 'claude' in running:
+                            running['claude'].add(pid)
+                    elif candidate.host in running:
+                        decision = verify_windows_process_for_action(
+                            candidate,
+                            row,
+                            expected_session_id=expected_session_id,
+                            parent_started=row_parent_started,
+                            verified_argv=row_argv,
+                            affected_hosts=writer_scope,
+                        )
+                        host_unknown[candidate.host].append(
+                            f'PID {pid}: {decision.detail or candidate.detail or "Unverified process metadata"}'
+                        )
                     continue
                 windows_force.pop(pid, None)
-                if not ntpath.isabs(executable) or not executable.lower().endswith('.exe'):
-                    desktop_pids.add(pid)
-                    manual[pid] = 'Process executable path unavailable'
-                    continue
-                if (ntpath.normcase(executables.get(parent, '')) == ntpath.normcase(executable)
-                        or (pid not in windows_visible and not command)
-                        or re.search(r'(?:^|\s)"?--type=', command or '')):
+                if candidate.role == 'helper' or (pid not in windows_visible and not command):
                     # A windowless helper may outlive its parent. With no command line only
                     # the verified package relationship below can establish a supervisor.
                     continue
+                if not desktop_allowed:
+                    continue
+                decision = verify_windows_process_for_action(
+                    candidate,
+                    row,
+                    expected_session_id=expected_session_id,
+                    parent_started=row_parent_started,
+                    verified_argv=row_argv,
+                    affected_hosts=desktop_scope,
+                )
+                if decision.action == 'skip':
+                    continue
+                if decision.action == 'unknown':
+                    if candidate.host in running:
+                        host_unknown[candidate.host].append(f'PID {pid}: {decision.detail}')
+                    continue
                 desktop_pids.add(pid)
-                if pid in windows_started:
-                    desktops[pid] = DesktopApp(executable, windows_started[pid])
+                if decision.action == 'desktop_close' and decision.desktop_app is not None:
+                    desktops[pid] = decision.desktop_app
                     manual.pop(pid, None)
                 else:
-                    manual.setdefault(pid, 'Process start time unavailable')
+                    manual[pid] = decision.detail or manual.get(pid, 'Process start time unavailable')
                 continue
-            if platform == 'linux':
-                try:
-                    if linux_desktops is None:
-                        linux_desktops = _linux_desktop_executables()
-                    instance = _linux_process(pid)
-                    if Path(instance.identity) in linux_desktops:
-                        if not any(arg.startswith('--type=') for arg in _process_argv(pid, platform)[1:]):
+            if include_desktops and candidate.role == 'desktop' and name == 'codex-computer-use':
+                windows_force.pop(pid, None)
+                if desktop_hosts is None or candidate.host in desktop_hosts:
+                    decision = verify_windows_process_for_action(
+                        candidate,
+                        row,
+                        expected_session_id=expected_session_id,
+                        parent_started=row_parent_started,
+                        verified_argv=row_argv,
+                        affected_hosts=desktop_scope,
+                    )
+                    if decision.action == 'skip':
+                        continue
+                    if decision.action == 'unknown':
+                        if candidate.host in running:
+                            host_unknown[candidate.host].append(f'PID {pid}: {decision.detail}')
+                        continue
+                    desktop_pids.add(pid)
+                    if decision.action == 'desktop_close' and decision.desktop_app is not None:
+                        desktops[pid] = decision.desktop_app
+                        manual.pop(pid, None)
+                    else:
+                        manual[pid] = decision.detail or manual.get(pid, 'Process start time unavailable')
+                continue
+            if candidate.role == 'daemon' and candidate.host in running:
+                windows_force.pop(pid, None)
+                decision = verify_windows_process_for_action(
+                    candidate,
+                    row,
+                    expected_session_id=expected_session_id,
+                    parent_started=row_parent_started,
+                    verified_argv=row_argv,
+                    affected_hosts=writer_scope,
+                )
+                if decision.action == 'unknown':
+                    host_unknown[candidate.host].append(f'PID {pid}: {decision.detail}')
+                    continue
+                running[candidate.host].add(pid)
+                manual.setdefault(pid, decision.detail or 'Daemon lifecycle is owned by its host app or participant')
+                continue
+            if candidate.role == 'desktop' and not include_desktops and candidate.host in running and name != 'chatgpt':
+                decision = verify_windows_process_for_action(
+                    candidate,
+                    row,
+                    expected_session_id=expected_session_id,
+                    parent_started=row_parent_started,
+                    verified_argv=row_argv,
+                    affected_hosts=writer_scope,
+                )
+                if decision.action == 'desktop_close':
+                    running[candidate.host].add(pid)
+                elif decision.action == 'manual':
+                    windows_force.pop(pid, None)
+                    running[candidate.host].add(pid)
+                    manual.setdefault(pid, decision.detail or 'Process verification requires manual exit')
+                elif decision.action == 'unknown':
+                    windows_force.pop(pid, None)
+                    host_unknown[candidate.host].append(f'PID {pid}: {decision.detail}')
+                continue
+            if candidate.role == 'unknown':
+                if name == 'claude' and not inspect_products:
+                    pass  # ProductName was not queried for native-only inventory; fall through.
+                else:
+                    windows_force.pop(pid, None)
+                    if candidate.host in running:
+                        decision = verify_windows_process_for_action(
+                            candidate,
+                            row,
+                            expected_session_id=expected_session_id,
+                            parent_started=row_parent_started,
+                            verified_argv=row_argv,
+                            affected_hosts=writer_scope,
+                        )
+                        host_unknown[candidate.host].append(
+                            f'PID {pid}: {decision.detail or candidate.detail or "Unverified process metadata"}'
+                        )
+                    continue
+            if candidate.role == 'cli' and candidate.host in running:
+                decision = verify_windows_process_for_action(
+                    candidate,
+                    row,
+                    expected_session_id=expected_session_id,
+                    parent_started=row_parent_started,
+                    verified_argv=row_argv,
+                    affected_hosts=writer_scope,
+                )
+                if decision.action == 'unknown':
+                    windows_force.pop(pid, None)
+                    host_unknown[candidate.host].append(f'PID {pid}: {decision.detail}')
+                    continue
+                if decision.action == 'manual':
+                    windows_force.pop(pid, None)
+                    manual.setdefault(pid, decision.detail or 'Process verification requires manual exit')
+                running[candidate.host].add(pid)
+                continue
+
+        if include_desktops and platform == 'linux' and name in DESKTOP_PRODUCTS:
+            try:
+                if linux_desktops is None:
+                    linux_desktops = _linux_desktop_executables()
+                instance = _linux_process(pid)
+                if Path(instance.identity) in linux_desktops:
+                    if not any(arg.startswith('--type=') for arg in _process_argv(pid, platform)[1:]):
+                        host_for_name = DESKTOP_PRODUCT_HOST.get(name)
+                        if desktop_hosts is None or host_for_name in desktop_hosts:
                             desktop_pids.add(pid)
                             desktops[pid] = instance
-                        continue
-                except (FileNotFoundError, ProcessLookupError):
                     continue
-                except (OSError, ValueError, IndexError) as exc:
-                    manual[pid] = str(exc)
-                    desktop_pids.add(pid)
-                    continue
-        for host in hook_definitions.SUPPORTED_PLATFORMS:
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except (OSError, ValueError, IndexError) as exc:
+                manual[pid] = str(exc)
+                desktop_pids.add(pid)
+                continue
+
+        for host in locations.NATIVE_HOOK_PLATFORMS:
             if name == host or name.startswith((host + ' helper', host + ' (')):
                 if host in running:
                     running[host].add(pid)
+
     for pid, _, executable, command in processes:
         name = ntpath.basename(executable).lower().removesuffix('.exe')
-        if not re.fullmatch(r'python(?:w|3(?:\.[0-9]+)?)?|node', name):
+        if not _is_script_runtime_name(name):
+            if (platform == 'win32' and 'aside' in host_unknown and managed_watchers
+                    and isinstance(command, str) and '--watch-profile' in command
+                    and _references_aside_watcher(_split_windows_cmdline_tokens(command), managed_watchers, windows=True)):
+                host_unknown['aside'].append(f'PID {pid}: unverified Aside watcher interpreter')
             continue
+        other_windows_session = False
+        if platform == 'win32':
+            row_session = windows_rows_by_pid[pid].get('SessionId')
+            if expected_session_id is not None and row_session is not None and row_session != expected_session_id:
+                other_windows_session = True
+                if not command and row_session == 0:
+                    continue
         try:
-            argv = ([arg.strip('"') for arg in shlex.split(command, posix=False)]
-                    if platform == 'win32' and command else _process_argv(pid, platform)
-                    if platform != 'win32' else [])
+            argv = (
+                _split_windows_cmdline_tokens(command)
+                if platform == 'win32' and command
+                else _process_argv(pid, platform)
+                if platform != 'win32'
+                else []
+            )
             if not argv:
                 raise ValueError('Process arguments are unavailable')
         except (FileNotFoundError, ProcessLookupError):
@@ -407,49 +1247,40 @@ def observe_writers(platforms, *, platform: str | None = None,
         except (OSError, ValueError) as exc:
             unknown.append(f'PID {pid}: {exc}')
             continue
-        args = argv[1:]
-        if name != 'node':
-            # -W/-X consume the rest of their option group, or the next argument.
-            # -c/-m start a different execution form rather than a script path.
-            while args and args[0].startswith('-'):
-                option = args[0]
-                argument_option = re.search('[cmWX]', option[1:]) if not option.startswith('--') else None
-                if option == '-' or (argument_option and argument_option.group() in ('c', 'm')):
-                    break
-                separate_value = (option == '--check-hash-based-pycs' or
-                                  (argument_option and argument_option.end() == len(option) - 1))
-                args = args[2:] if separate_value else args[1:]
-                if option == '--':
-                    break
-        if not args:
+        args = argv[1:] if name == 'node' else _strip_python_options(argv[1:])
+        host, script_name, matched = _attribute_script_host(argv, name, args)
+        if not matched:
+            # A plausible adapter with no verified owner cannot be stopped or counted as absent.
+            if 'aside' in host_unknown and _references_aside_watcher(args, managed_watchers, windows=platform == 'win32'):
+                host_unknown['aside'].append(f'PID {pid}: unverified Aside watcher script')
+            if args:
+                spelling = _norm_slash_path(args[0]).lower()
+                for possible, suffixes in (('antigravity', _MANAGED_ANTIGRAVITY_SCRIPT_SUFFIXES),
+                                            ('aside', _MANAGED_ASIDE_SCRIPT_SUFFIXES)):
+                    if possible in host_unknown and spelling.endswith(suffixes):
+                        host_unknown[possible].append(f'PID {pid}: unverified {possible} adapter path')
             continue
-        script = args[0].replace('\\', '/')
-        if name == 'node' and ntpath.basename(script) in hook_definitions.SUPPORTED_PLATFORMS:
-            host = ntpath.basename(script)
-        elif script.endswith('/@openai/codex/bin/codex.js'):
-            host = 'codex'
-        elif script.endswith('/@anthropic-ai/claude-code/cli.js'):
-            host = 'claude'
-        elif ntpath.basename(script) == 'hook_profile_gate.py':
-            parsed = hook_definitions.parse_hook_runner_command(shlex.join([argv[0], *args]))
-            host = (parsed or {}).get('platform')
-        elif ntpath.basename(script) in (ledger_access.LEDGER_PATH.name, 'session_intent_analyzer_hook.py',
-                                       'session_check_cache.py', 'claude_stop_verification_hook.py',
-                                       'pending_merge_precheck_hook.py', 'io_trace_hook.py',
-                                       'response_route.py', 'context_lifecycle.py',
-                                       'completion_assessment.py', 'source_lookup.py'):
-            # A parent app does not establish the CLI's environment-bound or default record host.
-            host = next((arg.split('=', 1)[1] for arg in args[1:] if arg.startswith('--platform=')), None)
-            if '--platform' in args:
-                index = args.index('--platform') + 1
-                host = args[index] if index < len(args) else None
-        else:
+        if (
+            exclude_managed_watchers
+            and host == 'aside'
+            and not other_windows_session
+            and _is_managed_aside_watcher(argv, pid, managed_watchers, windows_row=windows_rows_by_pid.get(pid))
+        ):
             continue
         if host in running:
-            running[host].add(pid)
-            programs[pid] = f'{ntpath.basename(executable)} ({ntpath.basename(script)})'
-        elif host not in hook_definitions.SUPPORTED_PLATFORMS:
+            if other_windows_session:
+                windows_force.pop(pid, None)
+                host_unknown[host].append(
+                    f'PID {pid}: {ntpath.basename(executable)} ({script_name}) belongs to a different Windows session'
+                )
+            else:
+                if host == 'aside' and '--watch-profile' in args and exclude_managed_watchers:
+                    manual[pid] = 'Cannot verify the active Aside watcher registration'
+                running[host].add(pid)
+                programs[pid] = f'{ntpath.basename(executable)} ({script_name})'
+        elif host not in locations.PROCESS_OBSERVATION_HOSTS:
             unknown.append(f'PID {pid}: the ledger CLI host binding is unavailable')
+
     if platform == 'win32' and 'codex' in running:
         for backend in sorted(running['codex']):
             owners = _windows_codex_owners(backend, executables, parents, windows_packages)
@@ -506,8 +1337,8 @@ def observe_writers(platforms, *, platform: str | None = None,
                                    {pid: windows_force[pid] for pid in windows_force.keys() & pids},
                                    {pid: tuple(sorted(children)) for pid, children in windows_owners.items()
                                     if pid in pids}) if pids
-            else WriterObservation('unknown', f'The {host} host adapter is unavailable') if host not in hook_definitions.SUPPORTED_PLATFORMS
-            else WriterObservation('unknown', '; '.join(unknown)) if unknown
+            else WriterObservation('unknown', f'The {host} host adapter is unavailable') if host not in locations.PROCESS_OBSERVATION_HOSTS
+            else WriterObservation('unknown', '; '.join([*host_unknown.get(host, ()), *unknown])) if (host_unknown.get(host) or unknown)
             else WriterObservation('absent', 'No host or participating ledger CLI process was observed')
             for host, pids in running.items()}
 
@@ -535,10 +1366,12 @@ def request_writer_termination(pids, *, desktop_apps: dict[int, DesktopApp] | No
                 for pid, app in desktop_apps.items())):
         raise ValueError('Desktop exit requires the approved application instances')
     windows_force = windows_force or {}
-    if windows_force and (platform != 'win32' or desktop_apps or any(
+    if windows_force and (platform != 'win32' or desktop_apps.keys() & windows_force.keys() or any(
             type(pid) is not int or pid not in selected or type(start) is not int or start <= 0
             for pid, start in windows_force.items())):
         raise ValueError('Forced termination requires approved Windows PIDs and creation times')
+    if platform == 'win32' and set(selected) != (desktop_apps.keys() | windows_force.keys()):
+        raise ValueError('Windows termination requires the approved process creation time for every PID')
     windows_owners = windows_owners or {}
     if any(type(pid) is not int or pid not in desktop_apps for pid in windows_owners):
         raise ValueError('Desktop owners require explicit approval and a creation time')

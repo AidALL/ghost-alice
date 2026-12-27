@@ -51,7 +51,7 @@ class AntigravityReply(unittest.TestCase):
         payload = dict(hookEventName=event, workspacePaths=[str(self.project)], conversationId=self.sid,
                        rootConversationId=self.sid, transcriptPath=str(self.path), lastUserInput=PROMPT)
         if event == "Stop":
-            payload.update(terminationReason="NO_TOOL_CALL", fullyIdle=True)
+            payload.update(terminationReason="NO_TOOL_CALL", fullyIdle=True, continuationActive=False)
         return self.receive({**payload, **changes}, self.project)
 
     def inputs(self):
@@ -82,19 +82,19 @@ class AntigravityReply(unittest.TestCase):
         self.assertEqual((trace["turn_id"], trace["reply_event_id"]), ("0", "antigravity:reply:3"))
         self.assertEqual((trace["request"]["text"], trace["text"]), (PROMPT, final))
 
-    def test_next_input_recovers_missed_stop_without_conflating_identical_prompts(self):
+    def test_next_input_does_not_confirm_a_missed_stop_with_identical_prompts(self):
         self.write(user(0))
         self.invoke("PreInvocation")
         self.write(user(0), reply(1, "first"), user(2))
         self.invoke("PreInvocation")
-        self.assertEqual([t["text"] for t in self.traces()], ["first"])
+        self.assertEqual(self.traces(), [])
         self.write(user(0), reply(1, "first"), user(2), reply(3, "second"))
         self.invoke()
         self.invoke()
         inputs = self.inputs()
         self.assertEqual([e["link_key"] for e in inputs], ["antigravity:user:0", "antigravity:user:2"])
         self.assertEqual([(t["observed_input_id"], t["text"]) for t in self.traces()],
-                         [(inputs[0]["input_event_id"], "first"), (inputs[1]["input_event_id"], "second")])
+                         [(inputs[1]["input_event_id"], "second")])
 
     def test_stop_never_creates_inputs_or_links_a_rewritten_prompt(self):
         self.write(user(0), reply(1, "unbound"))

@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import state_retention  # noqa: E402
 import atomic_write  # noqa: E402
 import file_lock  # noqa: E402
+from symlink_testing import fixture_symlink  # noqa: E402
 
 MB = 1024 * 1024
 DAY = 86400
@@ -136,7 +137,7 @@ class SizeRotationTests(RetentionTestCase):
         # launchd opened service.log in append mode before the gateway started.
         path = self.root / "service.log"
         path.write_bytes(b"traceback\n" * 10)
-        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND)
+        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0))
         self.addCleanup(os.close, descriptor)
         identity = path.stat().st_ino
         # 100 bytes stay within twice the limit, so the whole file becomes the previous file.
@@ -342,14 +343,13 @@ class InstallRunTests(RetentionTestCase):
         self.assertEqual(set(self.logs.iterdir()), {*previous, *current, *unfinished, unrelated, folder})
         self.assertEqual(unrelated.read_text(), "keep me\n")
 
-    @unittest.skipIf(os.name == "nt", "fixture requires symlink creation")
     def test_symbolic_links_are_not_read_as_completed_runs_or_removed(self):
         digest = self.package("a")
         success = self.run_files(0, digest=digest)
         external = self.root / "external.events.jsonl"
         external.write_text(json.dumps(dict(type="install-result", source_digest=digest, returncode=0)) + "\n")
         linked = self.logs / "2026-11-16-120000.events.jsonl"
-        linked.symlink_to(external)
+        fixture_symlink(linked, external)
         before = external.read_bytes()
 
         state_retention.apply("install-logs", self.logs, limit=0)
@@ -408,10 +408,12 @@ class KeepNewestTests(RetentionTestCase):
             os.utime(backup, (1000 + index, 1000 + index))
             backups.append(backup)
         link = settings.with_name("settings.json.bak.link")
-        link.symlink_to(backups[0])
+        expected = ["settings.json.bak.2", "settings.json.bak.3", "settings.json.bak.4"]
+        with self.subTest(backup="link"):
+            fixture_symlink(link, backups[0])
+            expected.append(link.name)
         state_retention.apply("hook-settings-backups", settings)
-        self.assertEqual(sorted(path.name for path in self.root.glob("settings.json.bak*")),
-                         ["settings.json.bak.2", "settings.json.bak.3", "settings.json.bak.4", "settings.json.bak.link"])
+        self.assertEqual(sorted(path.name for path in self.root.glob("settings.json.bak*")), expected)
 
         pending = self.root / "pending" / "settings.json"
         pending.parent.mkdir()
@@ -461,7 +463,7 @@ class AgeTests(RetentionTestCase):
     def test_linked_folders_are_not_followed(self):
         target = self.session("codex", "real", 30)
         link = self.root / "session-logs" / "codex" / "link"
-        link.symlink_to(target, target_is_directory=True)
+        fixture_symlink(link, target, target_is_directory=True)
         os.utime(link, (1, 1), follow_symlinks=False)
         with mock.patch.dict(state_retention.POLICIES,
                              {"session-logs": state_retention.POLICIES["session-logs"]._replace(per_run=1)}):
@@ -506,6 +508,20 @@ class AppendTests(RetentionTestCase):
         path.write_bytes(b'{"row')
         state_retention.append("gateway-usage", path, '{"row": 2}\n')
         self.assertEqual(path.read_bytes(), b'{"row\n{"row": 2}\n')
+
+    def test_mandatory_short_write_preserves_utf8_bytes_and_retry_appends_one_lf(self):
+        path = self.root / "usage.jsonl"
+        original = '{"row":"기존"}\n'.encode("utf-8")
+        path.write_bytes(original)
+        line = '{"row":"다음"}\n'
+        write = os.write
+        with mock.patch.object(state_retention, "_REQUIRE_LOG_LOCK", True):
+            with mock.patch.object(os, "write", side_effect=lambda fd, data: write(fd, data[:9])), \
+                    self.assertRaises(OSError):
+                state_retention.append("gateway-usage", path, line, must_write=True)
+            self.assertEqual(path.read_bytes(), original)
+            state_retention.append("gateway-usage", path, line, must_write=True)
+        self.assertEqual(path.read_bytes(), original + line.encode("utf-8"))
 
     def test_a_character_a_full_disk_cut_never_ends_the_line_count_rule(self):
         path = self.root / "io-trace.jsonl"
@@ -610,7 +626,8 @@ class AppendTests(RetentionTestCase):
             done.set()
 
         with mock.patch.dict(state_retention.POLICIES, {"gateway-usage": policy}), \
-                mock.patch.object(file_lock, "LOCK_WAIT_S", 0.2), file_lock.exclusive(path):
+                mock.patch.object(file_lock, "LOCK_WAIT_S", 0.2), \
+                file_lock.exclusive(state_retention.lock_path(path)):
             thread = threading.Thread(target=writer)
             thread.start()
             finished = done.wait(5)
@@ -777,7 +794,7 @@ def _gateway_beside(home: Path) -> dict[str, str]:
 
 def _roots_in(home: Path, **service) -> dict[str, Path]:
     """`default_roots` as a process whose environment names only `home` resolves it."""
-    with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=True):
+    with mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}, clear=True):
         return state_retention.default_roots(**service)
 
 
@@ -802,10 +819,16 @@ class DefaultRootsTests(unittest.TestCase):
             return state_retention.default_roots()
 
     def test_the_roots_come_from_the_installer_locations_and_the_install_destination(self):
-        self.assertEqual(self.roots(), {
+        roots = self.roots()
+        expected_core = {
             "ghost": self.root / "ghost", "record": self.record, "claude": self.root / "claude",
             "codex": self.root / "codex", "claude_skills": self.root / "claude-skills",
-            "codex_skills": self.root / "codex-skills"})
+            "codex_skills": self.root / "codex-skills",
+        }
+        for key, value in expected_core.items():
+            self.assertEqual(roots[key], value)
+        for key in ("antigravity_config", "aside_root", "launch_agents", "aside_autostart", "aside_startup"):
+            self.assertIn(key, roots)
 
     def test_the_gateway_roots_come_from_the_registration_in_the_install_record(self):
         service = {"state_path": str(self.root / "gateway-state" / "state.json"),
@@ -838,9 +861,10 @@ class RareWriterPathTests(unittest.TestCase):
     def test_the_rare_writers_write_under_their_entries(self):
         from installer import locations
         import live_agent_smoke
-        for overrides in ({}, {"GHOST_ALICE_GHOST_ROOT": "/state/ghost-alice"}):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        for overrides in ({}, {"GHOST_ALICE_GHOST_ROOT": str(home / "state" / "ghost-alice")}):
             with self.subTest(overrides=overrides), \
-                    mock.patch.dict(os.environ, {"HOME": "/home/user", **overrides}, clear=True):
+                    mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home), **overrides}, clear=True):
                 roots = state_retention.default_roots()
                 command = locations.claude_commands_dir() / "retired.md"
                 cases = {
@@ -865,7 +889,7 @@ class InvariantMatchTests(unittest.TestCase):
     """`entry_for` names the table entry a created path belongs to; the invariant test fails on None."""
 
     def setUp(self) -> None:
-        self.home = Path("/home/user")
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.roots = _roots_in(self.home, service=_gateway_beside(self.home))
 
     def test_created_files_map_to_their_entries(self):

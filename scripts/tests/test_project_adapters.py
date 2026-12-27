@@ -14,13 +14,14 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/project_adapters.py"
 
 
-def load_adapters():
-    with mock.patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+class ProjectAdapters(unittest.TestCase):
+    def load_adapters(self):
+        # The CLI loads installer modules lazily when run() builds the project payload.
+        paths = [str(ROOT / "scripts"), str(ROOT / "_shared"), str(ROOT), *sys.path]
+        self.enterContext(mock.patch.object(sys, "path", paths))
         import project_adapters
         return project_adapters
 
-
-class ProjectAdapters(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -386,7 +387,7 @@ class ProjectAdapters(unittest.TestCase):
     def test_failure_rolls_back_changes(self):
         original = b"existing rules"
         self.agents.write_bytes(original)
-        adapters = load_adapters()
+        adapters = self.load_adapters()
         original_write = adapters.write
 
         def fail_once(path, content):
@@ -404,7 +405,7 @@ class ProjectAdapters(unittest.TestCase):
     def test_removing_one_host_does_not_upgrade_shared_skills(self):
         self.run_cli("install", "aside", "antigravity")
         original = self.router.read_bytes()
-        adapters = load_adapters()
+        adapters = self.load_adapters()
         modified = adapters.payload()
         modified[".agents/skills/task-router/SKILL.md"] = ROOT / "README.md"
         with mock.patch.object(adapters, "payload", return_value=modified):

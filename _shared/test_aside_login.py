@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from installer.aside_login import entry  # noqa: E402
+from installer.aside_login import entry, entry_with_root, resolve_login_root  # noqa: E402
 
 
 class AsideLoginTests(unittest.TestCase):
@@ -20,12 +20,31 @@ class AsideLoginTests(unittest.TestCase):
         script = home / "Ghost ALICE" / "current" / "sync.py"
         lifetime = home / "Aside 상태" / "lifetime"
         self.home = home
-        self.argv = [str(python), "-I", "-B", str(script), "--profile", profile,
+        self.argv = [str(python), "-I", "-B", "-X", "utf8", str(script), "--profile", profile,
                      "--watch-profile", "--lifetime-file", str(lifetime), "--lifetime-id", token]
         paths = dict(home=home, script=script, lifetime=lifetime)
         exe = changes.pop("python", python)
         with patch.object(sys, "platform", platform), patch.object(sys, "executable", str(exe)):
             return entry(**(paths | changes), profile=profile, token=token)
+
+    def test_windows_startup_uses_the_os_profile_not_the_environment_home(self):
+        from installer import aside_login, locations
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            other = home / "other"
+            other.mkdir()
+            redirected = home / "redirected"
+            fallback = home / "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup"
+            for profile in (str(other), None, str(home)):
+                with self.subTest(profile=profile), patch.object(sys, "platform", "win32"), \
+                        patch.object(Path, "home", return_value=home), \
+                        patch.object(locations, "_windows_profile_known_folder", return_value=profile), \
+                        patch.object(aside_login, "_win32_known_folder_startup", return_value=redirected) as startup:
+                    self.assertEqual(resolve_login_root(home, platform="win32"),
+                                     ("windows_startup", redirected if profile == str(home) else fallback))
+                    self.assertEqual(startup.call_count, int(profile == str(home)))
 
     def test_windows_visible_startup_command(self):
         path, data = self.render("win32")
@@ -90,6 +109,29 @@ class AsideLoginTests(unittest.TestCase):
                 for field in ("script", "lifetime", "python"):
                     with self.subTest(platform=platform, field=field, part=part), self.assertRaises(ValueError):
                         self.render(platform, **{field: root / part / "file"})
+
+    def test_external_login_roots_for_linux_xdg_and_windows_known_folder(self):
+        xdg = PurePosixPath("/var/custom-xdg")
+        root_id, login_dir = resolve_login_root(
+            PurePosixPath("/home/alice"), platform="linux", env={"XDG_CONFIG_HOME": str(xdg)}
+        )
+        self.assertEqual((root_id, login_dir), ("xdg_config", xdg / "autostart"))
+        win_startup = PureWindowsPath("D:/Redirected/Startup")
+        root_id, target, data = entry_with_root(
+            PureWindowsPath("C:/Users/Alice"),
+            "0",
+            PureWindowsPath("C:/Users/Alice/.ghost-alice/adapters/bin/aside_sync.py"),
+            PureWindowsPath("C:/Users/Alice/.ghost-alice/adapters/aside-0.enabled"),
+            "tok1",
+            platform="win32",
+            python_executable=PureWindowsPath("C:/Python314/python.exe"),
+            known_folder_fn=lambda: win_startup,
+        )
+        self.assertEqual((root_id, target), ("windows_startup", win_startup / "Ghost-ALICE Aside 0.cmd"))
+        text = data.decode("utf-8")
+        self.assertTrue(text.startswith("@chcp 65001 "))
+        self.assertIn("@title Ghost-ALICE Aside 0\r\n", text)
+        self.assertIn("-I -B -X utf8", text)
 
 
 if __name__ == "__main__":

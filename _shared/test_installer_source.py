@@ -21,6 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import installed_payload  # noqa: E402
 import install_lock  # noqa: E402
 import install_transaction  # noqa: E402
+from source_reference import io_path  # noqa: E402
+from symlink_testing import fixture_symlink  # noqa: E402
 from installer import cli, locations, report  # noqa: E402
 from installer import runner  # noqa: E402
 from installer import source  # noqa: E402
@@ -47,12 +49,44 @@ def init_repo(path: Path, *, upstream: Path | None = None) -> Path:
     return path
 
 
+class LongPackagePathTests(unittest.TestCase):
+    def test_preserved_addon_checks_deep_entries_without_changing_catalog_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            prefix = 'addons/' + 'a' * 64 + '/'
+            name = 'addons/rich/commands/' + 'x' * 96 + '.md'
+            content = root / 'command'
+            content.write_bytes(b'original')
+            digest = install_transaction._file_hash(content)
+            files = {prefix + name: digest}
+            folder = root / 'versions' / source._version_hash(files)
+            leaf = folder / prefix / name
+            self.assertGreater(len(str(leaf)), 260)
+            with contextlib.ExitStack() as stack:
+                folder.mkdir(parents=True)
+                stack.callback(shutil.rmtree, io_path(folder, walk=True))
+                stack.enter_context(mock.patch.object(locations, 'record_root', return_value=root))
+                (folder / 'version.json').write_text(json.dumps({'files': files}), encoding='utf-8')
+                io_path(leaf.parent).mkdir(parents=True)
+                io_path(leaf).write_bytes(content.read_bytes())
+                source.check_saved_package(folder)
+                self.assertTrue(source._unchanged_version(folder))
+                self.assertEqual(source._version_file_hashes(folder / prefix, addon=True), {name: digest})
+                io_path(leaf).write_bytes(b'changed')
+                with self.assertRaisesRegex(ValueError, 'version has changed') as caught:
+                    source.check_saved_package(folder)
+                self.assertTrue(str(caught.exception).endswith(str(leaf)))
+                io_path(leaf).unlink()
+                self.assertEqual(source._missing_version_entries(folder, files), [Path(prefix + name)])
+
+
 class SourceCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         # The CI runner puts the temp root inside the checkout: stop git from finding the checkout above it.
         self.env = mock.patch.dict(os.environ, {"HOME": str(self.root / "home"),
+                                                "USERPROFILE": str(self.root / "home"),
                                                 "GIT_CEILING_DIRECTORIES": str(self.root.resolve().parent),
                                                 **GIT_ENV}, clear=False)
         self.env.start()
@@ -80,7 +114,7 @@ class InputProvenanceTests(SourceCase):
         relations = {str(self.root / 'ledger'): str(self.root / 'other-source')}
         (package.parent / 'version.json').write_text(json.dumps(dict(
             source=dict(root=str(self.root / 'development'), commit='external', ledger_source_roots=relations),
-            files={'core/_shared/product.py': 'external-digest'})))
+            files={'core/_shared/product.py': install_transaction._file_hash(package / '_shared/product.py')})))
         expected = dict(root=str(self.root / 'development'), commit='external', ref=source.RELEASE_REF)
         with use_source(package):
             self.assertEqual(source.input_record(), expected)
@@ -127,7 +161,8 @@ class SuccessfulSourceVersionsTests(SourceCase):
             path.write_text(name)
         (self.repo / 'secret.env').write_text('unrelated input')
         from_git = source._version_source_files(self.repo)
-        shutil.rmtree(self.repo / '.git')
+        # Keep read-only Git objects under the fixture's TemporaryDirectory for cleanup.
+        (self.repo / '.git').rename(self.root / 'detached-git')
         from_plain = source._version_source_files(self.repo)
         self.assertEqual(from_git, from_plain)
         self.assertTrue(set(policies).issubset(from_plain))
@@ -326,7 +361,7 @@ class SuccessfulSourceVersionsTests(SourceCase):
 
         def link(path, _):
             path.unlink()
-            path.symlink_to(outside)
+            fixture_symlink(path, outside)
         for label, path, damage in (
                 ('changed', tracked, lambda path, _: path.write_bytes(b'changed')),
                 ('missing', tracked, lambda path, _: path.unlink()),
@@ -335,12 +370,14 @@ class SuccessfulSourceVersionsTests(SourceCase):
                 ('no file list', version, lambda path, _: path.unlink())):
             with self.subTest(damage=label):
                 original = path.read_bytes()
-                damage(path, original)
-                with self.assertRaises(ValueError):
-                    source.check_saved_package(folder)
-                if path.is_symlink():
-                    path.unlink()
-                path.write_bytes(original)
+                try:
+                    damage(path, original)
+                    with self.assertRaises(ValueError):
+                        source.check_saved_package(folder)
+                finally:
+                    if path.is_symlink():
+                        path.unlink()
+                    path.write_bytes(original)
                 source.check_saved_package(folder)
         shutil.rmtree(folder / 'core/_shared')
         with self.assertRaises(ValueError):
@@ -429,18 +466,18 @@ class SuccessfulSourceVersionsTests(SourceCase):
             package, version = folder / 'core', folder / 'version.json'
             saved = json.loads(version.read_text())
             self.assertIsNone(source.reinstall_selection(self.repo))
-            for status, active, expected in (('candidate', '/earlier/core', installed), ('candidate', str(package), both),
-                                             ('successful', '/later/core', installed),
+            for status, active, expected in (('candidate', str(self.root / 'earlier/core'), installed), ('candidate', str(package), both),
+                                             ('successful', str(self.root / 'later/core'), installed),
                                              ('successful', str(package), installed)):
                 with self.subTest(status=status, active=active):
                     version.write_text(json.dumps(dict(saved, status=status)))
                     installed_payload.update(root, {'installer': {'active_root': active}, 'targets': {
-                        f'/{name}': dict(name=name, kind='skill', mode='copy', provider='core', baseline='recorded',
-                                         used_by=['codex'], source=f'/{name}', source_commit=name, files={},
+                        (self.root / name).as_posix(): dict(name=name, kind='skill', mode='copy', provider='core', baseline='recorded',
+                                         used_by=['codex'], source=str(self.root / name), source_commit=name, files={},
                                          installed_at='2026-10-20T00:00:00+00:00') for name in installed['codex']}})
                     self.assertEqual(source.reinstall_selection(package), expected)
                     for name in installed['codex']:
-                        installed_payload.release_target(root, destination=f'/{name}', provider='core', platform='codex')
+                        installed_payload.release_target(root, destination=str(self.root / name), provider='core', platform='codex')
                     # Nothing is installed.
                     self.assertEqual(source.reinstall_selection(package), own)
             version.write_text(json.dumps(dict(saved, selections=None)))
@@ -505,7 +542,7 @@ class SuccessfulSourceVersionsTests(SourceCase):
         first = folders[0]
         link = self.root / 'home/.claude/skills/alpha'
         link.parent.mkdir(parents=True)
-        link.symlink_to(first / 'core')
+        fixture_symlink(link, first / 'core', target_is_directory=True)
         earlier_source = self.root / 'earlier-checkout'
         record = {'targets': {str(link): {'used_by': ['claude'], 'source': str(earlier_source),
                                          'mode': 'link', 'link_target': str(earlier_source)},
@@ -538,7 +575,7 @@ class SuccessfulSourceVersionsTests(SourceCase):
         first = folders[0]
         installed = self.root / 'future-host/alpha'
         installed.parent.mkdir()
-        installed.symlink_to(first / 'core/_shared', target_is_directory=True)
+        fixture_symlink(installed, first / 'core/_shared', target_is_directory=True)
         inventory = self.versions.parent / 'install-state/future-host.json'
         inventory.parent.mkdir()
         inventory.write_text(json.dumps(dict(platform='future-host', source_root=str(first / 'core'), targets=[
@@ -614,7 +651,7 @@ class SuccessfulSourceVersionsTests(SourceCase):
         second.unlink()
         from retired_assets import _restore_no_replace
         def competing_writer(staged, destination):
-            if destination == second:
+            if io_path(destination, walk=True) == io_path(second, walk=True):
                 second.write_bytes(b'user')
             _restore_no_replace(staged, destination)
         with use_source(self.repo), install_lock.command_lock(self.versions.parent / 'install.lock', owner='test'):
@@ -661,7 +698,7 @@ class SuccessfulSourceVersionsTests(SourceCase):
         (self.repo / '_shared/tracked.txt').write_text('latest')
         remove = shutil.rmtree
         def fail_old_version(path, *args, **kwargs):
-            if Path(path).resolve() == oldest.resolve():
+            if io_path(path, walk=True).resolve() == io_path(oldest, walk=True).resolve():
                 raise PermissionError('old version is locked')
             return remove(path, *args, **kwargs)
         with mock.patch.object(source.shutil, 'rmtree', side_effect=fail_old_version):
@@ -672,7 +709,7 @@ class SuccessfulSourceVersionsTests(SourceCase):
     def test_a_directory_link_cannot_be_silently_omitted_from_the_saved_source(self):
         (self.repo / '_shared/code').mkdir()
         (self.repo / '_shared/code/file.py').write_text('source')
-        (self.repo / '_shared/linked-code').symlink_to(self.repo / '_shared/code', target_is_directory=True)
+        fixture_symlink(self.repo / '_shared/linked-code', self.repo / '_shared/code', target_is_directory=True)
         git(self.repo, 'add', '_shared/linked-code')
         with self.assertRaisesRegex(ValueError, 'Source directory link cannot be preserved'):
             self.save()
@@ -682,7 +719,7 @@ class SuccessfulSourceVersionsTests(SourceCase):
         outside = self.root / 'unrelated'
         outside.mkdir()
         self.versions.parent.mkdir(parents=True)
-        self.versions.symlink_to(outside, target_is_directory=True)
+        fixture_symlink(self.versions, outside, target_is_directory=True)
         with self.assertRaisesRegex(ValueError, 'Source version root is a link'):
             self.save()
         self.assertEqual(list(outside.iterdir()), [])
@@ -694,8 +731,11 @@ class SuccessfulSourceVersionsTests(SourceCase):
             with self.subTest(platform=platform):
                 folders, lines = self.save(platform)
                 (command,) = [line for line in lines if '--adopt-source' in line]
+                package = folders[0].resolve() / 'core'
+                shell = (['pwsh', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', package / 'install.ps1']
+                         if os.name == 'nt' else ['bash', package / 'install.sh'])
                 self.assertEqual(command, source.report.message('reinstall_command', command=locations.command_line(
-                    'bash', str(folders[0].resolve() / 'core/install.sh'), '--local-source', '--adopt-source')))
+                    *shell, '--local-source', '--adopt-source')))
 
     def test_a_repair_compares_the_commands_addon_source_only_for_a_lost_addon_file(self):
         def addon(name):
@@ -738,7 +778,7 @@ class SuccessfulSourceVersionsTests(SourceCase):
             _, lines = self.save('codex')
         self.assertIn(source.report.message('reinstall_command', command='pwsh -NoProfile -ExecutionPolicy Bypass -File '),
                       '\n'.join(lines))
-        self.assertIn('core/install.ps1', '\n'.join(lines))
+        self.assertIn(str(Path('core') / 'install.ps1'), '\n'.join(lines))
 
     def test_archive_pruning_uses_whole_copy_rules_for_caches_links_and_extra_content(self):
         folder = self.save()[0][0]
@@ -748,7 +788,7 @@ class SuccessfulSourceVersionsTests(SourceCase):
         (cache / 'generated.pyc').write_bytes(b'generated cache')
         self.assertTrue(source._unchanged_version(folder))
         link = cache / 'user-link'
-        link.symlink_to(self.repo / '_shared/tracked.txt')
+        fixture_symlink(link, self.repo / '_shared/tracked.txt')
         self.assertFalse(source._unchanged_version(folder))
         link.unlink()
         extra = folder / 'personal.txt'
@@ -1090,7 +1130,7 @@ class InstallSourceTests(SourceCase):
 
     def test_the_recorded_checkout_goes_on_with_links_followed(self):
         link = self.root / "link-to-here"
-        link.symlink_to(self.here, target_is_directory=True)
+        fixture_symlink(link, self.here, target_is_directory=True)
         self.write_record(link)
         match = source.match_install_source()
         self.assertEqual((match.state, match.here, match.recorded), ("same", self.here.resolve(), link))
