@@ -37,7 +37,7 @@ if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/gho
 | 설치 대상 | 설치 방법 |
 | --- | --- |
 | `main` · Core 0.9.1 | [빠른 시작](#빠른-시작)의 명령을 실행하세요. 설치 후 `update` 명령도 `main`을 따릅니다. |
-| [공개 릴리스 v0.8.2](https://github.com/AidALL/ghost-alice/releases/tag/v0.8.2) | 릴리스 압축 파일을 풀고 [해당 폴더에서 설치하는 방법](./docs/ko/getting-started/installation.md#저장소-폴더나-릴리스-압축-파일에서-설치하기)을 따르세요. |
+| [공개 릴리스 v0.9.1](https://github.com/AidALL/ghost-alice/releases/tag/v0.9.1) | 릴리스 압축 파일을 풀고 [해당 폴더에서 설치하는 방법](./docs/ko/getting-started/installation.md#저장소-폴더나-릴리스-압축-파일에서-설치하기)을 따르세요. |
 
 ## 앱별 기록 방식
 
