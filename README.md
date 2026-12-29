@@ -28,7 +28,7 @@ if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/gho
 
 The standard installer gets `main` (Core 0.9.1) and sets up every detected app for your user account. Claude Code, Codex, Antigravity and Aside share the same Core. This also covers projects you create later. Open each app once so it creates its settings folder.
 
-When the installer lists apps, type `y` and press Enter to request a normal exit if you agree. If any apps stay open, the installer asks separately before forcing them to quit. Unsaved work may be lost. Reopen the apps after installation.
+Check the action and app list before entering `y`. On Windows, the installer skips normal exit for processes without a main window. Force quitting requires separate consent. Unsaved work may be lost. Reopen the apps after installation.
 
 [If installation stops](./docs/getting-started/installation.md#if-installation-stops) · [Installation guide](./docs/getting-started/installation.md)
 

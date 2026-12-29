@@ -87,7 +87,7 @@ Windows에서 `cmd.exe`는 배치 파일을 열기 전에 `%이름%`을 확장�
 - Linux에서는 XDG 앱 등록 파일(`.desktop`)의 `Name`과 `Exec`를 읽고, 등록된 명령을 실행하지 않은 채 `/proc` 경로와 대조하며 프로세스 파일 디스크립터를 통해 종료 신호를 보냅니다.
 - macOS에서는 네 호스트 번들 트리—Codex(`com.openai.codex`, `com.openai.codex.cli`, 심볼릭 링크된 `Spot.app` 실행 파일을 `CFBundleExecutable`과 대조하는 `com.openai.sky.app`, `com.openai.sky.CUAService`), Claude Desktop(`com.anthropic.claudefordesktop`, `com.anthropic.claude-code-url-handler`와 분리), Antigravity(`com.google.antigravity`), Aside(`at.studio.AsideBrowser`)—를 추적하여 번들 보조 프로세스를 부모 앱에 묶고 `NSRunningApplication`으로 종료를 요청하며, 남은 보조 프로세스와 독립 CLI 프로세스는 개별 PID로 확인합니다.
 
-`cli`는 앱에 정상 종료를 요청하고 계속 실행 중인 앱 프로세스만 강제 종료할지 묻습니다. 각 답을 받은 뒤 프로세스 목록을 다시 조회해 대상을 대조합니다. 인스톨러를 실행하는 터미널이 닫힐 수 있으면 종료 요청을 차단합니다. 설치 요청을 실행하는 인스톨러와 호스트별 설치 프로세스는 사용자에게 묻지 않고 다시 확인합니다. `report`는 영문과 한국어 문구를 제공합니다. `terminal`은 이전 입력을 버리고 질문마다 새 답을 읽습니다. 취소, 재확인, 무인 실행은 [설치 안내](../getting-started/installation.md#설치-전-프로그램-종료)가 설명합니다. 게이트웨이 서비스는 별도 절차로 시작하고 종료합니다.
+Windows에서 `cli`는 기본 창이 없는 프로세스를 정상 종료 요청에서 제외하고 실행 상태를 계속 확인합니다. 계속 실행 중인 검증된 데스크톱 앱 프로세스는 별도 동의를 받아야 강제 종료합니다. 각 답을 받은 뒤 프로세스 목록을 다시 조회해 대상을 대조합니다. 인스톨러를 실행하는 터미널이 닫힐 수 있으면 종료 요청을 차단합니다. 설치 요청을 실행하는 인스톨러와 호스트별 설치 프로세스는 사용자에게 묻지 않고 다시 확인합니다. `report`는 영문과 한국어 문구를 제공합니다. `terminal`은 이전 입력을 버리고 질문마다 새 답을 읽습니다. 취소, 재확인, 무인 실행은 [설치 안내](../getting-started/installation.md#설치-전-프로그램-종료)가 설명합니다. 게이트웨이 서비스는 별도 절차로 시작하고 종료합니다.
 
 기존 잠금 담당자가 호스트별 설치 프로세스에 잠금을 상속합니다. 각 `ghost-alice` 명령은 보관 패키지의 기존 셸 부트스트랩을 `--management-entry`로 실행하고, Python CLI가 설치 기록이 가리키는 활성 패키지를 시작합니다. 설치 기록이 활성 패키지를 가리키지 않을 때만 복구가 복원할 기록을 조회합니다. 이 명령은 런타임 경로를 추측하지 않습니다. 설치 변경, 실제 호스트 콜백 실행, 응답 모델의 설치 지침 준수는 각각 관찰하는 결과입니다.
 
