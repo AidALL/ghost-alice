@@ -102,10 +102,11 @@ _MANAGED_ASIDE_SCRIPT_SUFFIXES = (
 
 @dataclass(frozen=True)
 class DesktopApp:
-    """The bundle ID or executable path and launch time of one desktop process."""
+    """One desktop process and the window state covered by the user's consent."""
 
     identity: str
     started: int
+    windowless: bool = False  # Confirmed zero main-window handle on Windows.
 
 
 @dataclass(frozen=True)
@@ -128,7 +129,7 @@ class WindowsProcessActionDecision:
     pid: int
     host: str | None
     role: str
-    action: str  # 'desktop_close' | 'force_backend' | 'manual' | 'skip' | 'unknown'
+    action: str  # 'desktop_close' | 'desktop_wait' | 'force_backend' | 'manual' | 'skip' | 'unknown'
     started: int | None = None
     desktop_app: DesktopApp | None = None
     detail: str = ''
@@ -594,9 +595,9 @@ def verify_windows_process_for_action(
             candidate.pid,
             candidate.host,
             'desktop',
-            'desktop_close',
+            'desktop_wait' if handle == 0 else 'desktop_close',
             started=started,
-            desktop_app=DesktopApp(candidate.executable, started),
+            desktop_app=DesktopApp(candidate.executable, started, windowless=handle == 0),
         )
 
     if candidate.role == 'cli':
@@ -1091,7 +1092,7 @@ def observe_writers(
                         host_unknown[candidate.host].append(f'PID {pid}: {decision.detail}')
                     continue
                 desktop_pids.add(pid)
-                if decision.action == 'desktop_close' and decision.desktop_app is not None:
+                if decision.desktop_app is not None:
                     desktops[pid] = decision.desktop_app
                     manual.pop(pid, None)
                 else:
@@ -1115,7 +1116,7 @@ def observe_writers(
                             host_unknown[candidate.host].append(f'PID {pid}: {decision.detail}')
                         continue
                     desktop_pids.add(pid)
-                    if decision.action == 'desktop_close' and decision.desktop_app is not None:
+                    if decision.desktop_app is not None:
                         desktops[pid] = decision.desktop_app
                         manual.pop(pid, None)
                     else:
@@ -1146,7 +1147,7 @@ def observe_writers(
                     verified_argv=row_argv,
                     affected_hosts=writer_scope,
                 )
-                if decision.action == 'desktop_close':
+                if decision.desktop_app is not None:
                     running[candidate.host].add(pid)
                 elif decision.action == 'manual':
                     windows_force.pop(pid, None)
@@ -1298,7 +1299,8 @@ def observe_writers(
                 windows_owners.setdefault(owner, set()).update(chain[:index + 1])
                 if include_desktops:
                     desktop_pids.add(owner)
-                    desktops[owner] = DesktopApp(executables[owner], windows_started[owner])
+                    desktops[owner] = DesktopApp(executables[owner], windows_started[owner],
+                                                 windowless=owner not in windows_visible)
                 else:
                     windows_force[owner] = windows_started[owner]
                 manual.pop(owner, None)
@@ -1372,6 +1374,8 @@ def request_writer_termination(pids, *, desktop_apps: dict[int, DesktopApp] | No
         raise ValueError('Forced termination requires approved Windows PIDs and creation times')
     if platform == 'win32' and set(selected) != (desktop_apps.keys() | windows_force.keys()):
         raise ValueError('Windows termination requires the approved process creation time for every PID')
+    if platform == 'win32' and not force_desktops and any(app.windowless for app in desktop_apps.values()):
+        raise ValueError('Normal exit requires a main window')
     windows_owners = windows_owners or {}
     if any(type(pid) is not int or pid not in desktop_apps for pid in windows_owners):
         raise ValueError('Desktop owners require explicit approval and a creation time')
@@ -1392,7 +1396,7 @@ def request_writer_termination(pids, *, desktop_apps: dict[int, DesktopApp] | No
                               '{throw "Process identity changed"}; ')
                     if app:
                         action += 'if ($process.Path -ne $env:GHOST_ALICE_DESKTOP_EXE) {throw "Desktop identity changed"}; '
-                    else:
+                    if not app or app.windowless:
                         action += 'if ($process.MainWindowHandle -ne [IntPtr]::Zero) {throw "Window state changed"}; '
                 if force_desktops or pid in windows_force:
                     action += ('if (-not $process.HasExited) {$process.Kill()}; '

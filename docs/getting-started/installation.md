@@ -28,7 +28,7 @@ if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/gho
 
 Open the apps you use once before installing. The installer gets Core from `main` and sets up Claude Code, Codex, Antigravity and Aside wherever it finds their settings. This also covers new projects.
 
-When the installer lists affected apps, type `y` and press Enter to request a normal exit if you agree. If any affected apps stay open, the installer asks separately before forcing them to quit. Unsaved work may be lost. Reopen the apps after installation.
+Check the requested action and process list before typing `y` and pressing Enter. The installer asks separately before forcing apps to quit. On Windows, if none of the verified apps has a main window, the first question may ask about force quitting. Unsaved work may be lost. Reopen the apps after installation.
 
 [If installation stops](#if-installation-stops) · [How to answer the prompt to close apps](#close-programs-before-installation)
 
@@ -83,8 +83,8 @@ If installation exits with code 1 and names a command under `~/.ghost-alice/vers
 
 Save your work and run the install or update command in a separate terminal. The installer uses a resource-based shutdown scope: it targets only running host processes and record-writing commands whose consumed resources intersect the files, active unfinished journals, or ledger-move dependencies affected by this operation. Unrelated running apps among Claude Code, Codex, Antigravity, and Aside are left untouched.
 
-1. The installer lists the affected desktop apps and process IDs (PIDs) it verified. Answer `y` to ask them to quit normally. This can disconnect active sessions.
-2. If an affected app is still running after five seconds, the installer shows the remaining verified app processes and asks again. Only a second `y` allows it to force quit those processes. Unsaved work may be lost. Canceling at this point leaves the remaining apps running and does not reopen apps that already quit.
+1. The installer lists the affected desktop apps and process IDs (PIDs) it verified. On Windows, only processes with a main window appear in the normal exit request. The installer keeps tracking processes without a window and skips this question if none have a window. Answer `y` to request normal exit. This can disconnect active sessions.
+2. After requesting normal exit, the installer waits up to five seconds for the apps and their background processes to exit. It asks for explicit permission to force quit any remaining verified app processes. Only `y` at the force quit question authorizes this action for the listed PIDs. Unsaved work may be lost. Canceling leaves the remaining apps running and does not reopen apps that already quit.
 3. The installer checks for remaining affected command-line programs and asks separately before stopping them. It continues only after it confirms that the listed programs have exited.
 
 If another installation changes the registered checkout or remote while you decide whether to close apps, the installer stops before sending the shutdown request. Wait for the other installation to finish, check the source and try again.

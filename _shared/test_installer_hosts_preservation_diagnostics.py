@@ -414,7 +414,7 @@ class WriterTerminationTests(unittest.TestCase):
                         child.kill()
 
     @unittest.skipUnless(sys.platform == 'win32', 'real Windows process lifetime')
-    def test_windows_windowless_desktop_survives_normal_request_and_requires_same_instance(self):
+    def test_windows_windowless_desktop_requires_explicit_force_and_same_instance(self):
         with tempfile.TemporaryDirectory(prefix="ghost user's 앱 ") as directory:
             exe = Path(directory) / 'Aside.exe'
             # A renamed cmd.exe has a different product name. Build a fixture that declares its own.
@@ -439,9 +439,14 @@ class WriterTerminationTests(unittest.TestCase):
                     seen = hosts.observe_writers(['codex'], include_desktops=True)['desktop']
                     app = seen.desktop_apps[pid]
                     self.assertEqual(Path(app.identity), exe)
-                    failure = hosts.request_writer_termination([pid], desktop_apps={pid: app})
+                    self.assertTrue(app.windowless)
+                    with self.assertRaisesRegex(ValueError, 'main window'):
+                        hosts.request_writer_termination([pid], desktop_apps={pid: app})
+                    # A window can also disappear between the last inventory and the action.
+                    stale = hosts.DesktopApp(app.identity, app.started)
+                    failure = hosts.request_writer_termination([pid], desktop_apps={pid: stale})
                     self.assertIn('No main window', failure[pid])
-                    changed = hosts.DesktopApp(app.identity, app.started - 1)
+                    changed = hosts.DesktopApp(app.identity, app.started - 1, windowless=True)
                     self.assertIn(pid, hosts.request_writer_termination([pid], desktop_apps={pid: changed},
                                                                       force_desktops=True))
                     self.assertIsNone(child.poll())
@@ -534,6 +539,18 @@ class WriterTerminationTests(unittest.TestCase):
             self.assertNotIn('.Kill()', command[-1])
             self.assertNotIn('Stop-Process', command[-1])
             self.assertNotIn('taskkill', command[-1])
+
+    def test_windows_windowless_desktop_checks_path_and_window_before_force(self):
+        app = hosts.DesktopApp(r'C:\Tools\Antigravity.exe', 1234, windowless=True)
+        with mock.patch.object(hosts.runner, 'run_command', return_value=ToolResult(0)) as run:
+            with self.assertRaisesRegex(ValueError, 'main window'):
+                hosts.request_writer_termination([11], desktop_apps={11: app}, platform='win32')
+            run.assert_not_called()
+            hosts.request_writer_termination([11], desktop_apps={11: app}, platform='win32', force_desktops=True)
+        command = run.call_args.args[0][-1]
+        for check in ('1234L', '$process.Path', 'MainWindowHandle -ne'):
+            self.assertLess(command.index(check), command.index('.Kill()'))
+        self.assertNotIn('CloseMainWindow', command)
 
     def test_invalid_pid_or_unsupported_platform_rejects_entire_request_before_side_effects(self):
         with mock.patch.object(hosts.os, 'kill') as kill, mock.patch.object(hosts.runner, 'run_command') as run:

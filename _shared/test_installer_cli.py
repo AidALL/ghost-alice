@@ -590,6 +590,73 @@ class CandidateHandoffTests(CliCase):
         self.assertTrue(result, output)
         self.assertEqual(calls, [([10], False), ([11], False), ([10], True)])
 
+    def test_windows_only_windowed_desktops_get_a_normal_exit_prompt_and_request(self):
+        from installer import hosts
+        exe = r'C:\Programs\Antigravity.exe'
+        def row(pid, handle):
+            return dict(ProcessId=pid, ParentProcessId=1, ExecutablePath=exe, CommandLine=exe,
+                        ProductName='Antigravity', MainWindowHandle=handle, StartTime=pid)
+        visible, hidden = row(11, 42), row(12, 0)
+        mixed = [visible, hidden]
+        with mock.patch.object(hosts.sys, 'platform', 'win32'), mock.patch.object(hosts.os, 'getpid', return_value=999), \
+                mock.patch.object(hosts, '_windows_process_rows', side_effect=[mixed, mixed, [hidden], [hidden], [hidden]]), \
+                mock.patch.object(cli.terminal, 'read_answer', side_effect=['y', 'n']) as answer, \
+                mock.patch.object(hosts, 'request_writer_termination', return_value={}) as request, \
+                mock.patch.object(cli.time, 'monotonic', side_effect=[0, 6]):
+            result, output = self.captured(cli.confirm_host_shutdown, ['antigravity'], interactive=True)
+        self.assertFalse(result)
+        normal, force = [call.args[0] for call in answer.call_args_list]
+        self.assertIn('PID: 11', normal)
+        self.assertNotIn('PID: 12', normal)
+        self.assertIn(report.message('shutdown_desktop_question'), normal)
+        self.assertIn(report.message('shutdown_desktop_force_question', pids='12'), force)
+        self.assertNotIn('[WARN]', output)
+        request.assert_called_once()
+        self.assertEqual(request.call_args.args[0], [11])
+        self.assertFalse(request.call_args.kwargs['force_desktops'])
+
+    def test_windows_closing_desktop_and_windowless_peer_can_exit_during_grace_period(self):
+        from installer import hosts
+        exe = r'C:\Programs\Antigravity.exe'
+        visible = dict(ProcessId=11, ParentProcessId=1, ExecutablePath=exe, CommandLine=exe,
+                       ProductName='Antigravity', MainWindowHandle=42, StartTime=100)
+        peer = dict(visible, ProcessId=12, MainWindowHandle=0)
+        unrelated = dict(visible, ProcessId=13, ExecutablePath=r'C:\Other.exe', ProductName='Other')
+        mixed = [visible, peer]
+        rows = [mixed, mixed, [dict(visible, MainWindowHandle=0), peer], [peer], [unrelated], [unrelated]]
+        with mock.patch.object(hosts.sys, 'platform', 'win32'), mock.patch.object(hosts.os, 'getpid', return_value=999), \
+                mock.patch.object(hosts, '_windows_process_rows', side_effect=rows), \
+                mock.patch.object(cli.terminal, 'read_answer', side_effect=['y', 'n']) as answer, \
+                mock.patch.object(hosts, 'request_writer_termination', return_value={}) as request, \
+                mock.patch.object(cli.time, 'sleep'):
+            result, output = self.captured(cli.confirm_host_shutdown, ['antigravity'], interactive=True)
+        self.assertTrue(result, output)
+        answer.assert_called_once()
+        request.assert_called_once()
+        self.assertEqual(request.call_args.args[0], [11])
+
+    def test_windows_desktop_window_state_change_invalidates_consent(self):
+        from installer import hosts
+        exe = r'C:\Programs\Antigravity.exe'
+        visible = dict(ProcessId=11, ParentProcessId=1, ExecutablePath=exe, CommandLine=exe,
+                       ProductName='Antigravity', MainWindowHandle=42, StartTime=100)
+        hidden = dict(visible, MainWindowHandle=0)
+        for before, after in ((visible, hidden), (hidden, visible)):
+            with self.subTest(handle=before['MainWindowHandle']), \
+                    mock.patch.object(hosts.sys, 'platform', 'win32'), mock.patch.object(hosts.os, 'getpid', return_value=999), \
+                    mock.patch.object(hosts, '_windows_process_rows', side_effect=[[before]] + [[after]] * 3), \
+                    mock.patch.object(cli.terminal, 'read_answer', side_effect=['y', 'n']) as answer, \
+                    mock.patch.object(cli.time, 'monotonic', side_effect=[0, 6]), \
+                    mock.patch.object(hosts, 'request_writer_termination', return_value={}) as request:
+                result, _ = self.captured(cli.confirm_host_shutdown, ['antigravity'], interactive=True)
+                self.assertFalse(result)
+                request.assert_not_called()
+                self.assertEqual(answer.call_count, 2)
+                for row, call in zip((before, after), answer.call_args_list):
+                    prompt = (report.message('shutdown_desktop_question') if row['MainWindowHandle']
+                              else report.message('shutdown_desktop_force_question', pids='11'))
+                    self.assertIn(prompt, call.args[0])
+
     def test_windows_codex_desktop_stops_before_it_can_respawn_either_backend(self):
         from installer import hosts
         app = r'C:\Program Files\WindowsApps\OpenAI.Codex_26.1209.5187.0_x64__2p2nqsd0c76g0\app'
@@ -628,7 +695,7 @@ class CandidateHandoffTests(CliCase):
                 result, output = self.captured(cli.confirm_host_shutdown, ['codex'], interactive=True)
                 self.assertEqual(result, answer == 'y', output)
                 self.assertEqual(output.count('[y/N]'), 3 if result else 2, output)
-                self.assertEqual(normal, [80, 70])
+                self.assertEqual(normal, [80])
                 self.assertIn('ChatGPT.exe', output)
                 self.assertNotIn('PID: 60', output)
                 self.assertNotIn('PID: 90', output)
@@ -672,11 +739,12 @@ class CandidateHandoffTests(CliCase):
             return ToolResult(1, '', 'Access denied') if pid == 10 else ToolResult(0)
         with mock.patch.object(hosts.sys, 'platform', 'win32'), mock.patch.object(hosts.os, 'getpid', return_value=999), \
                 mock.patch.object(hosts.runner, 'run_command', side_effect=run), \
-                mock.patch('builtins.input', side_effect=['y', 'y', 'n']), \
-                mock.patch.object(cli.time, 'monotonic', side_effect=[0, 6, 7, 13]):
+                mock.patch('builtins.input', side_effect=['y', 'n']), \
+                mock.patch.object(cli.time, 'monotonic', side_effect=[0, 6]):
             result, output = self.captured(cli.confirm_host_shutdown, ['codex', 'claude', 'aside'], interactive=True)
         self.assertFalse(result)
-        self.assertEqual(calls, [(10, False), (11, False), (13, False), (10, True), (13, True)], output)
+        self.assertNotIn(report.message('shutdown_desktop_question'), output)
+        self.assertEqual(calls, [(10, True), (13, True)], output)
 
     def test_windows_reused_pid_and_change_from_close_to_force_need_fresh_consent(self):
         from installer import hosts

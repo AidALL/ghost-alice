@@ -958,7 +958,7 @@ def _dispatch(options: Options, *, install_context: Context | None = None) -> in
 
 
 def confirm_host_shutdown(platforms, *, interactive: bool, check_source=None) -> bool:
-    """Ask for normal desktop exit, then ask separately about the same surviving instances."""
+    """Ask windowed apps to exit normally and obtain separate consent for surviving desktops."""
     approved = set()
     forced = set()
 
@@ -998,7 +998,9 @@ def confirm_host_shutdown(platforms, *, interactive: bool, check_source=None) ->
         # A running desktop can replace its backends. Only ask about independent programs
         # after the desktops leave, including when a force request failed.
         desktops = {target for target in active if target[0] == 'desktop'}
-        proposed = (desktops if 'desktop' in blocked else active) - approved
+        # Keep windowless desktops in the inventory while their windowed peers exit.
+        windowless = {target for target in desktops if target[2] and target[2].windowless}
+        proposed = (desktops - windowless if 'desktop' in blocked else active) - approved
         force_desktops = bool(desktops and not proposed)
         if desktops & forced:
             proposed = set()  # A desktop survived both requests. Wait for manual exit.
@@ -1072,7 +1074,12 @@ def confirm_host_shutdown(platforms, *, interactive: bool, check_source=None) ->
             key = 'shutdown_force_failed' if force_desktops or pid in force else 'shutdown_request_failed'
             report.warn(report.message(key, pid=pid, cause=cause))
         deadline = time.monotonic() + 5
-        while targets & requestable(observe()):
+        # A closing window may disappear before the process exits. Use PIDs only
+        # for this grace period, never to authorize a subsequent action.
+        waiting = set(pids)
+        if not force_desktops:
+            waiting.update(pid for _, pid, _, _ in windowless)
+        while any(pid in waiting for _, pid, _, _ in requestable(observe())):
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.1)
