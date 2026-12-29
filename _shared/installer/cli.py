@@ -987,11 +987,16 @@ def confirm_host_shutdown(platforms, *, interactive: bool, check_source=None) ->
             report.error(report.message('shutdown_ancestor', pids=', '.join(map(str, ancestors))))
         return bool(ancestors)
 
-    def wait_for_exit(pids):
-        # A closing window can disappear before the process exits. Use PIDs only
-        # for this grace period, never to authorize a subsequent action.
+    def instances(targets):
+        # Window state affects consent, but closing a window does not change
+        # which process we are waiting for or which one already survived force.
+        return {(host, pid, app.identity if app else None, app.started if app else start)
+                for host, pid, app, start in targets}
+
+    def wait_for_exit(targets):
+        waiting = instances(targets)
         deadline = time.monotonic() + 5
-        while any(pid in pids for _, pid, _, _ in requestable(observe())):
+        while waiting & instances(requestable(observe())):
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.1)
@@ -1011,8 +1016,8 @@ def confirm_host_shutdown(platforms, *, interactive: bool, check_source=None) ->
         windowless = {target for target in desktops if target[2] and target[2].windowless}
         proposed = (desktops - windowless if 'desktop' in blocked else active) - approved
         force_desktops = bool(desktops and not proposed)
-        if desktops & forced:
-            proposed = set()  # A desktop survived both requests. Wait for manual exit.
+        if instances(desktops) & forced:
+            proposed = set()  # A desktop survived force termination. Wait for manual exit.
         elif force_desktops:
             proposed = desktops
         retry = not proposed or any(seen.state != 'running' for seen in blocked.values())
@@ -1064,11 +1069,14 @@ def confirm_host_shutdown(platforms, *, interactive: bool, check_source=None) ->
             continue
         current_targets = requestable(current)
         targets = proposed & current_targets
+        if force_desktops and windowless and any(
+                host == 'desktop' and app and not app.windowless for host, _, app, _ in current_targets - proposed):
+            continue  # Give a newly visible app a normal exit before forcing its background peers.
         # The user may have closed a window while deciding. Give those processes
         # time to exit even when no normal requests remain to send.
         waiting = set()
         if desktops and not force_desktops:
-            waiting = {pid for host, pid, app, _ in current_targets if host == 'desktop' and app and app.windowless}
+            waiting = {t for t in current_targets if t[0] == 'desktop' and t[2] and t[2].windowless}
         if not targets:
             if waiting:
                 wait_for_exit(waiting)
@@ -1081,16 +1089,19 @@ def confirm_host_shutdown(platforms, *, interactive: bool, check_source=None) ->
         current_owners = {pid: children for seen in current.values() for pid, children in seen.windows_owners.items()
                           if pid in apps}
         if force_desktops and any(pid not in apps for seen in current.values() for pid in seen.windows_owners):
-            continue  # A new supervisor must receive a normal request first.
+            continue  # Re-evaluate the new supervisor before requesting force consent.
         if check_source:
             check_source()
         failures = hosts.request_writer_termination(pids, desktop_apps=apps, force_desktops=force_desktops,
                                                     windows_force=force, windows_owners=current_owners)
-        (forced if force_desktops else approved).update(targets)
+        if force_desktops:
+            forced.update(instances(targets))
+        else:
+            approved.update(targets)
         for pid, cause in failures.items():
             key = 'shutdown_force_failed' if force_desktops or pid in force else 'shutdown_request_failed'
             report.warn(report.message(key, pid=pid, cause=cause))
-        wait_for_exit(waiting.union(pids))
+        wait_for_exit(waiting | targets)
 
 
 def _start_active(command: list[str]) -> int:

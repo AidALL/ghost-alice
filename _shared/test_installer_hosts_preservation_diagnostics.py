@@ -237,6 +237,19 @@ class WriterObservationTests(unittest.TestCase):
         self.assertEqual((seen.state, seen.manual_pids), ('running', (10,)))
         self.assertIn('Main-window lookup unavailable: Access denied', seen.detail)
 
+    def test_windows_windowless_codex_computer_use_waits_for_desktop_exit(self):
+        row = dict(ProcessId=11, ParentProcessId=1, Name='codex-computer-use.exe',
+                   ExecutablePath=r'C:\Tools\Codex\codex-computer-use.exe', ProductName='Codex',
+                   CodexRoot=r'C:\Tools\Codex', MainWindowHandle=0, StartTime=100)
+        candidate = hosts.classify_windows_process_candidate(row)
+        decision = hosts.verify_windows_process_for_action(candidate, row, affected_hosts=frozenset({'codex'}))
+        self.assertEqual(decision.action, 'desktop_wait')
+        self.assertTrue(decision.desktop_app.windowless)
+        with mock.patch.object(hosts, '_windows_process_rows', return_value=[row]):
+            seen = hosts.observe_writers(['codex'], platform='win32', include_desktops=True)['desktop']
+        self.assertEqual(seen.desktop_apps, {11: decision.desktop_app})
+        self.assertEqual(seen.windows_force, {})
+
     def test_windows_desktop_window_lookup_failure_never_grants_force_consent(self):
         exe = r'C:\Programs\Antigravity.exe'
         row = dict(ProcessId=11, ParentProcessId=1, ExecutablePath=exe, CommandLine=exe,

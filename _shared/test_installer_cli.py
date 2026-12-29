@@ -681,6 +681,82 @@ class CandidateHandoffTests(CliCase):
                               else report.message('shutdown_desktop_force_question', pids='11'))
                     self.assertIn(prompt, call.args[0])
 
+    def test_windows_force_waits_for_new_window_before_stopping_its_windowless_peer(self):
+        from installer import hosts
+        hidden = hosts.DesktopApp(r'C:\Programs\Antigravity.exe', 100, windowless=True)
+        peer = dataclasses.replace(hidden, started=101)
+        first = {'desktop': hosts.WriterObservation('running', pids=(11, 12), desktop_apps={11: hidden, 12: peer})}
+        current = {'desktop': dataclasses.replace(first['desktop'], desktop_apps={
+            11: dataclasses.replace(hidden, windowless=False), 12: peer})}
+        with mock.patch.object(hosts, 'observe_writers', side_effect=[first] + [current] * 3), \
+                mock.patch.object(cli.terminal, 'read_answer', side_effect=['y', 'n']) as answer, \
+                mock.patch.object(hosts, 'request_writer_termination', return_value={}) as request, \
+                mock.patch.object(cli.time, 'monotonic', side_effect=[0, 6]):
+            result, _ = self.captured(cli.confirm_host_shutdown, ['antigravity'], interactive=True)
+        self.assertFalse(result)
+        request.assert_not_called()
+        self.assertIn(report.message('shutdown_desktop_force_question', pids='11, 12'), answer.call_args_list[0].args[0])
+        self.assertIn(report.message('shutdown_desktop_question'), answer.call_args.args[0])
+        self.assertNotIn('PID: 12', answer.call_args.args[0])
+
+    def test_windows_windowless_desktop_exits_only_after_interactive_force_consent(self):
+        from installer import hosts
+        app = hosts.DesktopApp(r'C:\Programs\Antigravity.exe', 100, windowless=True)
+        first = {'desktop': hosts.WriterObservation('running', pids=(11,), desktop_apps={11: app})}
+        for interactive in (False, True):
+            with self.subTest(interactive=interactive), \
+                    mock.patch.object(hosts, 'observe_writers', side_effect=[first, first, {}, {}]), \
+                    mock.patch.object(cli.terminal, 'read_answer', return_value='y') as answer, \
+                    mock.patch.object(hosts, 'request_writer_termination', return_value={}) as request:
+                result, output = self.captured(cli.confirm_host_shutdown, ['antigravity'], interactive=interactive)
+                self.assertEqual(result, interactive, output)
+                if interactive:
+                    answer.assert_called_once()
+                    self.assertIn(report.message('shutdown_desktop_force_question', pids='11'), answer.call_args.args[0])
+                    request.assert_called_once()
+                    self.assertTrue(request.call_args.kwargs['force_desktops'])
+                else:
+                    answer.assert_not_called()
+                    request.assert_not_called()
+
+    def test_windows_force_failure_followed_by_window_loss_does_not_repeat_force(self):
+        from installer import hosts
+        app = hosts.DesktopApp(r'C:\Programs\Antigravity.exe', 100)
+        visible = {'desktop': hosts.WriterObservation('running', pids=(11,), desktop_apps={11: app})}
+        tray = {'desktop': dataclasses.replace(visible['desktop'], desktop_apps={11: dataclasses.replace(app, windowless=True)})}
+        with mock.patch.object(hosts, 'observe_writers', side_effect=[visible] * 5 + [tray] * 2), \
+                mock.patch.object(cli.terminal, 'read_answer', side_effect=['y', 'y', 'n']) as answer, \
+                mock.patch.object(hosts, 'request_writer_termination', side_effect=[{}, {11: 'Access denied'}]) as request, \
+                mock.patch.object(cli.time, 'monotonic', side_effect=[0, 6, 7, 13]):
+            result, output = self.captured(cli.confirm_host_shutdown, ['antigravity'], interactive=True)
+        self.assertFalse(result)
+        self.assertEqual([c.kwargs['force_desktops'] for c in request.call_args_list], [False, True])
+        self.assertIn('Access denied', output)
+        self.assertEqual(answer.call_args.args[0], report.message('shutdown_retry'))
+
+    def test_windows_windowless_desktop_requires_consent_and_same_creation_time(self):
+        from installer import hosts
+        app = hosts.DesktopApp(r'C:\Programs\Antigravity.exe', 100, windowless=True)
+        first = {'desktop': hosts.WriterObservation('running', pids=(11,), desktop_apps={11: app})}
+        new = {'desktop': dataclasses.replace(first['desktop'], desktop_apps={11: dataclasses.replace(app, started=200)})}
+        for reply, current in [('n', first), ('', first), (None, first), ('y', new), ('y', first)]:
+            with self.subTest(reply=reply, replaced=current is new), \
+                    mock.patch.object(hosts, 'observe_writers', side_effect=[first, current, new, new, new]), \
+                    mock.patch.object(cli.terminal, 'read_answer', side_effect=[reply, 'n']) as answer, \
+                    mock.patch.object(hosts, 'request_writer_termination', return_value={}) as request, \
+                    mock.patch.object(cli.time, 'monotonic', side_effect=[0, 1, 6]), \
+                    mock.patch.object(cli.time, 'sleep') as sleep:
+                result, _ = self.captured(cli.confirm_host_shutdown, ['antigravity'], interactive=True)
+                self.assertFalse(result)
+                self.assertIn(report.message('shutdown_desktop_force_question', pids='11'), answer.call_args_list[0].args[0])
+                if reply == 'y' and current is first:
+                    request.assert_called_once()
+                    self.assertTrue(request.call_args.kwargs['force_desktops'])
+                    self.assertEqual(request.call_args.kwargs['desktop_apps'], {11: app})
+                else:
+                    request.assert_not_called()
+                sleep.assert_not_called()
+
     def test_windows_codex_desktop_stops_before_it_can_respawn_either_backend(self):
         from installer import hosts
         app = r'C:\Program Files\WindowsApps\OpenAI.Codex_26.1209.5187.0_x64__2p2nqsd0c76g0\app'
