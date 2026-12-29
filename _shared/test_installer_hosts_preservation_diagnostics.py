@@ -237,6 +237,20 @@ class WriterObservationTests(unittest.TestCase):
         self.assertEqual((seen.state, seen.manual_pids), ('running', (10,)))
         self.assertIn('Main-window lookup unavailable: Access denied', seen.detail)
 
+    def test_windows_desktop_window_lookup_failure_never_grants_force_consent(self):
+        exe = r'C:\Programs\Antigravity.exe'
+        row = dict(ProcessId=11, ParentProcessId=1, ExecutablePath=exe, CommandLine=exe,
+                   ProductName='Antigravity', MainWindowHandle=0, StartTime=100)
+        for error in (dict(MainWindowHandle=None), dict(WindowLookupError='Access denied')):
+            with self.subTest(error=error), mock.patch.object(hosts, '_windows_process_rows', return_value=[dict(row, **error)]):
+                seen = hosts.observe_writers(['antigravity'], platform='win32', include_desktops=True)['desktop']
+                self.assertEqual(seen.manual_pids, (11,))
+                self.assertNotIn(11, seen.desktop_apps)
+                self.assertNotIn(11, seen.windows_force)
+        with mock.patch.object(hosts, '_windows_process_rows', return_value=[row]):
+            seen = hosts.observe_writers(['antigravity'], platform='win32')['antigravity']
+            self.assertEqual(seen.pids, (11,))
+
     def test_windows_only_confirmed_windowless_backends_are_force_candidates(self):
         rows = [dict(ProcessId=pid, ParentProcessId=1, Name=name, ExecutablePath='C:\\Tools\\' + name,
                      MainWindowHandle=handle, StartTime=start)

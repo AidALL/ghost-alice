@@ -635,6 +635,30 @@ class CandidateHandoffTests(CliCase):
         request.assert_called_once()
         self.assertEqual(request.call_args.args[0], [11])
 
+    def test_windows_window_closed_during_consent_gets_time_to_exit(self):
+        from installer import hosts
+        exe = r'C:\Programs\Antigravity.exe'
+        visible = dict(ProcessId=11, ParentProcessId=1, ExecutablePath=exe, CommandLine=exe,
+                       ProductName='Antigravity', MainWindowHandle=42, StartTime=100)
+        hidden = dict(visible, MainWindowHandle=0)
+        unrelated = dict(visible, ExecutablePath=r'C:\Other.exe', ProductName='Other')
+        for peers in ([], [dict(visible, ProcessId=12)]):
+            rows = [[visible, *peers], [hidden, *peers], [hidden], [hidden], [unrelated], [unrelated]]
+            with self.subTest(peers=len(peers)), mock.patch.object(hosts.sys, 'platform', 'win32'), \
+                    mock.patch.object(hosts.os, 'getpid', return_value=999), \
+                    mock.patch.object(hosts, '_windows_process_rows', side_effect=rows), \
+                    mock.patch.object(cli.terminal, 'read_answer', side_effect=['y', 'n']) as answer, \
+                    mock.patch.object(hosts, 'request_writer_termination', return_value={}) as request, \
+                    mock.patch.object(cli.time, 'sleep'):
+                result, output = self.captured(cli.confirm_host_shutdown, ['antigravity'], interactive=True)
+                self.assertTrue(result, output)
+                answer.assert_called_once()
+                if peers:
+                    request.assert_called_once()
+                    self.assertEqual(request.call_args.args[0], [12])
+                else:
+                    request.assert_not_called()
+
     def test_windows_desktop_window_state_change_invalidates_consent(self):
         from installer import hosts
         exe = r'C:\Programs\Antigravity.exe'

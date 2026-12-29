@@ -987,6 +987,15 @@ def confirm_host_shutdown(platforms, *, interactive: bool, check_source=None) ->
             report.error(report.message('shutdown_ancestor', pids=', '.join(map(str, ancestors))))
         return bool(ancestors)
 
+    def wait_for_exit(pids):
+        # A closing window can disappear before the process exits. Use PIDs only
+        # for this grace period, never to authorize a subsequent action.
+        deadline = time.monotonic() + 5
+        while any(pid in pids for _, pid, _, _ in requestable(observe())):
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
+
     while True:
         observed = observe()
         blocked = {host: seen for host, seen in observed.items() if seen.state != 'absent'}
@@ -1053,8 +1062,16 @@ def confirm_host_shutdown(platforms, *, interactive: bool, check_source=None) ->
             return False
         if any(seen.state == 'unknown' for seen in current.values()):
             continue
-        targets = proposed & requestable(current)
+        current_targets = requestable(current)
+        targets = proposed & current_targets
+        # The user may have closed a window while deciding. Give those processes
+        # time to exit even when no normal requests remain to send.
+        waiting = set()
+        if desktops and not force_desktops:
+            waiting = {pid for host, pid, app, _ in current_targets if host == 'desktop' and app and app.windowless}
         if not targets:
+            if waiting:
+                wait_for_exit(waiting)
             continue
         pids = sorted({pid for _, pid, _, _ in targets})
         apps = {pid: app for _, pid, app, _ in targets if app}
@@ -1073,16 +1090,7 @@ def confirm_host_shutdown(platforms, *, interactive: bool, check_source=None) ->
         for pid, cause in failures.items():
             key = 'shutdown_force_failed' if force_desktops or pid in force else 'shutdown_request_failed'
             report.warn(report.message(key, pid=pid, cause=cause))
-        deadline = time.monotonic() + 5
-        # A closing window may disappear before the process exits. Use PIDs only
-        # for this grace period, never to authorize a subsequent action.
-        waiting = set(pids)
-        if not force_desktops:
-            waiting.update(pid for _, pid, _, _ in windowless)
-        while any(pid in waiting for _, pid, _, _ in requestable(observe())):
-            if time.monotonic() >= deadline:
-                break
-            time.sleep(0.1)
+        wait_for_exit(waiting.union(pids))
 
 
 def _start_active(command: list[str]) -> int:
