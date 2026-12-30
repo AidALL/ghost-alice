@@ -6,6 +6,8 @@
 
 [기본 설치](../getting-started/installation.md#빠른-설치)는 Claude Code, Codex와 함께 Antigravity와 Aside를 감지합니다. 두 앱의 공통 지침과 Core 스킬은 `~/.ghost-alice/adapters/`에 설치하고 관리 파일은 `manifest.json`에 기록합니다. 기존 프로젝트와 새 프로젝트 모두 따로 설정할 필요가 없습니다. 프로젝트 폴더와 앱 실행 파일은 변경하지 않습니다.
 
+설치 전에 각 앱을 한 번씩 열어 주세요. 설치기는 `~/.gemini/antigravity/`, `~/.gemini/antigravity-ide/`, `~/.gemini/antigravity-cli/` 중 하나가 있으면 Antigravity를 감지합니다. 공용 설정 폴더 `~/.gemini/config/`만으로는 Antigravity를 감지하지 않습니다. Aside는 `~/.aside/u/` 아래에서 숫자로 된 프로필 폴더를 찾습니다.
+
 ## 자동으로 실행되는 기능
 
 - **Aside**는 `~/.aside/u/N/` 아래 정규 숫자 프로필(`0` 또는 0으로 시작하지 않는 ASCII 숫자)마다 `AGENTS.md`에 관리 블록을 추가하고 `skills/ghost-alice/`에 스킬을 설치합니다. macOS에서는 `~/Library/LaunchAgents/org.ghost-alice.aside.N.plist`와 `Ghost-ALICE Aside N` 실행기를, Linux에서는 `$XDG_CONFIG_HOME/autostart/ghost-alice-aside-N.desktop`(기본 `~/.config/autostart`)을, Windows에서는 Startup 알려진 폴더의 가시 콘솔 `Ghost-ALICE Aside N.cmd`를 사용합니다. 기록기는 Python을 `-I -B -X utf8`로 실행하고 프로필의 `state.db`를 읽기 전용으로 엽니다. Browser `User Data`는 건드리지 않습니다. 관리 기록기는 `~/.aside/runtime/home`을 포함한 계정 홈과 설치본의 등록 원장을 쓰기 전에 확인합니다. 관리 기록기를 재시작할 때 `AsideWatcherParticipant`가 PID, 수명 토큰, 원장 경로와 이관 세대를 확인한 뒤 쓰기를 허용합니다.

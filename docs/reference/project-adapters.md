@@ -6,6 +6,8 @@
 
 The [standard installation](../getting-started/installation.md#quick-install) detects Antigravity and Aside alongside Claude Code and Codex. It installs their shared instructions and Core skills in `~/.ghost-alice/adapters/` and tracks managed files in `manifest.json`. Existing and new projects need no separate setup. Project folders and app binaries stay untouched.
 
+Open each app once before installation. The installer detects Antigravity when it finds `~/.gemini/antigravity/`, `~/.gemini/antigravity-ide/` or `~/.gemini/antigravity-cli/`. The shared `~/.gemini/config/` folder alone does not identify an Antigravity installation. For Aside, the installer looks for numeric profile folders under `~/.aside/u/`.
+
 ## What runs automatically
 
 - **Aside** installs a managed block in `~/.aside/u/N/AGENTS.md` and a skill under `skills/ghost-alice/` for each canonical numeric profile (`0` or ASCII digits without a leading zero). It uses `~/Library/LaunchAgents/org.ghost-alice.aside.N.plist` and a named `Ghost-ALICE Aside N` launcher on macOS, `$XDG_CONFIG_HOME/autostart/ghost-alice-aside-N.desktop` (default `~/.config/autostart`) on Linux, and a visible `Ghost-ALICE Aside N.cmd` console in the Windows Startup known folder. The watcher runs Python with `-I -B -X utf8` and reads the profile's `state.db` in read-only mode. It leaves Browser `User Data` alone. A managed reader checks its account home, including `~/.aside/runtime/home`, and the installation's registered ledger before writing. During a managed restart, `AsideWatcherParticipant` checks the reader's PID, lifetime token, ledger path and migration generation before enabling writes.
