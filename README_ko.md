@@ -26,7 +26,7 @@ if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOM
 if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
 ```
 
-기본 설치 한 번으로 Claude Code, Codex, Antigravity, Aside 중 설정 폴더가 있는 모든 앱에 `main`의 Core 0.9.1을 설치합니다. 나중에 만든 프로젝트에도 바로 적용됩니다. 처음 쓰는 앱이라면 설치 전에 한 번 열어 설정 폴더를 만들어 주세요.
+기본 설치 한 번으로 Claude Code, Codex, Antigravity, Aside 중 설정 폴더가 있는 모든 앱에 `main`의 Core 0.9.2를 설치합니다. 나중에 만든 프로젝트에도 바로 적용됩니다. 처음 쓰는 앱이라면 설치 전에 한 번 열어 설정 폴더를 만들어 주세요.
 
 종료 방식과 앱 목록을 확인하고 동의할 때만 `y`를 입력하세요. Windows에서는 기본 창이 없는 프로세스에 정상 종료를 요청하지 않습니다. 강제 종료는 별도 동의가 필요하며 저장하지 않은 작업은 사라질 수 있습니다. 설치가 끝나면 앱을 다시 여세요.
 
@@ -36,8 +36,8 @@ if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/gho
 
 | 설치 대상 | 설치 방법 |
 | --- | --- |
-| `main` · Core 0.9.1 | [빠른 시작](#빠른-시작)의 명령을 실행하세요. 설치 후 `update` 명령도 `main`을 따릅니다. |
-| [공개 릴리스 v0.9.1](https://github.com/AidALL/ghost-alice/releases/tag/v0.9.1) | 릴리스 압축 파일을 풀고 [해당 폴더에서 설치하는 방법](./docs/ko/getting-started/installation.md#저장소-폴더나-릴리스-압축-파일에서-설치하기)을 따르세요. |
+| `main` · Core 0.9.2 | [빠른 시작](#빠른-시작)의 명령을 실행하세요. 설치 후 `update` 명령도 `main`을 따릅니다. |
+| [공개 릴리스 v0.9.2](https://github.com/AidALL/ghost-alice/releases/tag/v0.9.2) | 릴리스 압축 파일을 풀고 [해당 폴더에서 설치하는 방법](./docs/ko/getting-started/installation.md#저장소-폴더나-릴리스-압축-파일에서-설치하기)을 따르세요. |
 
 ## 앱별 기록 방식
 
@@ -62,10 +62,10 @@ if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/gho
 
 ## 애드온
 
-애드온은 자체 저장소나 로컬 경로에서 설치합니다:
+Core 저장소 폴더에서 아래 명령을 실행하세요. `/path/to/addon-repo`를 애드온 폴더 경로나 저장소 URL로 바꿔 주세요.
 
 ```bash
-bash install.sh --addon-source <저장소-또는-경로>
+bash install.sh --addon-source /path/to/addon-repo
 ```
 
 운영체제별 명령, 사용자 정의 애드온 소스, 플랫폼 선택과 제거는 [설치 안내](./docs/ko/getting-started/installation.md)와 [애드온 참조](./docs/ko/reference/addons.md)를 확인해 주세요.

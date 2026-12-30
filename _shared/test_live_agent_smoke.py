@@ -137,7 +137,7 @@ class LiveAgentSmokeClassificationTest(unittest.TestCase):
                 "2026-06-30T09:24:06Z ERROR codex_core::tools::router: "
                 "error=Exit code: 1\n"
                 "error: Failed to initialize cache at "
-                "`C:\\Users\\try2q\\AppData\\Local\\uv\\cache`\n"
+                "`C:\\Users\\alice\\AppData\\Local\\uv\\cache`\n"
             ),
             output_text="",
             output_exists=False,
@@ -208,7 +208,7 @@ class LiveAgentSmokeClassificationTest(unittest.TestCase):
             timed_out=False,
             log_text=(
                 "hook: UserPromptSubmit Completed\n"
-                "warning: unable to access 'C:/Users/try2q/.config/git/ignore': Permission denied\n"
+                "warning: unable to access 'C:/Users/alice/.config/git/ignore': Permission denied\n"
                 "hook: Stop Completed\n"
             ),
             output_text=(

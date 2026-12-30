@@ -26,7 +26,7 @@ if (Test-Path "$HOME/.ghost-alice/bin/ghost-alice.cmd" -PathType Leaf) { & "$HOM
 if [ -x "$HOME/.ghost-alice/bin/ghost-alice" ]; then "$HOME/.ghost-alice/bin/ghost-alice" update; else git clone https://github.com/AidALL/ghost-alice.git "$HOME/ghost-alice" && bash "$HOME/ghost-alice/install.sh"; fi
 ```
 
-The standard installer gets `main` (Core 0.9.1) and sets up every detected app for your user account. Claude Code, Codex, Antigravity and Aside share the same Core. This also covers projects you create later. Open each app once so it creates its settings folder.
+The standard installer gets `main` (Core 0.9.2) and sets up every detected app for your user account. Claude Code, Codex, Antigravity and Aside share the same Core. This also covers projects you create later. Open each app once so it creates its settings folder.
 
 Check the action and app list before entering `y`. On Windows, the installer skips normal exit for processes without a main window. Force quitting requires separate consent. Unsaved work may be lost. Reopen the apps after installation.
 
@@ -36,8 +36,8 @@ Check the action and app list before entering `y`. On Windows, the installer ski
 
 | Source | How to install |
 | --- | --- |
-| `main` · Core 0.9.1 | Use [Quick Start](#quick-start). The installed `update` command also follows `main`. |
-| [Published release v0.9.1](https://github.com/AidALL/ghost-alice/releases/tag/v0.9.1) | Extract the release archive and follow the [local source instructions](./docs/getting-started/installation.md#install-from-a-repository-folder-or-release-archive). |
+| `main` · Core 0.9.2 | Use [Quick Start](#quick-start). The installed `update` command also follows `main`. |
+| [Published release v0.9.2](https://github.com/AidALL/ghost-alice/releases/tag/v0.9.2) | Extract the release archive and follow the [local source instructions](./docs/getting-started/installation.md#install-from-a-repository-folder-or-release-archive). |
 
 ## What each app records
 
@@ -62,10 +62,10 @@ See the [Core architecture](./architecture.md) for the standalone flow and [sess
 
 ## Addons
 
-An addon is installed from its own repository or a local path:
+Run this command from the Core checkout. Replace `/path/to/addon-repo` with the local addon folder or its repository URL.
 
 ```bash
-bash install.sh --addon-source <repository-or-path>
+bash install.sh --addon-source /path/to/addon-repo
 ```
 
 For native commands, custom addon sources, platform selection and removal, use the [installation guide](./docs/getting-started/installation.md) and [addon reference](./docs/reference/addons.md).

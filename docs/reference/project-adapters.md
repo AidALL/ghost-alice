@@ -1,8 +1,12 @@
 # Aside and Antigravity for all projects
 
-[한국어](../ko/reference/project-adapters.md) · [Installation guide](../getting-started/installation.md)
+[🇺🇸 English](./project-adapters.md) | [🇰🇷 한국어](../ko/reference/project-adapters.md)
+
+[Installation guide](../getting-started/installation.md)
 
 The [standard installation](../getting-started/installation.md#quick-install) detects Antigravity and Aside alongside Claude Code and Codex. It installs their shared instructions and Core skills in `~/.ghost-alice/adapters/` and tracks managed files in `manifest.json`. Existing and new projects need no separate setup. Project folders and app binaries stay untouched.
+
+Open each app once before installation. The installer detects Antigravity when it finds `~/.gemini/antigravity/`, `~/.gemini/antigravity-ide/` or `~/.gemini/antigravity-cli/`. The shared `~/.gemini/config/` folder alone does not identify an Antigravity installation. For Aside, the installer looks for numeric profile folders under `~/.aside/u/`.
 
 ## What runs automatically
 
