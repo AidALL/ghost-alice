@@ -33,7 +33,7 @@ from installer.adapter_model import (
 )
 
 ANTIGRAVITY_HOOK_NAME = "ghost-alice"
-DEFAULT_PLUGIN_VERSION = "0.9.1"
+DEFAULT_PLUGIN_VERSION = "0.9.2"
 ANTIGRAVITY_INTENT_EVENTS = ("SessionStart", "PreInvocation", "Stop")
 
 

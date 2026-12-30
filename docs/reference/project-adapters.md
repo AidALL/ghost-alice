@@ -1,6 +1,8 @@
 # Aside and Antigravity for all projects
 
-[한국어](../ko/reference/project-adapters.md) · [Installation guide](../getting-started/installation.md)
+[🇺🇸 English](./project-adapters.md) | [🇰🇷 한국어](../ko/reference/project-adapters.md)
+
+[Installation guide](../getting-started/installation.md)
 
 The [standard installation](../getting-started/installation.md#quick-install) detects Antigravity and Aside alongside Claude Code and Codex. It installs their shared instructions and Core skills in `~/.ghost-alice/adapters/` and tracks managed files in `manifest.json`. Existing and new projects need no separate setup. Project folders and app binaries stay untouched.
 

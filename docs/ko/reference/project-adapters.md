@@ -1,6 +1,8 @@
 # 모든 프로젝트에서 Aside와 Antigravity 사용하기
 
-[English](../../reference/project-adapters.md) · [설치 안내](../getting-started/installation.md)
+[🇺🇸 English](../../reference/project-adapters.md) | [🇰🇷 한국어](./project-adapters.md)
+
+[설치 안내](../getting-started/installation.md)
 
 [기본 설치](../getting-started/installation.md#빠른-설치)는 Claude Code, Codex와 함께 Antigravity와 Aside를 감지합니다. 두 앱의 공통 지침과 Core 스킬은 `~/.ghost-alice/adapters/`에 설치하고 관리 파일은 `manifest.json`에 기록합니다. 기존 프로젝트와 새 프로젝트 모두 따로 설정할 필요가 없습니다. 프로젝트 폴더와 앱 실행 파일은 변경하지 않습니다.
 

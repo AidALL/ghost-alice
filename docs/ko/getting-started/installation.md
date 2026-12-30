@@ -71,7 +71,7 @@ Windows 인스톨러에는 PowerShell 7.6 이상이 필요합니다. Windows Pow
 
 `bash install.sh`와 `.\install.cmd`는 원격 Git 브랜치 `refs/heads/main`에서 Core를 내려받고 감지한 에이전트 플랫폼에 설치할 인스톨러를 시작합니다. 인스톨러는 체크아웃의 `origin`을 사용하고, 원격 저장소 설정이 없으면 Ghost-ALICE GitHub 저장소를 사용합니다.
 
-v0.9.1를 설치하려면 [v0.9.1 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.9.1)에서 소스 압축 파일을 받아 풀거나 해당 Git 태그를 체크아웃해 주세요. 그 폴더에서 `bash install.sh --local-source`를, Windows에서는 `.\install.cmd --local-source`를 실행해 주세요. 개발 체크아웃이나 보관된 패키지에서도 같은 옵션으로 해당 폴더의 파일을 설치할 수 있습니다. 이후 `update`는 원격 `main`을 내려받습니다.
+v0.9.2를 설치하려면 [v0.9.2 릴리스](https://github.com/AidALL/ghost-alice/releases/tag/v0.9.2)에서 소스 압축 파일을 받아 풀거나 해당 Git 태그를 체크아웃해 주세요. 그 폴더에서 `bash install.sh --local-source`를, Windows에서는 `.\install.cmd --local-source`를 실행해 주세요. 개발 체크아웃이나 보관된 패키지에서도 같은 옵션으로 해당 폴더의 파일을 설치할 수 있습니다. 이후 `update`는 원격 `main`을 내려받습니다.
 
 설치가 성공하면 `~/.ghost-alice/bin/ghost-alice`(Windows: `%USERPROFILE%\.ghost-alice\bin\ghost-alice.cmd`)로 상태 확인·갱신·제거를 실행할 수 있습니다. 설치를 완료하지 못하면, 표시된 오류에 다른 명령이 안내되어 있을 때는 그 명령을 실행해 주세요. 안내된 명령이 없으면 표시된 원인을 해결한 뒤 같은 명령을 다시 실행해 주세요. 이 인스톨러가 배치한 Core 스킬과 런타임·관리 명령은 개발 clone의 실행 파일에 의존하지 않습니다. 인스톨러는 Python 3.11+·Git·Node.js가 없을 때 자동 설치를 시도하며, 첫 프로그램 설치 전에 패키지 관리자의 자동 동의 인자 의미를 안내합니다.
 
@@ -185,8 +185,8 @@ Claude Code와 Codex는 설치 검사에 문제가 없으면 `overall: ok`를 �
 | `installed` | 관리 대상 파일이 있나요? |
 | `configured` | 연동 설정이 등록됐나요? |
 | `runtime_started` | 필요한 프로세스가 시작된 것을 확인할 수 있나요? |
-| `host_adopted` | Core 0.9.1에서는 `unknown`으로 표시됩니다. 이 검사로는 앱이 연동을 불러왔는지 알 수 없습니다. |
-| `recording_verified` | Core 0.9.1에서는 `unknown`으로 표시됩니다. 이 검사는 대화 내용을 조회하지 않습니다. |
+| `host_adopted` | Core 0.9.2에서는 `unknown`으로 표시됩니다. 이 검사로는 앱이 연동을 불러왔는지 알 수 없습니다. |
+| `recording_verified` | Core 0.9.2에서는 `unknown`으로 표시됩니다. 이 검사는 대화 내용을 조회하지 않습니다. |
 
 특정 요청이나 답변이 저장됐는지 확인하려면 [저장한 답변과 요청 조회 방법](https://github.com/AidALL/ghost-alice/blob/main/session-intent-analyzer/references/ledger-schema.md#reply-traces)에 따라 세션과 턴을 대조하세요. 입력과 답변의 연결이 비어 있으면 둘의 관계를 확인할 근거가 부족했다는 뜻입니다. 예상한 기록이 보이지 않으면 [입력 기록과 진단](./troubleshooting.md#입력-기록과-진단)을 참고하세요.
 
